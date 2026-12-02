@@ -1196,17 +1196,12 @@ defineExpose({
 
 .canvas-context-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   width: max-content;
   padding: 4px;
-  overflow: auto hidden;
   border-radius: 12px;
-  scrollbar-width: none;
-}
-
-.canvas-context-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .ctx-btn {
