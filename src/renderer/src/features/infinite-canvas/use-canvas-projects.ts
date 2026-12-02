@@ -3,6 +3,7 @@ import type { CanvasRecoveryTab } from '@shared/contracts/canvas-recovery'
 import { useCanvasSessionMemory, restoreCanvasChat } from './use-canvas-session-memory'
 import { createCanvasSession, type CanvasSession } from './session'
 import { hasCanvasChatDraft, createCanvasAiChat, type CanvasAiChatState } from './canvas-ai-chat'
+import { canvasHistory } from './canvas-history'
 import { runningCards } from './operations'
 import { reportError, toast } from '../../shared/lib/notifications'
 
@@ -75,8 +76,29 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
   const closePrompt = ref<ClosePrompt>()
   const restoring = ref(true)
   const recoveryError = ref('')
+  const recoveryNotice = ref('')
+  const backupError = ref('')
+  const memoryPaused = ref(false)
   const blocked = computed(() => restoring.value || !!recoveryError.value || closing.value)
-  const memory = useCanvasSessionMemory(tabs, activeId, reportError)
+  function noteBackupError(error: unknown) {
+    backupError.value = error instanceof Error ? error.message : '写入本机画布记忆失败'
+  }
+  const memory = useCanvasSessionMemory(tabs, activeId, noteBackupError, () => {
+    backupError.value = ''
+  })
+  function continueWithProjectFiles() {
+    memory.cancelTimer()
+    memoryPaused.value = true
+    recoveryError.value = ''
+    backupError.value = ''
+  }
+  async function retryBackup() {
+    try {
+      await memory.flush()
+    } catch (error) {
+      noteBackupError(error)
+    }
+  }
   let answerPrompt: ((decision: CloseDecision) => void) | undefined
   let approvedUnload: Map<string, { revision: number; chat: string }> | undefined
   let activeCloseRequest: string | undefined
@@ -101,10 +123,18 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     })
     tabs.value.push(tab)
     activeId.value = id
+    const history = canvasHistory(tab.session)
+    if (tab.contentRevision === tab.saved) {
+      history.markSaved(history.currentMark())
+    }
     const stopContentWatch = watch(
       () => [tab.session.operations, tab.session.images],
       () => {
         tab.contentRevision++
+        history.capture()
+        if (history.isSaved()) {
+          tab.saved = tab.contentRevision
+        }
       },
       { deep: true },
     )
@@ -159,6 +189,8 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     try {
       await nextTick()
       const contentRevision = tab.contentRevision
+      const history = canvasHistory(tab.session)
+      const savedMark = history.currentMark()
       const name = await window.canvasApi.saveProject(
         tab.id,
         tab.name,
@@ -168,7 +200,8 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
       if (!name) {
         return false
       }
-      tab.saved = contentRevision
+      history.markSaved(savedMark)
+      tab.saved = history.isSaved() ? tab.contentRevision : contentRevision
       tab.name = name
       toast('已保存 ' + name)
       return true
@@ -205,11 +238,17 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     hasChat: boolean,
     keepForNextOpen: boolean,
   ): Promise<CloseDecision> {
-    const message = dirty ? ['保存为 .npcanvas 项目文件，方便下次打开或分享。'] : []
+    const message = dirty
+      ? ['.npcanvas 包含布局、节点配置、项目图片和历史结果。AI 对话与草稿只保存在本机。']
+      : []
     if (keepForNextOpen) {
       message.push('也可以保留到下次打开，画布和 AI 对话会记在这台电脑上。')
     } else if (hasChat) {
-      message.push('关闭此标签会移除它的本地 AI 对话和草稿。关闭整个画布窗口可保留这些内容。')
+      message.push(
+        memoryPaused.value
+          ? '本机记忆已暂停。关闭后，本次 AI 对话和草稿无法恢复。'
+          : '关闭此标签会移除它的本地 AI 对话和草稿。关闭整个画布窗口可保留这些内容。',
+      )
     }
     return new Promise((resolve) => {
       answerPrompt = resolve
@@ -281,7 +320,14 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
       const index = tabs.value.findIndex((item) => item.id === id)
       const remaining = tabs.value.filter((item) => item.id !== id)
       const nextActive = remaining[Math.min(index, remaining.length - 1)]?.id ?? ''
-      await memory.flush(remaining, activeId.value === id ? nextActive : activeId.value)
+      if (!memoryPaused.value) {
+        try {
+          await memory.flush(remaining, activeId.value === id ? nextActive : activeId.value)
+        } catch (error) {
+          noteBackupError(error)
+          return
+        }
+      }
       await window.canvasApi.closeProject(id)
       watchers.get(id)?.()
       watchers.delete(id)
@@ -310,10 +356,15 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     try {
       try {
         const targets = [...tabs.value]
-        const approvals = await confirmClose(targets, true)
+        const approvals = await confirmClose(targets, !memoryPaused.value)
         if (approvals) {
-          if (!recoveryError.value) {
-            await memory.flush()
+          if (!recoveryError.value && !memoryPaused.value) {
+            try {
+              await memory.flush()
+            } catch (error) {
+              noteBackupError(error)
+              throw error
+            }
           }
           await nextTick()
           if (canClose(targets) && targets.every((tab) => approvedTab(approvals, tab))) {
@@ -394,8 +445,32 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     restoring.value = true
     recoveryError.value = ''
     try {
-      const result = await window.canvasApi.restoreCanvasSession()
-      const recovered = result.tabs.map((tab) => ({ tab, chat: restoreCanvasChat(tab) }))
+      let result = await window.canvasApi.restoreCanvasSession()
+      const notices = [...result.warnings]
+      if (result.archive) {
+        notices.push('原始索引和项目副本位于 ' + result.archive)
+      }
+      const chats = new Map<string, CanvasAiChatState>()
+      const unreadable: string[] = []
+      for (const tab of result.tabs) {
+        try {
+          chats.set(tab.id, restoreCanvasChat(tab))
+        } catch {
+          unreadable.push(tab.id)
+        }
+      }
+      if (unreadable.length) {
+        // Preserve the original serialized conversations before enabling the next autosave.
+        result = await window.canvasApi.restoreCanvasSession(unreadable)
+        notices.push(...result.warnings)
+        if (result.archive) {
+          notices.push('原始对话副本位于 ' + result.archive)
+        }
+      }
+      const recovered = result.tabs.map((tab) => ({
+        tab,
+        chat: chats.get(tab.id) ?? restoreCanvasChat(tab),
+      }))
       if (recovered.length) {
         for (const stop of watchers.values()) {
           stop()
@@ -413,9 +488,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
         activeId.value =
           tabs.value.find((tab) => tab.id === result.activeId)?.id ?? tabs.value[0].id
       }
-      if (result.warnings.length) {
-        toast(result.warnings.join('；'))
-      }
+      recoveryNotice.value = [...new Set(notices)].join('\n')
       await nextTick()
     } catch (error) {
       recoveryError.value = error instanceof Error ? error.message : '无法读取本机画布记忆'
@@ -436,7 +509,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
       ]),
     ],
     () => {
-      if (!blocked.value) {
+      if (!blocked.value && !memoryPaused.value) {
         memory.schedule()
       }
     },
@@ -472,6 +545,11 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     blocked,
     restoring,
     recoveryError,
+    recoveryNotice,
+    backupError,
+    memoryPaused,
+    continueWithProjectFiles,
+    retryBackup,
     waitUntilReady,
     restore,
     closePrompt,

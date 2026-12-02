@@ -36,6 +36,8 @@ export interface CanvasContextAttachment {
 }
 
 export interface CanvasContextDocument {
+  canUndo: boolean
+  canRedo: boolean
   tabId: string
   revision: number
   selectedId: number | null
@@ -53,7 +55,8 @@ export interface CanvasContextDocument {
       text: string
       attachments?: CanvasContextAttachment[]
       proposalId?: string
-      proposalStatus?: 'pending' | 'applied'
+      proposalStatus?: 'pending' | 'unchanged' | 'stale' | 'unavailable' | 'applied'
+      proposalIssue?: string
       targetIds?: number[]
     }
   }

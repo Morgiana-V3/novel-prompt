@@ -1,3 +1,9 @@
+import { canvasEditTargets } from '@shared/canvas-ai'
+import {
+  describeOperation,
+  proposalDifferences,
+  type OperationDescription,
+} from './canvas-proposal-changes'
 import type {
   CanvasAiCreateOperation,
   CanvasAiEdit,
@@ -7,7 +13,6 @@ import type {
   CanvasAiSnapshot,
   CanvasAiUpdateOperation,
 } from '@shared/canvas-ai'
-import { REFERENCE_LABELS } from '@shared/generation/references'
 import type { IconName } from '../../shared/ui/icons'
 import type { OperationDialogTab } from './CanvasOperationDialog.vue'
 import {
@@ -15,6 +20,7 @@ import {
   assertCanvasProposalTargets,
   type CanvasAiEditGuard,
 } from './canvas-ai-edit-guard'
+import { referenceSourceLookup } from './canvas-reference-bindings'
 import { freePosition } from './layout'
 export {
   captureCanvasAiEditGuard,
@@ -67,7 +73,7 @@ export function buildCanvasAiSnapshot(
   nodeIds?: ReadonlySet<number>,
 ): CanvasAiSnapshot {
   const linkedImages = new Map<number, CanvasImage[]>()
-  const imageIdByName = new Map<string, number>()
+  const referenceSource = referenceSourceLookup(session.images)
   for (const image of session.images) {
     if (image.operationId !== undefined && (!nodeIds || nodeIds.has(image.operationId))) {
       const links = linkedImages.get(image.operationId)
@@ -75,15 +81,6 @@ export function buildCanvasAiSnapshot(
         links.push(image)
       } else {
         linkedImages.set(image.operationId, [image])
-      }
-    }
-    if (image.asset.kind === 'gallery') {
-      if (!imageIdByName.has(image.asset.name)) {
-        imageIdByName.set(image.asset.name, image.id)
-      }
-      const alias = resolvedReferenceName(image.asset.name)
-      if (!imageIdByName.has(alias)) {
-        imageIdByName.set(alias, image.id)
       }
     }
   }
@@ -167,14 +164,14 @@ export function buildCanvasAiSnapshot(
       hasMask: node.strokes.length > 0,
       preciseReferences: (node.request.params.preciseReferences ?? []).map((entry) => ({
         imageName: entry.imageName,
-        imageId: imageIdByName.get(entry.imageName),
+        imageId: referenceSource(node, 'precise', entry.imageName)?.id,
         mode: entry.mode,
         strength: entry.strength,
         fidelity: entry.fidelity,
       })),
       vibeReferences: (node.request.params.vibeReferences ?? []).map((entry) => ({
         imageName: entry.imageName,
-        imageId: imageIdByName.get(entry.imageName),
+        imageId: referenceSource(node, 'vibe', entry.imageName)?.id,
         strength: entry.strength,
         information: entry.information,
       })),
@@ -202,6 +199,7 @@ function applyFields(
     node.request.version = patch.version
     if (patch.version === 'v5' && node.request.params.vibeReferences?.length) {
       node.request.params.vibeReferences = []
+      node.referenceBindings = node.referenceBindings?.filter((item) => item.role !== 'vibe')
     }
   }
   if (patch.width !== undefined) {
@@ -246,11 +244,6 @@ function applyFields(
   if (patch.margins !== undefined) {
     node.margins = { ...node.margins, ...patch.margins }
   }
-}
-
-function wireSummary(image: CanvasImage, node: CanvasOperation, role: string): string {
-  const imageTitle = image.asset.label ?? `图片 ${image.id}`
-  return `连接 ${imageTitle} → ${operationLabel(node.kind)} #${node.id}（${role}）`
 }
 
 export interface CanvasAiAppliedTarget {
@@ -320,8 +313,14 @@ export function applyCanvasAiEdit(
 ) {
   assertCanvasAiEditCurrent(session, guard)
   assertCanvasProposalTargets(session, edit)
+  const before = new Map<number, OperationDescription>()
+  const { operationIds } = canvasEditTargets(edit)
+  for (const node of session.operations) {
+    if (operationIds.has(node.id)) {
+      before.set(node.id, describeOperation(node))
+    }
+  }
   const changes = new Map<number, OperationChange>()
-  const summaries: string[] = []
   const focusBoxes: CanvasBox[] = []
   const imagesById = new Map(session.images.map((image) => [image.id, image]))
   const createdByTempId = new Map<string, CanvasOperation>()
@@ -383,7 +382,6 @@ export function applyCanvasAiEdit(
     }
     focusBoxes.push(node)
     selectedId = node.id
-    summaries.push(`更新 ${operationLabel(node.kind)} #${node.id}`)
   }
 
   // 2. Create new operations (chaining workflow nodes left-to-right cleanly)
@@ -420,7 +418,6 @@ export function applyCanvasAiEdit(
       focusBoxes.push(sourceImage)
     }
     selectedId = node.id
-    summaries.push(`新建 ${operationLabel(node.kind)} #${node.id}`)
 
     // Attach inline precise references declared directly on createOperations
     for (const ref of spec.preciseReferences ?? []) {
@@ -443,9 +440,6 @@ export function applyCanvasAiEdit(
         }
       }
       focusBoxes.push(image)
-      summaries.push(
-        wireSummary(image, node, `精确参考 · ${REFERENCE_LABELS[ref.mode ?? 'character']}`),
-      )
     }
 
     // Attach inline Vibe references declared directly on createOperations (V4.5 only)
@@ -466,7 +460,6 @@ export function applyCanvasAiEdit(
         }
       }
       focusBoxes.push(image)
-      summaries.push(wireSummary(image, node, 'Vibe'))
     }
   }
 
@@ -496,7 +489,6 @@ export function applyCanvasAiEdit(
       if (wire.noise !== undefined) {
         node.noise = wire.noise
       }
-      summaries.push(wireSummary(image, node, wire.role === 'img2img' ? '图生图' : '底图'))
     } else if (wire.role === 'precise') {
       const entry = boundReference(node.request.params.preciseReferences, image)
       if (entry) {
@@ -510,9 +502,6 @@ export function applyCanvasAiEdit(
           entry.fidelity = wire.fidelity
         }
       }
-      summaries.push(
-        wireSummary(image, node, `精确参考 · ${REFERENCE_LABELS[wire.mode ?? 'character']}`),
-      )
     } else if (wire.role === 'vibe') {
       const entry = boundReference(node.request.params.vibeReferences, image)
       if (entry) {
@@ -523,7 +512,6 @@ export function applyCanvasAiEdit(
           entry.information = wire.information
         }
       }
-      summaries.push(wireSummary(image, node, 'Vibe'))
     }
     focusBoxes.push(image, node)
     selectedId = node.id
@@ -554,7 +542,6 @@ export function applyCanvasAiEdit(
     )
     focusBoxes.push(node)
     selectedId = node.id
-    summaries.push(`断开连线 ${operationLabel(node.kind)} #${node.id}`)
   }
 
   // 5. Remove explicitly requested operation boxes
@@ -565,19 +552,37 @@ export function applyCanvasAiEdit(
         recordChange(node, 'removed', 'params')
       }
     }
-    const before = session.operations.length
     for (const id of removeIds) {
       removeCanvasNode(session, id)
     }
-    const removedCount = before - session.operations.length
-    if (removedCount > 0) {
-      summaries.push(`移除 ${removedCount} 个盒子`)
-    }
   }
 
+  const results = Array.from(changes.values()).flatMap((change) => {
+    const original = before.get(change.node.id)
+    const after = change.action === 'removed' ? undefined : describeOperation(change.node)
+    const fields = proposalDifferences(original, after)
+    if (!fields.length) {
+      return []
+    }
+    const target = operationTarget(change, imagesById)
+    if (original && after) {
+      const links = fields.filter((field) => ['底图', '精确参考', 'Vibe'].includes(field.label))
+      target.action = 'updated'
+      if (links.length === fields.length && links.every((field) => field.before === '无')) {
+        target.action = 'connected'
+      } else if (links.length === fields.length && links.every((field) => field.after === '无')) {
+        target.action = 'disconnected'
+      }
+      target.summary = fields.map(({ label }) => label).join('、') + '已更改'
+    } else if (after) {
+      target.summary = [after.模型, after.画幅, '底图 ' + after.底图].join(' · ')
+    }
+    return [{ target, fields }]
+  })
   return {
-    summaries,
-    targets: Array.from(changes.values(), (change) => operationTarget(change, imagesById)),
+    summaries: results.map(({ target }) => target.title + ' · ' + target.summary),
+    targets: results.map(({ target }) => target),
+    differences: results,
     focusBoxes: focusBoxes.filter((box) => !removeIds.has(box.id)),
     selectedId: selectedId !== null && removeIds.has(selectedId) ? null : selectedId,
   }

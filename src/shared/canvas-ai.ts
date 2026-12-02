@@ -4,6 +4,7 @@ import type { NaiSampler, NaiVersion, UcPreset } from './generation/types'
 import type { AiCharacter } from './prompts/types'
 
 export const MAX_CANVAS_AI_REFERENCES = 6
+export const CANVAS_MASK_PREVIEW_EDGE = 256
 
 export type CanvasAiMode = 'chat' | 'edit'
 export type CanvasAiWireRole = 'img2img' | 'precise' | 'vibe' | 'source'
@@ -259,7 +260,14 @@ export interface CanvasAiEdit {
   removeOperationIds?: number[]
 }
 
+export interface CanvasAiMaskPreview {
+  operationId: number
+  sourceId: number
+  png: string
+}
+
 export interface CanvasAiRequest {
+  maskPreviews?: CanvasAiMaskPreview[]
   mode: CanvasAiMode
   messages: CanvasAiMessage[]
   requestId?: string
@@ -273,4 +281,56 @@ export interface CanvasAiRequest {
 export interface CanvasAiResult {
   message: string
   edit?: CanvasAiEdit
+}
+
+export function canvasEditTargets(edit: CanvasAiEdit) {
+  const imageIds = new Set<number>()
+  const operationIds = new Set(edit.removeOperationIds)
+  for (const spec of [...(edit.createOperations ?? []), ...(edit.updateOperations ?? [])]) {
+    if ('id' in spec) {
+      operationIds.add(spec.id)
+    }
+    if (typeof spec.sourceImageId === 'number') {
+      imageIds.add(spec.sourceImageId)
+    }
+  }
+  for (const spec of edit.createOperations ?? []) {
+    for (const ref of [...(spec.preciseReferences ?? []), ...(spec.vibeReferences ?? [])]) {
+      imageIds.add(ref.imageId)
+    }
+  }
+  for (const wire of [...(edit.connectWires ?? []), ...(edit.disconnectWires ?? [])]) {
+    imageIds.add(wire.imageId)
+    if (wire.operationId !== undefined) {
+      operationIds.add(wire.operationId)
+    }
+  }
+  return { imageIds, operationIds }
+}
+
+export function assertCanvasReferenceKinds(edit: CanvasAiEdit) {
+  const roles = new Map<string | number, 'precise' | 'vibe'>()
+  function assign(target: string | number, role: 'precise' | 'vibe') {
+    if (roles.has(target) && roles.get(target) !== role) {
+      throw new Error('同一操作卡不能在一份方案中同时连接精确参考和 Vibe，请只保留一种用途')
+    }
+    roles.set(target, role)
+  }
+  for (const spec of edit.createOperations ?? []) {
+    if (spec.preciseReferences?.length && spec.vibeReferences?.length) {
+      throw new Error('同一操作卡不能同时使用精确参考和 Vibe')
+    }
+    if (spec.tempId && spec.preciseReferences?.length) {
+      assign(spec.tempId, 'precise')
+    }
+    if (spec.tempId && spec.vibeReferences?.length) {
+      assign(spec.tempId, 'vibe')
+    }
+  }
+  for (const wire of edit.connectWires ?? []) {
+    const target = wire.operationId ?? wire.operationTempId
+    if (target !== undefined && (wire.role === 'precise' || wire.role === 'vibe')) {
+      assign(target, wire.role)
+    }
+  }
 }

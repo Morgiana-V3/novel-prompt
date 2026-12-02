@@ -289,7 +289,7 @@ export type CanvasWindowApi = Pick<
   | 'tasksCancel'
 > & {
   saveCanvasSession: (session: CanvasRecoverySession) => Promise<void>
-  restoreCanvasSession: () => Promise<CanvasRecoveryResult>
+  restoreCanvasSession: (unreadableChats?: string[]) => Promise<CanvasRecoveryResult>
   openProject: (tab: string) => Promise<{ name: string; session: CanvasSession } | null>
   saveProject: (
     tab: string,
@@ -344,7 +344,10 @@ export interface IpcContract {
     args: Parameters<CanvasWindowApi['saveCanvasSession']>
     result: void
   }
-  'canvas:session-restore': { args: []; result: CanvasRecoveryResult }
+  'canvas:session-restore': {
+    args: Parameters<CanvasWindowApi['restoreCanvasSession']>
+    result: CanvasRecoveryResult
+  }
   'canvas:project-open': {
     args: Parameters<CanvasWindowApi['openProject']>
     result: Awaited<ReturnType<CanvasWindowApi['openProject']>>

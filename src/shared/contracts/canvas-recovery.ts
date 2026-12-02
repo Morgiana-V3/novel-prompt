@@ -18,5 +18,7 @@ export interface CanvasRecoverySession {
 }
 
 export interface CanvasRecoveryResult extends CanvasRecoverySession {
+  /** Preserved original index and PNG bundles when a local session needed repair. */
+  archive?: string
   warnings: string[]
 }

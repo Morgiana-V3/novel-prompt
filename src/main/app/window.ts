@@ -155,6 +155,9 @@ export function createWindowManager(onClosed: () => void) {
     if (existing && !existing.isDestroyed()) {
       await canvasLoad
       if (!existing.isDestroyed()) {
+        if (existing.isMinimized()) {
+          existing.restore()
+        }
         existing.show()
         existing.focus()
       }

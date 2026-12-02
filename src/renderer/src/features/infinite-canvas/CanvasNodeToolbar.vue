@@ -148,6 +148,7 @@ const emit = defineEmits<{
   remove: []
   spawnOperation: [kind: CanvasTool]
   startWire: [image: CanvasImage, event: PointerEvent]
+  chooseWire: [image: CanvasImage]
   openDialog: [node: CanvasOperation, tab: OperationDialogTab]
   showResult: [operationId: number]
   extracted: [image: CanvasImage]
@@ -303,8 +304,8 @@ const newestFirst = computed(() => [...outputs.value].reverse())
 const inline = computed(() => operation.value?.outputMode !== 'branch')
 const modeTitle = computed(() =>
   inline.value
-    ? '输出展示：容器内（点击切换为连线输出）'
-    : '输出展示：连线到画布（点击切换为容器内）',
+    ? '结果显示在操作盒内，点击切换为并排输出'
+    : '结果作为独立图片放在操作盒旁，点击切换为盒内输出',
 )
 const historyAssets = computed(() => {
   if (activePopover.value !== 'history') {
@@ -325,6 +326,12 @@ function trackHistoryScroll(event: Event) {
 function openHistory() {
   historyStart.value = 0
   activePopover.value = 'history'
+}
+
+function chooseWireFromKeyboard(event: MouseEvent, image: CanvasImage) {
+  if (event.detail === 0) {
+    emit('chooseWire', image)
+  }
 }
 
 function toggleMode() {
@@ -643,6 +650,7 @@ defineExpose({
           type="button"
           title="拖线连接到画布上的操作盒（设为图生图 / 精确参考 / Vibe）"
           @pointerdown.stop.prevent="emit('startWire', target.image, $event)"
+          @click.stop="chooseWireFromKeyboard($event, target.image)"
         >
           <Icon
             name="link"
@@ -700,7 +708,7 @@ defineExpose({
         />
 
         <button
-          class="ctx-btn ctx-icon-only"
+          class="ctx-btn"
           type="button"
           :class="{ active: !inline }"
           :title="modeTitle"
@@ -713,6 +721,7 @@ defineExpose({
             :name="inline ? 'image' : 'link'"
             :size="16"
           />
+          <span>{{ inline ? '盒内输出' : '并排输出' }}</span>
         </button>
         <button
           v-if="outputs.length"

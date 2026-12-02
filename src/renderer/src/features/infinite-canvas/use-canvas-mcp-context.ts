@@ -7,6 +7,9 @@ import type {
   CanvasWindowContext,
 } from '@shared/contracts/canvas-context'
 import type { CanvasAiAttachment } from '@shared/canvas-ai'
+import { canvasHistory } from './canvas-history'
+import { runningCards } from './operations'
+import { previewCanvasProposal } from './canvas-proposal-preview'
 import { hasCanvasChatDraft } from './canvas-ai-chat'
 import { buildCanvasAiSnapshot } from './canvas-ai-edits'
 import { reportError } from '../../shared/lib/notifications'
@@ -42,9 +45,12 @@ function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasConte
   const message = messageId
     ? thread.messages.find((entry) => entry.id === messageId)
     : thread.messages.at(-1)
-  let proposalStatus: 'pending' | 'applied' | undefined
+  let proposalStatus: 'pending' | 'unchanged' | 'stale' | 'unavailable' | 'applied' | undefined
+  let proposalIssue: string | undefined
   if (message?.proposal) {
-    proposalStatus = 'pending'
+    const preview = previewCanvasProposal(tab.session, message.proposal)
+    proposalStatus = preview.status
+    proposalIssue = preview.error || undefined
   } else if (message?.appliedTargets) {
     proposalStatus = 'applied'
   }
@@ -76,6 +82,7 @@ function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasConte
       ),
       proposalId: proposalStatus ? message.id : undefined,
       proposalStatus,
+      proposalIssue,
       targetIds: message.appliedTargets?.map((target) => target.id),
     },
   }
@@ -134,9 +141,13 @@ function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasC
       connections.push({ from: image.operationId, to: image.id, role: 'output' })
     }
   }
+  const history = canvasHistory(session)
+  const idle = !session.operations.some((node) => runningCards.has(node))
   return {
     tabId: tab.id,
     revision: tab.revision,
+    canUndo: idle && history.canUndo.value,
+    canRedo: idle && history.canRedo.value,
     selectedId: tab.session.selectedId,
     totalNodes,
     nextOffset: query.nodeId === undefined && end < totalNodes ? end : null,

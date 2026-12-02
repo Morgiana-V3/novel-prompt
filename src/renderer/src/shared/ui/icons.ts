@@ -86,6 +86,7 @@ export const ICONS = {
   refresh:
     '<path d="M19.5 12a7.5 7.5 0 0 1-13 5.1"/><path d="M4.5 12a7.5 7.5 0 0 1 13-5.1"/><path d="M17.8 3.6v3.6h-3.6"/><path d="M6.2 20.4v-3.6h3.6"/>',
   /* 撤销：回折箭头 */
+  redo: '<path d="m15.5 5.5 4 4-4 4"/><path d="M19.2 9.5H9.5a5 5 0 0 0 0 10H14"/>',
   undo: '<path d="M8.5 5.5l-4 4 4 4"/><path d="M4.8 9.5h9.7a5 5 0 0 1 0 10H10"/>',
   /* 随机种子：骰子 */
   dice: '<rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="8.6" cy="8.6" r=".9"/><circle cx="15.4" cy="8.6" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="8.6" cy="15.4" r=".9"/><circle cx="15.4" cy="15.4" r=".9"/>',

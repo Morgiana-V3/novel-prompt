@@ -30,6 +30,11 @@ const {
   blocked,
   restoring,
   recoveryError,
+  recoveryNotice,
+  backupError,
+  memoryPaused,
+  continueWithProjectFiles,
+  retryBackup,
   waitUntilReady,
   restore,
   closePrompt,
@@ -284,7 +289,7 @@ onBeforeUnmount(() => {
             class="chrome-action"
             :class="{ 'is-dirty': activeHasUnsaved }"
             type="button"
-            title="保存当前画布 (Ctrl+S)"
+            title="保存布局、节点、项目图片和历史结果 (Ctrl+S)。AI 对话与草稿保存在本机。"
             :disabled="active.saving"
             @click="saveProjectFile(false)"
           >
@@ -298,7 +303,7 @@ onBeforeUnmount(() => {
           <button
             class="chrome-action chrome-save-as"
             type="button"
-            title="另存为新项目 (Ctrl+Shift+S)"
+            title="另存布局、节点和项目图片 (Ctrl+Shift+S)。AI 对话与草稿保存在本机。"
             :disabled="active.saving"
             @click="saveProjectFile(true)"
           >
@@ -380,6 +385,45 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <section
+      v-if="backupError || recoveryNotice || memoryPaused"
+      class="canvas-recovery-notice"
+      aria-live="polite"
+    >
+      <template v-if="backupError">
+        <p>本机记忆尚未更新。{{ backupError }}</p>
+        <button
+          class="btn"
+          type="button"
+          @click="retryBackup"
+        >
+          重试备份
+        </button>
+        <button
+          class="btn"
+          type="button"
+          @click="continueWithProjectFiles"
+        >
+          本次仅使用项目文件
+        </button>
+      </template>
+      <p v-else-if="memoryPaused">
+        本次已暂停本机记忆。请将需要保留的画布保存为 .npcanvas，AI 草稿和对话无法随本次关闭保留。
+      </p>
+      <template v-else>
+        <details>
+          <summary>查看上次画布的恢复详情</summary>
+          <p>{{ recoveryNotice }}</p>
+        </details>
+        <button
+          class="btn"
+          type="button"
+          @click="recoveryNotice = ''"
+        >
+          知道了
+        </button>
+      </template>
+    </section>
     <div class="canvas-window-content">
       <div
         v-if="recoveryError"
@@ -393,6 +437,13 @@ onBeforeUnmount(() => {
           @click="restore"
         >
           重新读取
+        </button>
+        <button
+          type="button"
+          class="btn"
+          @click="continueWithProjectFiles"
+        >
+          保留原记录，仅使用项目文件
         </button>
       </div>
       <p
@@ -408,6 +459,7 @@ onBeforeUnmount(() => {
         :key="active.id"
         v-model:gallery-open="galleryOpen"
         v-model:ai-open="active.chat.open"
+        :tab-id="active.id"
         :session="active.session"
         :chat="active.chat"
         :title="active.name"
@@ -454,6 +506,37 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.canvas-recovery-notice {
+  position: absolute;
+  z-index: 9;
+  top: calc(var(--canvas-chrome-height) + 8px);
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(660px, 74%);
+  max-height: 40%;
+  padding: 8px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel, var(--bg));
+  color: var(--text);
+  transform: translateX(-50%);
+}
+
+.canvas-recovery-notice p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.canvas-recovery-notice summary {
+  cursor: pointer;
+}
+
 .canvas-restore-state {
   display: grid;
   align-content: center;
@@ -821,8 +904,8 @@ onBeforeUnmount(() => {
   color: var(--text);
 }
 
-.window-actions button:focus-visible {
-  outline-offset: -2px;
+.canvas-topbar button:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--pink-deep);
 }
 
 .window-actions .window-close:hover {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { open, readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat, type FileHandle } from 'node:fs/promises'
 import { writeFileAtomicAsync } from '../../infrastructure/atomic-file'
 import { CANVAS_TOOLS, type CanvasSession, type CanvasBox } from '../../../shared/canvas-project'
 import { imageBytesWithRecipe, libraryImagePath, storeReferenceImage } from './library'
@@ -7,7 +7,7 @@ import { favoriteImagePath } from './recipes'
 import { pngSize } from '../../providers/novelai/png-response'
 
 const magic = Buffer.from('NPCANVAS1\n')
-const limit = 256 * 1024 * 1024
+const maxImageBytes = 256 * 1024 * 1024
 const maxManifest = 24 * 1024 * 1024
 type Entry = { name: string; size: number }
 
@@ -69,10 +69,12 @@ export function validateCanvasSession(session: CanvasSession) {
 
 export function canvasImageSlots(session: CanvasSession) {
   const slots = []
+  const imageIds = new Set<number>()
   for (const image of session.images) {
     if (image.asset?.kind !== 'gallery' || typeof image.asset.name !== 'string') {
       throw new Error('画布图片来源无效')
     }
+    imageIds.add(image.id)
     const asset = image.asset
     slots.push({
       name: asset.name,
@@ -93,16 +95,43 @@ export function canvasImageSlots(session: CanvasSession) {
         })
       }
     }
-    for (const ref of [
-      ...(node.request.params.preciseReferences ?? []),
-      ...(node.request.params.vibeReferences ?? []),
-    ]) {
+    const precise = node.request.params.preciseReferences ?? []
+    const vibe = node.request.params.vibeReferences ?? []
+    for (const ref of [...precise, ...vibe]) {
       slots.push({
         name: ref.imageName,
         replace: (name: string) => {
           ref.imageName = name
         },
       })
+    }
+    if (node.referenceBindings) {
+      if (!Array.isArray(node.referenceBindings)) {
+        throw new Error('画布参考连线数据损坏')
+      }
+      node.referenceBindings = node.referenceBindings.filter((binding) => {
+        if (
+          !binding ||
+          !Number.isSafeInteger(binding.imageId) ||
+          typeof binding.imageName !== 'string'
+        ) {
+          return false
+        }
+        const references = binding.role === 'precise' ? precise : vibe
+        return (
+          (binding.role === 'precise' || binding.role === 'vibe') &&
+          imageIds.has(binding.imageId) &&
+          references.some((ref) => ref.imageName === binding.imageName)
+        )
+      })
+      for (const binding of node.referenceBindings) {
+        slots.push({
+          name: binding.imageName,
+          replace: (name: string) => {
+            binding.imageName = name
+          },
+        })
+      }
     }
   }
   return slots
@@ -121,96 +150,135 @@ export async function snapshotFavorite(id: string) {
   return { kind: 'gallery' as const, name: storeReferenceImage(bytes), ...size }
 }
 
+function canonicalPngName(bytes: Buffer) {
+  return 'ref-' + createHash('sha256').update(bytes).digest('hex') + '.png'
+}
+
+async function portablePng(name: string) {
+  const path = libraryImagePath(name)
+  if (!path) {
+    throw new Error('画布引用的图片缺失：' + name)
+  }
+  if ((await stat(path)).size > maxImageBytes) {
+    throw new Error('单张画布图片超过 256 MiB：' + name)
+  }
+  const bytes = imageBytesWithRecipe(name)
+  if (bytes.length > maxImageBytes) {
+    throw new Error('单张画布图片连同配方超过 256 MiB：' + name)
+  }
+  return bytes
+}
+
 export async function saveCanvasFile(path: string, session: CanvasSession) {
   validateCanvasSession(session)
-  const assets = new Map<string, Buffer>()
+  const assets = new Map<string, { source: string; size: number }>()
   const originals = new Map<string, string>()
-  let total = 0
   for (const slot of canvasImageSlots(session)) {
     let name = originals.get(slot.name)
     if (!name) {
-      const source = libraryImagePath(slot.name)
-      if (!source) {
-        throw new Error('画布引用的图片缺失：' + slot.name)
-      }
-      if ((await stat(source)).size > limit - total) {
-        throw new Error('项目超过 256 MB')
-      }
-      const bytes = imageBytesWithRecipe(slot.name)
-      name = 'ref-' + createHash('sha256').update(bytes).digest('hex') + '.png'
+      const bytes = await portablePng(slot.name)
+      name = canonicalPngName(bytes)
       if (!assets.has(name)) {
-        total += bytes.length
-        assets.set(name, bytes)
+        assets.set(name, { source: slot.name, size: bytes.length })
       }
       originals.set(slot.name, name)
     }
     slot.replace(name)
   }
-  const entries = Array.from(assets, ([name, bytes]) => ({ name, size: bytes.length }))
+  const entries = Array.from(assets, ([name, asset]) => ({ name, size: asset.size }))
   const manifest = Buffer.from(JSON.stringify({ version: 1, session, entries }))
-  if (manifest.length > maxManifest || magic.length + 4 + manifest.length + total > limit) {
-    throw new Error('画布项目超出大小限制')
+  if (manifest.length > maxManifest) {
+    throw new Error('画布项目的节点与配置目录超过 24 MiB')
   }
   const length = Buffer.alloc(4)
   length.writeUInt32LE(manifest.length)
-  await writeFileAtomicAsync(path, Buffer.concat([magic, length, manifest, ...assets.values()]))
+  async function* chunks() {
+    yield magic
+    yield length
+    yield manifest
+    for (const [name, asset] of assets) {
+      const bytes = await portablePng(asset.source)
+      if (bytes.length !== asset.size || canonicalPngName(bytes) !== name) {
+        throw new Error('图片在保存期间发生变化，请重新保存画布')
+      }
+      yield bytes
+    }
+  }
+  await writeFileAtomicAsync(path, chunks())
+}
+
+async function readBytes(handle: FileHandle, position: number, length: number) {
+  const bytes = Buffer.allocUnsafe(length)
+  let offset = 0
+  while (offset < length) {
+    const read = await handle.read(bytes, offset, length - offset, position + offset)
+    if (read.bytesRead === 0) {
+      throw new Error('画布项目数据不完整')
+    }
+    offset += read.bytesRead
+  }
+  return bytes
 }
 
 export async function readCanvasFile(path: string): Promise<CanvasSession> {
   const handle = await open(path, 'r')
-  let bytes: Buffer
   try {
-    if ((await handle.stat()).size > limit) {
-      throw new Error('画布项目超过 256 MB')
+    const fileSize = (await handle.stat()).size
+    const header = await readBytes(handle, 0, magic.length + 4)
+    if (!header.subarray(0, magic.length).equals(magic)) {
+      throw new Error('无法识别此画布项目版本')
     }
-    bytes = await handle.readFile()
+    const length = header.readUInt32LE(magic.length)
+    let offset = header.length + length
+    if (length > maxManifest || offset > fileSize) {
+      throw new Error('画布目录损坏')
+    }
+    const manifest = await readBytes(handle, header.length, length)
+    const parsed = JSON.parse(manifest.toString('utf8')) as {
+      version: number
+      session: CanvasSession
+      entries: Entry[]
+    }
+    if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
+      throw new Error('画布格式无效')
+    }
+    validateCanvasSession(parsed.session)
+    const referenced = new Set(canvasImageSlots(parsed.session).map((slot) => slot.name))
+    const unique = new Set<string>()
+    const entries = []
+    for (const entry of parsed.entries) {
+      if (
+        !entry ||
+        !Number.isSafeInteger(entry.size) ||
+        entry.size < 24 ||
+        entry.size > maxImageBytes ||
+        offset + entry.size > fileSize ||
+        !referenced.has(entry.name) ||
+        unique.has(entry.name)
+      ) {
+        throw new Error('画布资源目录不完整')
+      }
+      unique.add(entry.name)
+      entries.push({ ...entry, offset })
+      offset += entry.size
+    }
+    if (offset !== fileSize || referenced.size !== entries.length) {
+      throw new Error('画布资源目录不完整')
+    }
+    // Verify the entire archive before importing any of its images into the shared library.
+    for (const importing of [false, true]) {
+      for (const entry of entries) {
+        const png = await readBytes(handle, entry.offset, entry.size)
+        if (canonicalPngName(png) !== entry.name || !pngSize(png)) {
+          throw new Error('画布图片校验失败')
+        }
+        if (importing) {
+          storeReferenceImage(png, { repairDamagedCopy: true })
+        }
+      }
+    }
+    return parsed.session
   } finally {
     await handle.close()
   }
-  if (!bytes.subarray(0, magic.length).equals(magic) || bytes.length < magic.length + 4) {
-    throw new Error('无法识别此画布项目版本')
-  }
-  const length = bytes.readUInt32LE(magic.length)
-  let offset = magic.length + 4 + length
-  if (length > maxManifest || offset > bytes.length) {
-    throw new Error('画布目录损坏')
-  }
-  const parsed = JSON.parse(bytes.toString('utf8', magic.length + 4, offset)) as {
-    version: number
-    session: CanvasSession
-    entries: Entry[]
-  }
-  if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
-    throw new Error('画布格式无效')
-  }
-  validateCanvasSession(parsed.session)
-  const chunks = new Map<string, Buffer>()
-  for (const entry of parsed.entries) {
-    if (
-      !Number.isSafeInteger(entry.size) ||
-      entry.size < 24 ||
-      offset + entry.size > bytes.length
-    ) {
-      throw new Error('画布图片数据不完整')
-    }
-    const png = bytes.subarray(offset, offset + entry.size)
-    const hash = createHash('sha256').update(png).digest('hex')
-    if (entry.name !== 'ref-' + hash + '.png' || !pngSize(png) || chunks.has(entry.name)) {
-      throw new Error('画布图片校验失败')
-    }
-    chunks.set(entry.name, png)
-    offset += entry.size
-  }
-  const referenced = new Set(canvasImageSlots(parsed.session).map((slot) => slot.name))
-  if (
-    offset !== bytes.length ||
-    referenced.size !== chunks.size ||
-    [...referenced].some((name) => !chunks.has(name))
-  ) {
-    throw new Error('画布资源目录不完整')
-  }
-  for (const png of chunks.values()) {
-    storeReferenceImage(png)
-  }
-  return parsed.session
 }

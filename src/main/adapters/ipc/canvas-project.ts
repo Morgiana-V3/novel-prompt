@@ -112,10 +112,10 @@ export function registerCanvasProjectIpc(context: IpcContext) {
   handle('canvas:session-save', (event, session) =>
     queueSession(event, () => saveCanvasRecovery(session, new Map(files))),
   )
-  handle('canvas:session-restore', (event) =>
+  handle('canvas:session-restore', (event, unreadableChats) =>
     queueSession(event, async () => {
       const restoredBindings = new Map<string, CanvasProjectBinding>()
-      const session = await restoreCanvasRecovery(restoredBindings)
+      const session = await restoreCanvasRecovery(restoredBindings, unreadableChats)
       if (context.getCanvasWindow()?.webContents === event.sender && !event.sender.isDestroyed()) {
         files.clear()
         for (const [id, binding] of restoredBindings) {
@@ -153,6 +153,7 @@ export function registerCanvasProjectIpc(context: IpcContext) {
     if (!path || saveAs) {
       const picked = await dialog.showSaveDialog(win, {
         filters,
+        title: '保存画布、节点和项目图片 · AI 对话保存在本机',
         defaultPath: path ?? basename(title) + '.npcanvas',
       })
       if (picked.canceled || !picked.filePath) {

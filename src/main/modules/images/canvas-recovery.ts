@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, stat, unlink } from 'node:fs/promises'
+import { copyFile, link, mkdir, readFile, readdir, stat, unlink } from 'node:fs/promises'
 import { extname, isAbsolute, join } from 'node:path'
 import type {
   CanvasRecoveryResult,
@@ -37,7 +37,6 @@ interface SessionIndex {
 }
 
 const maxIndexBytes = 64 * 1024 * 1024
-const maxBundleBytes = 2 * 1024 * 1024 * 1024
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
 const reference = /^ref-[a-f\d]{64}\.png$/
 const bundleFile = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}\.npcanvas$/i
@@ -82,16 +81,13 @@ function validateRecovery(session: CanvasRecoverySession) {
     }
     ids.add(tab.id)
     validateCanvasSession(tab.session)
-    if (tab.chat) {
-      JSON.parse(tab.chat)
-    }
   }
   if (ids.size && !ids.has(session.activeId)) {
     throw new Error('活动画布标签已不存在')
   }
 }
 
-async function readIndex(root: string): Promise<SessionIndex> {
+async function readRawIndex(root: string): Promise<SessionIndex> {
   const path = join(root, 'session.json')
   const info = await fileStats(path)
   if (!info) {
@@ -101,27 +97,36 @@ async function readIndex(root: string): Promise<SessionIndex> {
     throw new Error('画布恢复索引超出大小限制，原记录已保留')
   }
   const index: SessionIndex = JSON.parse(await readFile(path, 'utf8'))
-  if (index.version !== 1) {
-    throw new Error('无法识别画布恢复记录的版本')
+  if (index?.version !== 1 || !Array.isArray(index.tabs) || index.tabs.length > 256) {
+    throw new Error('无法识别画布恢复记录的版本或标签列表')
   }
+  return index
+}
+
+function validateSources(tab: StoredTab) {
+  if (
+    (tab.binding &&
+      (!isAbsolute(tab.binding.path) ||
+        extname(tab.binding.path).toLowerCase() !== '.npcanvas' ||
+        !Number.isFinite(tab.binding.modified))) ||
+    (tab.bundle !== undefined && !bundleFile.test(tab.bundle)) ||
+    !Array.isArray(tab.sources) ||
+    tab.sources.some(
+      (asset) =>
+        typeof asset.name !== 'string' ||
+        typeof asset.stamp !== 'string' ||
+        !reference.test(asset.copy),
+    )
+  ) {
+    throw new Error('画布恢复资源清单已损坏，原记录已保留')
+  }
+}
+
+async function readIndex(root: string) {
+  const index = await readRawIndex(root)
   validateRecovery(index)
   for (const tab of index.tabs) {
-    if (
-      (tab.binding &&
-        (!isAbsolute(tab.binding.path) ||
-          extname(tab.binding.path).toLowerCase() !== '.npcanvas' ||
-          !Number.isFinite(tab.binding.modified))) ||
-      (tab.bundle !== undefined && !bundleFile.test(tab.bundle)) ||
-      !Array.isArray(tab.sources) ||
-      tab.sources.some(
-        (asset) =>
-          typeof asset.name !== 'string' ||
-          typeof asset.stamp !== 'string' ||
-          !reference.test(asset.copy),
-      )
-    ) {
-      throw new Error('画布恢复资源清单已损坏，原记录已保留')
-    }
+    validateSources(tab)
   }
   return index
 }
@@ -239,18 +244,9 @@ export async function saveCanvasRecovery(
   await mkdir(root, { recursive: true })
   const previous = await readIndex(root)
   const tabs: StoredTab[] = []
-  const counted = new Set<string>()
   try {
-    let totalBytes = 0
     for (const tab of session.tabs) {
       const saved = await backupTab(root, tab, [...tabs, ...previous.tabs], bindings.get(tab.id))
-      if (saved.bundle && !counted.has(saved.bundle)) {
-        counted.add(saved.bundle)
-        totalBytes += (await stat(join(root, saved.bundle))).size
-        if (totalBytes > maxBundleBytes) {
-          throw new Error('画布恢复图片总量超过 2 GB，请先将部分标签保存为项目并关闭')
-        }
-      }
       tabs.push(saved)
     }
     const json = JSON.stringify({ version: 1, activeId: session.activeId, tabs })
@@ -265,15 +261,9 @@ export async function saveCanvasRecovery(
   await removeUnused(root, tabs).catch(() => {})
 }
 
-async function restoreTab(
-  root: string,
-  stored: StoredTab,
-  warnings: string[],
-  bindings: Map<string, CanvasProjectBinding>,
-) {
+async function restoreTab(root: string, stored: StoredTab, warnings: string[]) {
   const tab = tabData(stored)
   if (stored.binding) {
-    bindings.set(tab.id, stored.binding)
     const current = await fileStats(stored.binding.path).catch(() => undefined)
     if (current?.mtimeMs !== stored.binding.modified) {
       warnings.push(
@@ -325,22 +315,98 @@ async function restoreTab(
   return tab
 }
 
+// Keep the original index and every immutable bundle together before replacing the active index.
+// Hard links share disk space with healthy tabs and keep archived bytes alive after normal cleanup.
+async function preserveSession(root: string) {
+  const folder = join(root, 'quarantine', randomUUID())
+  await mkdir(folder, { recursive: true })
+  await copyFile(join(root, 'session.json'), join(folder, 'session.json'))
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isFile() || !bundleFile.test(entry.name)) {
+      continue
+    }
+    const source = join(root, entry.name)
+    const destination = join(folder, entry.name)
+    try {
+      await link(source, destination)
+    } catch {
+      await copyFile(source, destination)
+    }
+  }
+  return folder
+}
+
 export async function restoreCanvasRecovery(
   bindings: Map<string, CanvasProjectBinding>,
+  unreadableChats: string[] = [],
 ): Promise<CanvasRecoveryResult> {
+  if (
+    !Array.isArray(unreadableChats) ||
+    unreadableChats.length > 256 ||
+    !unreadableChats.every((id) => uuid.test(id))
+  ) {
+    throw new Error('待恢复的对话编号无效')
+  }
   const root = directory()
-  const index = await readIndex(root)
-  const warnings: string[] = []
   const tabs: CanvasRecoveryTab[] = []
+  const warnings: string[] = []
+  let index: SessionIndex
+  let repair = false
+  try {
+    index = await readRawIndex(root)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code) {
+      throw error
+    }
+    warnings.push('上次会话索引无法读取。你可以新建画布，或打开已有项目。')
+    index = { version: 1, activeId: '', tabs: [] }
+    repair = true
+  }
+  const healthy: StoredTab[] = []
+  const ids = new Set<string>()
+  const chatIds = new Set(unreadableChats)
   for (const stored of index.tabs) {
     try {
-      tabs.push(await restoreTab(root, stored, warnings, bindings))
+      validateRecovery({ activeId: stored?.id, tabs: [stored] })
+      validateSources(stored)
+      if (ids.has(stored.id)) {
+        throw new Error('标签编号重复')
+      }
+      if (stored.chat) {
+        try {
+          JSON.parse(stored.chat)
+        } catch {
+          chatIds.add(stored.id)
+        }
+      }
+      if (chatIds.has(stored.id)) {
+        stored.chat = ''
+        repair = true
+        warnings.push('「' + stored.name + '」的对话记录无法读取，已保留原始副本。')
+      }
+      const tab = await restoreTab(root, structuredClone(stored), warnings)
+      if (stored.binding) {
+        bindings.set(tab.id, stored.binding)
+      }
+      tabs.push(tab)
+      ids.add(tab.id)
+      healthy.push(stored)
     } catch (error) {
-      // Don't omit an affected label and let the next autosave drop its original backup.
-      throw new Error(
-        `恢复「${stored.name}」失败，已保留上次会话：${error instanceof Error ? error.message : String(error)}`,
+      repair = true
+      warnings.push(
+        '「' +
+          (stored?.name || '未知标签') +
+          '」未恢复：' +
+          (error instanceof Error ? error.message : String(error)),
       )
     }
   }
-  return { tabs, activeId: index.activeId, warnings }
+  const activeId = ids.has(index.activeId) ? index.activeId : (tabs[0]?.id ?? '')
+  if (repair || activeId !== index.activeId) {
+    const archive = await preserveSession(root)
+    const repaired: SessionIndex = { version: 1, activeId, tabs: healthy }
+    await writeFileAtomicAsync(join(root, 'session.json'), JSON.stringify(repaired))
+    return { tabs, activeId, warnings, archive }
+  }
+  return { tabs, activeId, warnings }
 }

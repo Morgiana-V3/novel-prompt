@@ -2,6 +2,7 @@
   --canvas-edge: 12px;
   --canvas-chrome-clearance: 52px;
   --canvas-gallery-width: 296px;
+  --canvas-ai-width: min(384px, 42vw);
   --canvas-surface-bg: color-mix(in srgb, var(--side) 92%, var(--line));
   --canvas-dock-bg: color-mix(in srgb, var(--bg) 90%, transparent);
   --canvas-dock-border: color-mix(in srgb, var(--line2) 86%, transparent);
@@ -21,11 +22,14 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  transition: left var(--dur-slow) var(--ease-glide);
 }
 
 .infinite-canvas.has-drawer .canvas-surface {
   left: calc(var(--canvas-gallery-width) + var(--canvas-edge));
+}
+
+.infinite-canvas.has-ai-drawer .canvas-surface {
+  right: calc(var(--canvas-ai-width) + var(--canvas-edge));
 }
 
 .canvas-viewport {
@@ -800,6 +804,39 @@
   transform: scale(var(--press-sm));
 }
 
+.infinite-canvas :deep(button:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--pink-deep);
+}
+
+.canvas-viewport :deep(.canvas-target-located)::after {
+  position: absolute;
+  z-index: 3;
+  inset: -4px;
+  border: 2px solid var(--pink-deep);
+  border-radius: 12px;
+  content: '';
+  pointer-events: none;
+  animation: canvas-locate 850ms var(--ease-out) both;
+}
+
+@keyframes canvas-locate {
+  from {
+    opacity: 1;
+    transform: scale(1.025);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-viewport :deep(.canvas-target-located)::after {
+    animation: none;
+  }
+}
+
 /* ---------- 进出场过渡 ---------- */
 .canvas-drawer-enter-active,
 .canvas-drawer-leave-active {
@@ -849,13 +886,9 @@
   pointer-events: none;
 }
 
-@media (width <= 700px) {
+@media (width <= 1040px) {
   .infinite-canvas {
     --canvas-gallery-width: 248px;
-  }
-
-  .infinite-canvas.has-drawer .canvas-surface {
-    left: 0;
   }
 
   .canvas-count {

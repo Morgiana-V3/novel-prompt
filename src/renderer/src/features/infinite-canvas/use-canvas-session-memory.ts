@@ -1,6 +1,6 @@
 import { markRaw, type Ref } from 'vue'
 import type { CanvasRecoverySession, CanvasRecoveryTab } from '@shared/contracts/canvas-recovery'
-import type { CanvasAiChatState } from './canvas-ai-chat'
+import { createCanvasAiChat, type CanvasAiChatState } from './canvas-ai-chat'
 import type { CanvasProjectTab } from './use-canvas-projects'
 
 function serializeChat(chat: CanvasAiChatState) {
@@ -8,6 +8,9 @@ function serializeChat(chat: CanvasAiChatState) {
 }
 
 export function restoreCanvasChat(entry: CanvasRecoveryTab): CanvasAiChatState {
+  if (!entry.chat) {
+    return createCanvasAiChat()
+  }
   const chat = JSON.parse(entry.chat) as CanvasAiChatState
   if (
     !chat ||
@@ -17,6 +20,18 @@ export function restoreCanvasChat(entry: CanvasRecoveryTab): CanvasAiChatState {
     throw new Error('无法读取本机保存的画布对话')
   }
   for (const thread of chat.conversations) {
+    if (
+      !thread ||
+      typeof thread.id !== 'string' ||
+      typeof thread.draft !== 'string' ||
+      !Array.isArray(thread.messages) ||
+      !Array.isArray(thread.explicitRefs) ||
+      !Array.isArray(thread.selectedSkillIds) ||
+      (thread.attachments != null && !Array.isArray(thread.attachments)) ||
+      thread.messages.some((message) => !message || typeof message.content !== 'string')
+    ) {
+      throw new Error('画布对话内容无法读取')
+    }
     thread.attachments ??= []
     if (thread.pending) {
       thread.error = '上次退出时回复尚未完成。请核对对话后再发送。'
@@ -60,6 +75,7 @@ export function useCanvasSessionMemory(
   tabs: Ref<CanvasProjectTab[]>,
   activeId: Ref<string>,
   onError: (error: unknown) => void,
+  onSaved: () => void,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let pendingSince = 0
@@ -89,6 +105,7 @@ export function useCanvasSessionMemory(
     pendingWrite = write.catch(() => {})
     return write.then(() => {
       reportedFailure = false
+      onSaved()
     })
   }
   function schedule() {

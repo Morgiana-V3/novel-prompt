@@ -4,14 +4,21 @@ import {
   MAX_CANVAS_AI_REFERENCES,
   canvasAiRecentReferences,
   type CanvasAiEdit,
+  type CanvasAiAttachment,
   type CanvasAiNodeReference,
 } from '@shared/canvas-ai'
 import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
 import { markRaw } from 'vue'
 import { assertCanvasProposalTargets, scopeCanvasAiEditGuard } from './canvas-ai-edit-guard'
 import type { SkillConfigItem } from '@shared/skills/types'
+import { modelVision, visionProvider } from '@shared/settings/vision'
 import { settingsState } from '../settings/state'
 import Icon from '../../shared/ui/Icon.vue'
+import { snapshotVibeSource } from './canvas-reference-bindings'
+import { canvasMaskPreviews } from './canvas-mask-preview'
+import { previewCanvasProposal } from './canvas-proposal-preview'
+import CanvasProposalPreview from './CanvasProposalPreview.vue'
+import { cleanErr } from '../../shared/lib/format'
 import MarkdownText from '../../shared/ui/MarkdownText.vue'
 import type { IconName } from '../../shared/ui/icons'
 import {
@@ -81,6 +88,7 @@ const props = defineProps<{
   session: CanvasSession
   chat: CanvasAiChatState
   title: string
+  placeAttachment: (file: Extract<CanvasAiAttachment, { kind: 'image' }>) => Promise<CanvasImage>
   imagePreview: (asset: CanvasAsset) => CanvasPreview | undefined
 }>()
 
@@ -232,6 +240,7 @@ function referenceKey(reference: CanvasAiNodeReference) {
 const explicitRefs = computed(() => conversation.value.explicitRefs)
 const canAttach = computed(
   () =>
+    !conversation.value.importingAttachments &&
     explicitRefs.value.length + conversation.value.attachments.length < MAX_CANVAS_AI_REFERENCES,
 )
 const pinnedKeys = computed(() => new Set(explicitRefs.value.map(referenceKey)))
@@ -246,6 +255,22 @@ const implicitRefs = computed(() => {
   }
   const reference = referenceFor(item)
   return pinnedKeys.value.has(referenceKey(reference)) ? [] : [reference]
+})
+
+const textOnlyImages = computed(() => {
+  const settings = settingsState.settings
+  if (!settings || modelVision(settings.model) !== 'no' || visionProvider(settings)) {
+    return false
+  }
+  return (
+    conversation.value.attachments.some((file) => file.kind === 'image') ||
+    [...explicitRefs.value, ...implicitRefs.value].some(
+      (entry) =>
+        entry.sourceId !== undefined ||
+        entry.outputId !== undefined ||
+        itemsById.value.get(entry.id)?.kind === 'image',
+    )
+  )
 })
 
 const pickerOptions = computed(() => {
@@ -438,6 +463,66 @@ function attachNodeReference(reference: CanvasAiNodeReference) {
   picker.value = null
 }
 
+async function useAttachment(file: CanvasAiAttachment) {
+  const thread = conversation.value
+  if (file.kind !== 'image' || thread.importingAttachments || thread.pending) {
+    return
+  }
+  const sameFile = (entry: CanvasAiAttachment) =>
+    entry.kind === 'image' && entry.imageName === file.imageName
+  const inDraft = thread.attachments.some(sameFile)
+  const existing = props.session.images.find(
+    (image) => image.asset.kind === 'gallery' && image.asset.name === file.imageName,
+  )
+  if (!inDraft && !canAttach.value && !thread.explicitRefs.some((ref) => ref.id === existing?.id)) {
+    thread.error = '引用已满，请先移除一个附件或节点'
+    return
+  }
+  thread.importingAttachments = true
+  thread.error = ''
+  try {
+    const image = await props.placeAttachment(file)
+    thread.attachments = thread.attachments.filter((entry) => !sameFile(entry))
+    if (!thread.explicitRefs.some((ref) => ref.id === image.id)) {
+      thread.explicitRefs.push({ id: image.id, title: image.asset.label ?? file.label })
+    }
+  } catch (error) {
+    thread.error = cleanErr(error)
+  } finally {
+    thread.importingAttachments = false
+  }
+}
+
+function reviseProposal(message: CanvasChatMessage) {
+  const thread = conversation.value
+  const index = thread.messages.indexOf(message)
+  const previous =
+    message.origin === 'external'
+      ? message
+      : thread.messages
+          .slice(0, index)
+          .reverse()
+          .find((entry) => entry.role === 'user')
+  const question = previous?.content
+  if (!hasCanvasChatDraft(thread) && previous) {
+    thread.attachments = previous.attachments?.map((file) => ({ ...file })) ?? []
+    for (const reference of previous.references ?? []) {
+      const item = itemsById.value.get(reference.id)
+      if (item && canAttach.value) {
+        pinReference(referenceFor(item))
+      }
+    }
+  }
+  const request = question
+    ? '根据当前画布重新拟定方案：' + question
+    : '请根据当前画布重新拟定上一个方案。'
+  if (!thread.draft.includes(request)) {
+    thread.draft = [thread.draft, request].filter(Boolean).join('\n\n')
+  }
+  thread.mode = 'edit'
+  focusInput()
+}
+
 async function attachReference(item: CanvasRefItem) {
   if (!pinReference(referenceFor(item))) {
     return
@@ -529,22 +614,58 @@ function cancelActiveRequest() {
   }
 }
 
-function applyProposal(message: CanvasChatMessage) {
+async function applyProposal(message: CanvasChatMessage, commandId?: string) {
   const proposal = message.proposal
   if (!proposal || proposal.applying) {
     return
   }
+  const preview = previewCanvasProposal(props.session, proposal)
+  if (preview.status !== 'pending') {
+    proposal.error = preview.error || '当前画布已经与方案一致'
+    return
+  }
   proposal.applying = true
   proposal.error = ''
-  emit('applyEdit', proposal.edit, proposal.guard, (targets, error) => {
-    proposal.applying = false
-    if (error) {
-      proposal.error = error
-      return
+  const session = props.session
+  try {
+    const sources = new Set([
+      ...(proposal.edit.createOperations ?? []).flatMap(
+        (node) => node.vibeReferences?.map((ref) => ref.imageId) ?? [],
+      ),
+      ...(proposal.edit.connectWires ?? [])
+        .filter((wire) => wire.role === 'vibe')
+        .map((wire) => wire.imageId),
+    ])
+    for (const sourceId of sources) {
+      const asset = session.images.find((image) => image.id === sourceId)?.asset
+      if (asset?.kind !== 'gallery') {
+        throw new Error('Vibe 的画布来源已移除，请重新读取画布')
+      }
+      await snapshotVibeSource(asset.name)
     }
-    message.appliedTargets = targets
-    delete message.proposal
-  })
+    if (commandId) {
+      await window.canvasApi.checkCanvasCommand(commandId)
+    }
+    if (
+      session !== props.session ||
+      !panelRef.value?.isConnected ||
+      !conversation.value.messages.includes(message)
+    ) {
+      throw new Error('画布或对话已切换，请返回原方案后采纳')
+    }
+    emit('applyEdit', proposal.edit, proposal.guard, (targets, error) => {
+      if (error) {
+        proposal.error = error
+      } else {
+        message.appliedTargets = targets
+        delete message.proposal
+      }
+    })
+  } catch (error) {
+    proposal.error = cleanErr(error)
+  } finally {
+    proposal.applying = false
+  }
 }
 
 interface AgentQuestion {
@@ -592,6 +713,7 @@ async function submitQuestion(agent?: AgentQuestion) {
     mode: agent?.mode ?? thread.mode,
     skillIds: [...thread.selectedSkillIds],
     referencedIds: references.map(({ id }) => id),
+    maskPreviews: canvasMaskPreviews(props.session, references),
     references,
     messages,
     canvas: buildCanvasAiSnapshot(props.session, props.title, [
@@ -652,7 +774,7 @@ async function runCanvasCommand(
       throw new Error('该方案不存在、正在应用或已应用，请重新读取对话')
     }
     selectConversation(thread.id)
-    applyProposal(message)
+    await applyProposal(message, request.requestId)
     if (message.proposal?.error) {
       throw new Error(message.proposal.error)
     }
@@ -850,15 +972,33 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
       </div>
 
       <article
-        v-for="(message, index) in conversation.messages"
-        :key="index"
+        v-for="message in conversation.messages"
+        :key="message.id"
+        :aria-label="
+          message.origin === 'external'
+            ? '外部 Agent'
+            : message.role === 'assistant'
+              ? '画布 AI 回复'
+              : '你的提问'
+        "
         :class="'chat-' + message.role"
       >
-        <small
-          v-if="message.origin === 'external'"
-          class="ai-external-author"
-          >外部 Agent</small
+        <div
+          v-if="message.role === 'assistant' || message.origin === 'external'"
+          class="ai-message-author"
         >
+          <Icon
+            :name="message.origin === 'external' ? 'link' : 'sparkle'"
+            :size="13"
+          />
+          <span>{{ message.origin === 'external' ? '外部 Agent' : '画布 AI' }}</span>
+        </div>
+        <div
+          v-if="message.role === 'user'"
+          class="ai-message-content"
+        >
+          {{ message.content }}
+        </div>
         <div
           v-if="message.references?.length || message.skills?.length || message.attachments?.length"
           class="ai-sent-references"
@@ -880,6 +1020,16 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
               :size="13"
             />
             <span class="truncate">{{ file.label }}</span>
+            <button
+              v-if="file.kind === 'image'"
+              type="button"
+              class="ai-file-use"
+              :disabled="conversation.importingAttachments || conversation.pending"
+              :aria-label="'将 ' + file.label + ' 用作画布引用'"
+              @click="useAttachment(file)"
+            >
+              用作画布引用
+            </button>
           </span>
           <button
             v-for="reference in message.references"
@@ -891,10 +1041,16 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
                 : '引用的元素或结果已移除'
             "
             :disabled="!referenceAvailable(reference)"
-            class="ai-sent-reference truncate"
+            class="ai-sent-reference"
             @click="emit('focusReference', reference)"
           >
-            @{{ reference.title }}{{ referenceAvailable(reference) ? '' : '（已移除）' }}
+            <Icon
+              :name="itemsById.get(reference.id)?.icon ?? 'link'"
+              :size="11"
+            />
+            <span class="truncate"
+              >{{ reference.title }}{{ referenceAvailable(reference) ? '' : '（已移除）' }}</span
+            >
           </button>
           <span
             v-for="name in message.skills"
@@ -906,14 +1062,9 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
         </div>
         <MarkdownText
           v-if="message.role === 'assistant'"
+          class="ai-reply"
           :text="message.content"
         />
-        <div
-          v-else
-          class="ai-message-content"
-        >
-          {{ message.content }}
-        </div>
         <p
           v-if="message.deliveryError"
           class="ai-error"
@@ -925,27 +1076,31 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
           v-if="message.proposal"
           class="ai-edit-proposal"
         >
-          <button
-            type="button"
-            class="btn small"
-            :disabled="message.proposal.applying"
-            @click="applyProposal(message)"
-          >
-            {{ message.proposal.applying ? '正在应用…' : '应用到画布' }}
-          </button>
-          <p
-            v-if="message.proposal.error"
-            class="ai-error"
-            role="alert"
-          >
-            {{ message.proposal.error }}
-          </p>
+          <CanvasProposalPreview
+            :session="props.session"
+            :proposal="message.proposal"
+            @apply="applyProposal(message)"
+            @revise="reviseProposal(message)"
+          />
         </div>
-        <div
+        <details
           v-if="message.appliedTargets?.length"
           class="ai-applied-list"
-          aria-label="已应用到画布的变更"
+          :open="message.appliedTargets.length === 1"
         >
+          <summary>
+            <Icon
+              name="check"
+              :size="14"
+            />
+            <strong>已应用到画布</strong>
+            <span>{{ message.appliedTargets.length }} 个节点</span>
+            <Icon
+              class="ai-applied-chevron"
+              name="chevron"
+              :size="12"
+            />
+          </summary>
           <div
             v-for="target in message.appliedTargets"
             :key="target.id"
@@ -980,7 +1135,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
               打开
             </button>
           </div>
-        </div>
+        </details>
       </article>
 
       <div
@@ -1158,6 +1313,13 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
         {{ dragging ? '松开以添加到当前对话' : '正在读取附件…' }}
       </p>
       <p
+        v-if="textOnlyImages"
+        class="ai-file-status"
+        role="status"
+      >
+        当前配置只支持文字。若要让 AI 看图，可在主窗口设置识图模型。
+      </p>
+      <p
         v-if="conversation.error"
         class="ai-error"
         role="alert"
@@ -1174,31 +1336,46 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
         "
         class="ai-chips"
       >
-        <button
+        <span
           v-for="(file, fileIndex) in conversation.attachments"
           :key="'file-' + fileIndex"
-          type="button"
-          class="ai-chip ai-file-label"
-          :title="file.label"
-          :aria-label="'移除附件 ' + file.label"
-          @click="conversation.attachments.splice(fileIndex, 1)"
+          class="ai-file-actions"
         >
-          <img
+          <button
+            type="button"
+            class="ai-chip ai-file-label"
+            :title="file.label"
+            :aria-label="'移除附件 ' + file.label"
+            :disabled="conversation.importingAttachments"
+            @click="conversation.attachments.splice(fileIndex, 1)"
+          >
+            <img
+              v-if="file.kind === 'image'"
+              :src="'np-img://img/' + file.imageName"
+              alt=""
+            />
+            <Icon
+              v-else
+              name="file"
+              :size="13"
+            />
+            <span class="truncate">{{ file.label }}</span>
+            <Icon
+              name="x"
+              :size="11"
+            />
+          </button>
+          <button
             v-if="file.kind === 'image'"
-            :src="'np-img://img/' + file.imageName"
-            alt=""
-          />
-          <Icon
-            v-else
-            name="file"
-            :size="13"
-          />
-          <span class="truncate">{{ file.label }}</span>
-          <Icon
-            name="x"
-            :size="11"
-          />
-        </button>
+            type="button"
+            class="ai-file-use"
+            :disabled="conversation.importingAttachments || conversation.pending"
+            :aria-label="'将 ' + file.label + ' 用作画布引用'"
+            @click="useAttachment(file)"
+          >
+            用作画布引用
+          </button>
+        </span>
         <button
           v-for="skill in selectedSkills"
           :key="skill.id"
@@ -1392,7 +1569,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   bottom: 12px;
   display: flex;
   flex-direction: column;
-  width: min(384px, calc(100% - 24px));
+  width: var(--canvas-ai-width);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line2) 92%, transparent);
   border-radius: 14px;
@@ -1515,36 +1692,46 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
 }
 
 .ai-messages article {
-  margin-bottom: 12px;
-  padding: 4px 2px;
+  min-width: 0;
+  margin-bottom: 16px;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.65;
 }
 
 .ai-messages article.chat-user {
   width: fit-content;
-  max-width: 88%;
+  max-width: 89%;
   margin-left: auto;
   padding: 8px 11px;
-  border-radius: 10px 10px 3px;
-  background: color-mix(in srgb, var(--pink-soft) 65%, var(--side));
+  border-radius: 11px 11px 3px;
+  background: color-mix(in srgb, var(--pink-soft) 54%, var(--side));
 }
 
-.ai-external-author {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--muted);
+.ai-message-author {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 5px;
+  color: var(--text2);
   font-size: 11px;
+  font-weight: 600;
+}
+
+.ai-message-author svg {
+  flex: none;
+  color: var(--pink-deep);
 }
 
 .ai-sent-references {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 7px;
-  margin-bottom: 4px;
-  color: var(--pink-deep);
+  align-items: center;
+  gap: 4px;
+  margin-block: 6px 2px;
+  min-width: 0;
+  color: var(--text2);
   font-size: 11px;
-  font-weight: 500;
+  line-height: 1.4;
 }
 
 .ai-sent-reference,
@@ -1553,29 +1740,38 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
 }
 
 .ai-sent-reference {
-  padding: 0;
-  border: 0;
-  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 2px 5px;
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  background: var(--bg);
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
 
-.ai-sent-reference:hover,
-.ai-sent-reference:focus-visible {
-  text-decoration: underline;
+.ai-sent-reference svg {
+  flex: none;
+}
+
+.ai-sent-reference:hover {
+  color: var(--text);
+  border-color: var(--pink-line);
 }
 
 .ai-sent-reference:disabled {
-  color: var(--muted);
+  color: var(--text2);
+  border-style: dashed;
   cursor: default;
 }
 
-.ai-edit-proposal {
-  display: grid;
-  justify-items: start;
-  gap: 4px;
-  margin-top: 8px;
+.ai-edit-proposal,
+.ai-applied-list {
+  min-width: 0;
+  margin-top: 9px;
 }
 
 .ai-message-content {
@@ -1584,13 +1780,88 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   user-select: text;
 }
 
+.ai-reply {
+  line-height: 1.7;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ai-reply :deep(p) {
+  margin: 0 0 0.58em;
+}
+
+.ai-reply :deep(:is(ol, ul)) {
+  margin-block: 0.45em;
+  padding-inline-start: 1.4em;
+}
+
+.ai-reply :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  margin-block: 0.7em 0.22em;
+  line-height: 1.45;
+}
+
+.ai-reply :deep(> :first-child) {
+  margin-top: 0;
+}
+
+.ai-reply :deep(> :last-child) {
+  margin-bottom: 0;
+}
+
 .ai-applied-list {
-  display: grid;
-  gap: 6px;
-  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line2);
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.ai-applied-list summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text2);
+  font-size: 11px;
+}
+
+.ai-applied-list summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-applied-list summary > svg:first-child {
+  color: var(--ok);
+}
+
+.ai-applied-list summary strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.ai-applied-chevron {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.ai-applied-list[open] .ai-applied-chevron {
+  transform: rotate(90deg);
+}
+
+.ai-messages :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--pink-deep);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-applied-chevron {
+    transition: none;
+  }
 }
 
 .ai-applied-card {
+  margin-top: 5px;
   display: flex;
   align-items: center;
   border: 1px solid var(--line);
@@ -1967,5 +2238,29 @@ button.ai-chip:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ai-file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ai-file-use {
+  flex: none;
+  padding: 3px 5px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ai-file-use:focus-visible,
+.ai-file-use:hover {
+  border-color: var(--pink-deep);
 }
 </style>

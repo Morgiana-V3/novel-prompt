@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { CanvasAsset, CanvasImage, CanvasPoint, CanvasSession, CanvasBox } from './session'
 import { removeCanvasNode } from './operations'
+import { freePosition } from './layout'
 import { snapMove, snapResize, type SnapLine } from './snapping'
 
 const MIN_ZOOM = 0.15
@@ -165,17 +166,26 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     const maxSide = 300
     const width = maxSide * Math.min(1, aspectRatio)
     const height = maxSide / Math.max(1, aspectRatio)
-    const offset = (session.images.length % 6) * 24
     const x = atPoint
       ? atPoint.x - width / 2
-      : (availableWidth / 2 + offset - origin.value.x) / zoom.value - width / 2
+      : (availableWidth / 2 - origin.value.x) / zoom.value - width / 2
     const y = atPoint
       ? atPoint.y - height / 2
-      : (center.value.y + offset - origin.value.y) / zoom.value - height / 2
+      : (center.value.y - origin.value.y) / zoom.value - height / 2
     const image: CanvasImage = { id: session.nextImageId, asset, x, y, width, height }
 
+    if (!atPoint) {
+      image.x = freePosition(session, image)
+    }
     session.nextImageId += 1
     session.images.push(image)
+    const bounds = getImageBounds(image)
+    if (!atPoint && bounds.left + bounds.width > availableWidth) {
+      const selected = [...session.images, ...session.operations].find(
+        (box) => box.id === session.selectedId,
+      )
+      fitImages(availableWidth, selected ? [selected, image] : [image])
+    }
     selectImage(image)
   }
 

@@ -3,6 +3,7 @@ import { shell } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -255,11 +256,36 @@ export async function importGalleryImage(
   return imageInfo(name)!
 }
 
+function referenceHasBytes(path: string, png: Buffer) {
+  if (statSync(path).size !== png.length) {
+    return false
+  }
+  const file = openSync(path, 'r')
+  const chunk = Buffer.allocUnsafe(64 * 1024)
+  try {
+    let offset = 0
+    while (offset < png.length) {
+      const read = readSync(file, chunk, 0, Math.min(chunk.length, png.length - offset), offset)
+      if (!read || !chunk.subarray(0, read).equals(png.subarray(offset, offset + read))) {
+        return false
+      }
+      offset += read
+    }
+    return true
+  } finally {
+    closeSync(file)
+  }
+}
+
 /** Immutable reference copies survive gallery cleanup and workspace edits. */
-export function storeReferenceImage(png: Buffer): string {
+export function storeReferenceImage(png: Buffer, options?: { repairDamagedCopy: true }): string {
   const name = 'ref-' + createHash('sha256').update(png).digest('hex') + '.png'
   const path = join(ensure(join(root(), 'references')), name)
   if (!existsSync(path)) {
+    writeFileAtomic(path, png)
+  } else if (options?.repairDamagedCopy && !referenceHasBytes(path, png)) {
+    // Preserve any externally changed bytes before restoring the original content-addressed copy.
+    copyFileSync(path, path + '.damaged-' + randomUUID())
     writeFileAtomic(path, png)
   } else {
     touchReferenceImage(path)

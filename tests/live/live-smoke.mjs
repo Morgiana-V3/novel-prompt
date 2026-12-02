@@ -338,7 +338,9 @@ try {
   const canvasAction = catalog.find((tool) => tool.name === 'ui_infinite_canvas')
   assert.ok(canvasAction.inputSchema.required.includes('operation_id'))
   assert.equal(canvasAction.annotations.readOnlyHint, false)
-  assert.ok(canvasAction.inputSchema.properties.action.enum.includes('run_operation'))
+  for (const action of ['undo', 'redo', 'run_operation']) {
+    assert.ok(canvasAction.inputSchema.properties.action.enum.includes(action))
+  }
   assert.ok(canvasAction.inputSchema.properties.action.enum.includes('add_ai_reference'))
   assert.equal(canvasTool.inputSchema.properties.limit.maximum, 100)
   assert.equal(canvasTool.inputSchema.properties.include_attachment_text.type, 'boolean')
@@ -347,6 +349,8 @@ try {
   if (canvas.open) {
     assert.ok(canvas.tabs.some((tab) => tab.id === canvas.activeTabId))
     assert.equal(canvas.document.tabId, canvas.activeTabId)
+    assert.equal(typeof canvas.document.canUndo, 'boolean')
+    assert.equal(typeof canvas.document.canRedo, 'boolean')
     assert.ok(canvas.document.images.length + canvas.document.operations.length <= 1)
   } else {
     assert.deepEqual(canvas, { open: false, activeTabId: null, tabs: [], document: null })

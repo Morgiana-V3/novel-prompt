@@ -1,3 +1,5 @@
+import { canvasEditTargets } from '@shared/canvas-ai'
+import { parseCanvasProposalEdit } from '@shared/canvas-ai-proposal'
 import type { CanvasAiEdit, CanvasAiReferenceMode } from '@shared/canvas-ai'
 import type { NaiVersion } from '@shared/generation/types'
 import { isGenerateKind, runningCards } from './operations'
@@ -27,31 +29,6 @@ export function captureCanvasAiEditGuard(session: CanvasSession): CanvasAiEditGu
   )
 }
 
-function canvasEditTargets(edit: CanvasAiEdit) {
-  const imageIds = new Set<number>()
-  const operationIds = new Set(edit.removeOperationIds)
-  for (const spec of [...(edit.createOperations ?? []), ...(edit.updateOperations ?? [])]) {
-    if ('id' in spec) {
-      operationIds.add(spec.id)
-    }
-    if (typeof spec.sourceImageId === 'number') {
-      imageIds.add(spec.sourceImageId)
-    }
-  }
-  for (const spec of edit.createOperations ?? []) {
-    for (const ref of [...(spec.preciseReferences ?? []), ...(spec.vibeReferences ?? [])]) {
-      imageIds.add(ref.imageId)
-    }
-  }
-  for (const wire of [...(edit.connectWires ?? []), ...(edit.disconnectWires ?? [])]) {
-    imageIds.add(wire.imageId)
-    if (wire.operationId !== undefined) {
-      operationIds.add(wire.operationId)
-    }
-  }
-  return { imageIds, operationIds }
-}
-
 function assertPreciseReferenceModel(
   version: NaiVersion,
   ref: { mode?: CanvasAiReferenceMode; strength?: number },
@@ -62,6 +39,7 @@ function assertPreciseReferenceModel(
 }
 
 export function assertCanvasProposalTargets(session: CanvasSession, edit: CanvasAiEdit) {
+  parseCanvasProposalEdit(edit)
   const targets = canvasEditTargets(edit)
   const images = new Map(session.images.map((image) => [image.id, image]))
   const operations = new Map(session.operations.map((operation) => [operation.id, operation]))
@@ -138,6 +116,8 @@ export function scopeCanvasAiEditGuard(
   return new Map(Array.from(ids, (id) => [id, snapshot.get(id)]))
 }
 
+export class CanvasEditStaleError extends Error {}
+
 export function assertCanvasAiEditCurrent(session: CanvasSession, guard: CanvasAiEditGuard) {
   const nodes = new Map<number, CanvasImage | CanvasOperation>()
   for (const node of [...session.images, ...session.operations]) {
@@ -148,7 +128,7 @@ export function assertCanvasAiEditCurrent(session: CanvasSession, guard: CanvasA
   for (const [id, expected] of guard) {
     const node = nodes.get(id)
     if (!expected || !node || captureNode(node).content !== expected.content) {
-      throw new Error(`画布元素 #${id} 已更改或移除，请根据最新画布重新提问。`)
+      throw new CanvasEditStaleError(`画布元素 #${id} 已更改或移除，请根据最新画布重新提问。`)
     }
     if ('request' in node && runningCards.has(node)) {
       throw new Error(`卡片 #${id} 正在执行，请等待任务完成后再核对方案。`)

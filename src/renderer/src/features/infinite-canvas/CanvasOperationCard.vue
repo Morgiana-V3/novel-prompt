@@ -33,6 +33,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   drag: [event: PointerEvent]
   resize: [event: PointerEvent]
+  resizeKey: [event: KeyboardEvent]
+  nudge: [event: KeyboardEvent]
   select: []
   openPrimary: []
 }>()
@@ -128,6 +130,8 @@ function handlePointerDown(event: PointerEvent) {
     @focus="emit('select')"
     @click.stop="emit('select')"
     @dblclick.stop="emit('openPrimary')"
+    @keydown.enter.self.stop.prevent="emit('openPrimary')"
+    @keydown.self="emit('nudge', $event)"
   >
     <header class="op-box-caption">
       <span
@@ -295,7 +299,13 @@ function handlePointerDown(event: PointerEvent) {
       v-if="!preview"
       class="canvas-resize-handle"
       type="button"
-      aria-label="缩放操作盒子"
+      role="slider"
+      aria-label="操作盒尺寸，方向键调整，Shift 加速"
+      :aria-valuenow="Math.round(node.width)"
+      :aria-valuetext="`${Math.round(node.width)} × ${Math.round(node.height)}`"
+      :aria-valuemin="180"
+      :aria-valuemax="760"
+      @keydown="emit('resizeKey', $event)"
       @pointerdown.stop="emit('resize', $event)"
       @dblclick.stop
     />

@@ -101,7 +101,7 @@ export function ensureOutputBranch(
 
 export type CanvasClipboardItem =
   | { kind: 'image'; image: CanvasImage }
-  | { kind: 'operation'; node: CanvasOperation; source?: CanvasImage }
+  | { kind: 'operation'; node: CanvasOperation; source?: CanvasImage; originTab?: string }
 
 // 跨标签共享快照；粘贴时重新分配节点编号并解析底图。
 export const canvasClipboard = shallowRef<CanvasClipboardItem>()

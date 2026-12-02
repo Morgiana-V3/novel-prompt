@@ -12,6 +12,8 @@ interface CanvasCommandView {
 const stepLabels = {
   open_window: '打开画布窗口',
   new_tab: '新建画布',
+  undo: '撤销画布编辑',
+  redo: '重做画布编辑',
   switch_tab: '切换画布标签',
   place_image: '放置图库图片',
   select_node: '定位画布元素',

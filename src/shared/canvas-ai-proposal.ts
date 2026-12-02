@@ -1,0 +1,201 @@
+import type { CanvasAiCreateOperation, CanvasAiEdit, CanvasAiUpdateOperation } from './canvas-ai'
+import { assertCanvasReferenceKinds } from './canvas-ai'
+import { defaultCanvasVersion } from './canvas-project'
+import { MAX_CHARACTERS, isGridPosition, parsePosition } from './generation/presets'
+import { MAX_REFERENCES, REFERENCE_MODES } from './generation/references'
+import { NAI_SAMPLERS, NAI_VERSIONS, UC_PRESET_NAMES } from './generation/types'
+import { MAX_VIBES } from './generation/vibes'
+import { validateArguments, type Schema } from './contracts/json-schema'
+
+const id = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
+const tempId = { type: 'string', minLength: 1, maxLength: 100 }
+const text = { type: 'string', maxLength: 30000 }
+const fraction = { type: 'number', minimum: 0, maximum: 1 }
+const amount = { type: 'number', minimum: 0, maximum: 5 }
+const dimension = { type: 'integer', minimum: 64, maximum: 4096 }
+const margin = { type: 'integer', minimum: 0, maximum: 1024 }
+const kind = { type: 'string', enum: ['generate', 'inpaint', 'outpaint', 'enhance', 'upscale'] }
+const role = { type: 'string', enum: ['img2img', 'source', 'precise', 'vibe'] }
+const mode = { type: 'string', enum: REFERENCE_MODES }
+
+function object(properties: Record<string, Schema>, required: string[] = []): Schema {
+  return { type: 'object', properties, required, additionalProperties: false }
+}
+
+function list(items: Schema, maxItems: number, minItems = 0): Schema {
+  return { type: 'array', items, minItems, maxItems }
+}
+
+const fields = {
+  kind,
+  base: text,
+  negative: text,
+  characters: list(
+    object({ prompt: text, negative: text, position: { type: 'string', maxLength: 100 } }, [
+      'prompt',
+    ]),
+    MAX_CHARACTERS.v5,
+  ),
+  version: { type: 'string', enum: NAI_VERSIONS },
+  width: dimension,
+  height: dimension,
+  steps: { type: 'integer', minimum: 1, maximum: 50 },
+  guidance: { type: 'number', minimum: 0, maximum: 10 },
+  sampler: { type: 'string', enum: NAI_SAMPLERS },
+  seed: { type: ['integer', 'null'], minimum: 0, maximum: 4294967295 },
+  count: { type: 'integer', enum: [1, 2, 4] },
+  qualityTags: { type: 'boolean' },
+  qualityMode: { type: 'string', enum: ['standard', 'light'] },
+  ucPreset: { type: 'string', enum: UC_PRESET_NAMES },
+  strength: { type: 'number', minimum: 0.01, maximum: 1 },
+  noise: fraction,
+  scale: { type: 'number', enum: [1, 1.5] },
+  margins: object({ left: margin, right: margin, top: margin, bottom: margin }),
+}
+const create = object(
+  {
+    ...fields,
+    tempId,
+    afterTempId: tempId,
+    sourceImageId: id,
+    preciseReferences: list(
+      object({ imageId: id, mode, strength: amount, fidelity: fraction }, ['imageId']),
+      MAX_REFERENCES,
+    ),
+    vibeReferences: list(
+      object({ imageId: id, strength: fraction, information: fraction }, ['imageId']),
+      MAX_VIBES,
+    ),
+  } satisfies Record<keyof CanvasAiCreateOperation, Schema>,
+  ['kind'],
+)
+const update = object(
+  { ...fields, id, sourceImageId: { ...id, type: ['integer', 'null'] } } satisfies Record<
+    keyof CanvasAiUpdateOperation,
+    Schema
+  >,
+  ['id'],
+)
+const connect = object(
+  {
+    imageId: id,
+    operationId: id,
+    operationTempId: tempId,
+    role,
+    strength: amount,
+    noise: fraction,
+    mode,
+    fidelity: fraction,
+    information: fraction,
+  },
+  ['imageId', 'role'],
+)
+const disconnect = object({ imageId: id, operationId: id, role }, [
+  'imageId',
+  'operationId',
+  'role',
+])
+const MAX_EDIT_ITEMS = 64
+
+export const CANVAS_EDIT_SCHEMA = object({
+  createOperations: list(create, MAX_EDIT_ITEMS, 1),
+  updateOperations: list(update, MAX_EDIT_ITEMS, 1),
+  connectWires: list(connect, MAX_EDIT_ITEMS, 1),
+  disconnectWires: list(disconnect, MAX_EDIT_ITEMS, 1),
+  removeOperationIds: list(id, MAX_EDIT_ITEMS, 1),
+} satisfies Record<keyof CanvasAiEdit, Schema>)
+
+function checkParameters(spec: CanvasAiUpdateOperation | CanvasAiCreateOperation) {
+  const margins = Object.values(spec.margins ?? {})
+  if (
+    [spec.width, spec.height, ...margins].some((value) => value !== undefined && value % 64 !== 0)
+  ) {
+    throw new Error('画幅和扩图边距须为 64 的倍数')
+  }
+  if (spec.width && spec.height && spec.width * spec.height > 4 * 1024 * 1024) {
+    throw new Error('画幅总像素超出限制')
+  }
+  if (spec.characters) {
+    if (spec.version && spec.characters.length > MAX_CHARACTERS[spec.version]) {
+      throw new Error('角色数量超出所选模型的上限')
+    }
+    for (const character of spec.characters) {
+      if (
+        character.position?.trim() &&
+        (!parsePosition(character.position) ||
+          (spec.version === 'v4.5' && !isGridPosition(character.position)))
+      ) {
+        throw new Error('角色位置格式无效')
+      }
+    }
+  }
+}
+
+export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
+  validateArguments(raw, CANVAS_EDIT_SCHEMA, 'edit')
+  const edit = raw as CanvasAiEdit
+  const count = Object.values(edit).reduce(
+    (total: number, items: unknown[]) => total + items.length,
+    0,
+  )
+  if (!count || count > MAX_EDIT_ITEMS) {
+    throw new Error('一份画布建议需要包含 1～64 项修改')
+  }
+  const tempIds = new Set<string>()
+  for (const spec of edit.createOperations ?? []) {
+    const version = spec.version ?? defaultCanvasVersion(spec.kind)
+    checkParameters({ ...spec, version })
+    if (
+      version === 'v4.5' &&
+      spec.preciseReferences?.some((ref) => ref.mode === 'costume' || (ref.strength ?? 0) > 1)
+    ) {
+      throw new Error('V4.5 精确参考不支持服装用途或超过 1 的强度')
+    }
+    if (spec.afterTempId && !tempIds.has(spec.afterTempId)) {
+      throw new Error('afterTempId 必须指向同一建议中更早创建的操作卡')
+    }
+    if (spec.tempId !== undefined) {
+      if (!spec.tempId.trim() || tempIds.has(spec.tempId)) {
+        throw new Error('新建卡片的 tempId 不能为空或重复')
+      }
+      tempIds.add(spec.tempId)
+    }
+    if (
+      spec.kind !== 'generate' &&
+      (spec.preciseReferences?.length || spec.vibeReferences?.length)
+    ) {
+      throw new Error('精确参考和 Vibe 连线需要生图卡')
+    }
+    if (spec.vibeReferences?.length && (spec.preciseReferences?.length || version === 'v5')) {
+      throw new Error('Vibe 需要 V4.5 且不能与精确参考同时使用')
+    }
+  }
+  for (const update of edit.updateOperations ?? []) {
+    if (Object.keys(update).length === 1) {
+      throw new Error('更新操作卡必须提供需要修改的字段')
+    }
+    checkParameters(update)
+  }
+  for (const wire of edit.connectWires ?? []) {
+    if ((wire.operationId === undefined) === (wire.operationTempId === undefined)) {
+      throw new Error('连线必须指定且只指定一个现有卡片或新建卡片')
+    }
+    if (wire.operationTempId !== undefined && !tempIds.has(wire.operationTempId)) {
+      throw new Error('连线引用的临时卡片不存在')
+    }
+    if (wire.role !== 'precise' && (wire.mode !== undefined || wire.fidelity !== undefined)) {
+      throw new Error('mode 和 fidelity 仅适用于精确参考连线')
+    }
+    if (wire.role !== 'vibe' && wire.information !== undefined) {
+      throw new Error('information 仅适用于 Vibe 连线')
+    }
+    if ((wire.role === 'precise' || wire.role === 'vibe') && wire.noise !== undefined) {
+      throw new Error('noise 仅适用于底图连线')
+    }
+    if (wire.role !== 'precise' && wire.strength !== undefined && wire.strength > 1) {
+      throw new Error('底图和 Vibe 强度不能超过 1')
+    }
+  }
+  assertCanvasReferenceKinds(edit)
+  return edit
+}

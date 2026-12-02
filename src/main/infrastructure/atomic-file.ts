@@ -35,9 +35,17 @@ export function writeFileAtomic(
   }
 }
 
-export async function writeFileAtomicAsync(file: string, data: string | Uint8Array): Promise<void> {
+export async function writeFileAtomicAsync(
+  file: string,
+  data: string | Uint8Array | AsyncIterable<Uint8Array>,
+): Promise<void> {
   const temporaryPath = tmpOf(file)
-  await writeFile(temporaryPath, data)
+  try {
+    await writeFile(temporaryPath, data)
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => {})
+    throw error
+  }
   for (let i = 0; ; i++) {
     try {
       await rename(temporaryPath, file)

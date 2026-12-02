@@ -1,3 +1,4 @@
+import { renderCanvasMask } from './canvas-mask-preview'
 import { reactive } from 'vue'
 import { estimateGeneration, estimateLabel, estimateUpscale } from '@shared/generation/pricing'
 import {
@@ -30,6 +31,14 @@ import {
   type CanvasSession,
   type CanvasTool,
 } from './session'
+import {
+  bindReference,
+  canvasReferenceEntries,
+  referenceMatches,
+  referenceSourceLookup,
+  resolvedReferenceName,
+} from './canvas-reference-bindings'
+export { referenceAliases, resolvedReferenceName } from './canvas-reference-bindings'
 import { refreshCanvasSubscription } from './use-canvas-subscription'
 
 export const CANVAS_PALETTE_TOOLS = [
@@ -46,12 +55,6 @@ export { isGenerateKind }
 
 export function operationLabel(kind: CanvasTool): string {
   return isGenerateKind(kind) ? '生图' : CANVAS_TOOLS[kind]
-}
-
-export const referenceAliases = reactive(new Map<string, string>())
-
-export function resolvedReferenceName(galleryName: string): string {
-  return referenceAliases.get(galleryName) ?? galleryName
 }
 
 export function setCanvasReferenceMode(
@@ -105,24 +108,27 @@ export function connectImageToOperation(
   if (role === 'precise') {
     node.request.params.vibeReferences = []
     const existing = node.request.params.preciseReferences ?? []
-    if (
-      !existing.some((entry) => entry.imageName === asset.name || entry.imageName === imageName)
-    ) {
+    const matching = existing.find(
+      (entry) => entry.imageName === asset.name || entry.imageName === imageName,
+    )
+    if (!matching) {
       const entry: PreciseReference =
         node.request.version === 'v4.5'
           ? { imageName: asset.name, mode: 'character', strength: 0.6, fidelity: 0.8 }
           : { imageName: asset.name, mode: 'character', strength: 1, preferSameOutfit: false }
       node.request.params.preciseReferences = [...existing, entry]
     }
+    bindReference(node, role, image.id, matching?.imageName ?? asset.name)
     return
   }
 
   if (role === 'vibe') {
     node.request.params.preciseReferences = []
     const existing = node.request.params.vibeReferences ?? []
-    if (
-      !existing.some((entry) => entry.imageName === imageName || entry.imageName === asset.name)
-    ) {
+    const matching = existing.find(
+      (entry) => entry.imageName === imageName || entry.imageName === asset.name,
+    )
+    if (!matching) {
       const entry: VibeReference = {
         imageName,
         strength: 0.6,
@@ -130,6 +136,7 @@ export function connectImageToOperation(
       }
       node.request.params.vibeReferences = [...existing, entry]
     }
+    bindReference(node, role, image.id, matching?.imageName ?? imageName)
   }
 }
 
@@ -149,16 +156,18 @@ export function disconnectImageFromOperation(
   if (asset.kind !== 'gallery') {
     return
   }
-  const alias = resolvedReferenceName(asset.name)
+  const keep = (entry: { imageName: string }) =>
+    !referenceMatches(node, role, image, entry.imageName)
   if (role === 'precise') {
     node.request.params.preciseReferences = (node.request.params.preciseReferences ?? []).filter(
-      (entry) => entry.imageName !== asset.name && entry.imageName !== alias,
+      keep,
     )
-    return
+  } else {
+    node.request.params.vibeReferences = (node.request.params.vibeReferences ?? []).filter(keep)
   }
-  if (role === 'vibe') {
-    node.request.params.vibeReferences = (node.request.params.vibeReferences ?? []).filter(
-      (entry) => entry.imageName !== asset.name && entry.imageName !== alias,
+  if (node.referenceBindings) {
+    node.referenceBindings = node.referenceBindings.filter(
+      (item) => item.role !== role || item.imageId !== image.id,
     )
   }
 }
@@ -185,9 +194,18 @@ export const runningCards = reactive(new WeakSet<CanvasOperation>())
 export const cardErrors = reactive(new WeakMap<CanvasOperation, string>())
 
 export function removeCanvasNode(session: CanvasSession, id: number) {
+  const referenceSource = referenceSourceLookup(session.images)
+  const linkedRoles = (node: CanvasOperation) =>
+    (['precise', 'vibe'] as const).filter((role) =>
+      canvasReferenceEntries(node, role).some(
+        (entry) => referenceSource(node, role, entry.imageName)?.id === id,
+      ),
+    )
   if (
     session.operations.some(
-      (node) => runningCards.has(node) && (node.id === id || node.sourceId === id),
+      (node) =>
+        runningCards.has(node) &&
+        (node.id === id || node.sourceId === id || linkedRoles(node).length),
     )
   ) {
     return false
@@ -202,6 +220,9 @@ export function removeCanvasNode(session: CanvasSession, id: number) {
     for (const node of session.operations) {
       if (node.sourceId === id) {
         disconnectImageFromOperation(node, image, 'source')
+      }
+      for (const role of linkedRoles(node)) {
+        disconnectImageFromOperation(node, image, role)
       }
     }
     session.images = session.images.filter((item) => item.id !== id)
@@ -304,7 +325,7 @@ export function newOperation(kind: CanvasTool, id: number, source?: CanvasImage)
     scale: 1,
     margins: { left: 0, right: 0, top: 0, bottom: 0 },
     strokes: [],
-    outputMode: 'inline',
+    outputMode: source || kind !== 'generate' ? 'branch' : 'inline',
     outputs: [],
   }
   if (isGenerateKind(kind)) {
@@ -332,7 +353,7 @@ export class OperationInputError extends Error {
 
 function validateOperation(node: CanvasOperation, source?: CanvasAsset) {
   if (
-    (!source && (node.sourceId !== null || !isGenerateKind(node.kind))) ||
+    (!source && (node.sourceId !== null || node.kind !== 'generate')) ||
     source?.kind === 'favorite'
   ) {
     throw new OperationInputError('请选择画布上的一张底图', 'source')
@@ -387,33 +408,6 @@ function validateOperation(node: CanvasOperation, source?: CanvasAsset) {
 }
 
 function maskRegion(node: CanvasOperation, width: number, height: number): PageRegion {
-  const mask = document.createElement('canvas')
-  mask.width = width
-  mask.height = height
-  const ctx = mask.getContext('2d')!
-  ctx.fillStyle = 'black'
-  ctx.fillRect(0, 0, width, height)
-  ctx.fillStyle = 'white'
-  ctx.strokeStyle = 'white'
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-  for (const stroke of node.strokes) {
-    const first = stroke.points[0]
-    if (!first) {
-      continue
-    }
-    const radius = stroke.radius * Math.min(width, height)
-    ctx.beginPath()
-    ctx.arc(first.x * width, first.y * height, radius, 0, 2 * Math.PI)
-    ctx.fill()
-    ctx.beginPath()
-    ctx.lineWidth = 2 * radius
-    ctx.moveTo(first.x * width, first.y * height)
-    for (const point of stroke.points.slice(1)) {
-      ctx.lineTo(point.x * width, point.y * height)
-    }
-    ctx.stroke()
-  }
   return {
     id: crypto.randomUUID(),
     label: 'AA',
@@ -421,7 +415,7 @@ function maskRegion(node: CanvasOperation, width: number, height: number): PageR
     target: null,
     anchor: null,
     annotated: true,
-    mask: mask.toDataURL('image/png').split(',')[1],
+    mask: renderCanvasMask(node.strokes, width, height),
     accepted: null,
   }
 }

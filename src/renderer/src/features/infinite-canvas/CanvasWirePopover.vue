@@ -6,16 +6,16 @@ import {
   referenceModes,
   type PreciseReference,
 } from '@shared/generation/references'
+import { referenceMatches } from './canvas-reference-bindings'
 import { cleanErr } from '../../shared/lib/format'
 import { vSegIndicator } from '../../shared/lib/seg-indicator'
+import { snapshotVibeSource } from './canvas-reference-bindings'
 import Icon from '../../shared/ui/Icon.vue'
 import {
   connectImageToOperation,
   disconnectImageFromOperation,
   isGenerateKind,
   operationLabel,
-  referenceAliases,
-  resolvedReferenceName,
   setCanvasReferenceMode,
   type CanvasWireRole,
 } from './operations'
@@ -43,6 +43,11 @@ const emit = defineEmits<{
 }>()
 
 const card = computed(() => props.node)
+const panel = ref<HTMLElement>()
+function focusEditor() {
+  panel.value?.querySelector('button')?.focus({ preventScroll: true })
+}
+defineExpose({ focusEditor })
 const feedback = ref('')
 const error = ref('')
 
@@ -55,9 +60,8 @@ const preciseEntry = computed(() => {
   if (asset.kind !== 'gallery') {
     return undefined
   }
-  const alias = resolvedReferenceName(asset.name)
-  return (card.value.request.params.preciseReferences ?? []).find(
-    (entry) => entry.imageName === asset.name || entry.imageName === alias,
+  return card.value.request.params.preciseReferences?.find((entry) =>
+    referenceMatches(card.value, 'precise', props.image, entry.imageName),
   )
 })
 
@@ -66,9 +70,8 @@ const vibeEntry = computed(() => {
   if (asset.kind !== 'gallery') {
     return undefined
   }
-  const alias = resolvedReferenceName(asset.name)
-  return (card.value.request.params.vibeReferences ?? []).find(
-    (entry) => entry.imageName === alias || entry.imageName === asset.name,
+  return card.value.request.params.vibeReferences?.find((entry) =>
+    referenceMatches(card.value, 'vibe', props.image, entry.imageName),
   )
 })
 
@@ -97,13 +100,16 @@ async function switchRole(nextRole: CanvasWireRole) {
       return
     }
     try {
-      const refName = await window.canvasApi.naiImportReference(asset.name)
-      referenceAliases.set(asset.name, refName)
-      overrideImageName = refName
+      overrideImageName = await snapshotVibeSource(asset.name)
     } catch (reason) {
       error.value = cleanErr(reason)
       return
     }
+  }
+  if (nextRole === 'precise' && card.value.request.params.vibeReferences?.length) {
+    feedback.value = '已切换为精确参考，原有 Vibe 参考已解除'
+  } else if (nextRole === 'vibe' && card.value.request.params.preciseReferences?.length) {
+    feedback.value = '已切换为 Vibe 参考，原有精确参考已解除'
   }
   disconnectImageFromOperation(card.value, props.image, props.editor.role)
   connectImageToOperation(card.value, props.image, nextRole, overrideImageName)
@@ -129,6 +135,7 @@ async function loadSourceRecipe() {
     if (!recipe) {
       throw new Error('该图片没有生成记录')
     }
+    delete card.value.referenceBindings
     card.value.request = recipe.request
     feedback.value = '已载入该图片的生图配置'
   } catch (reason) {
@@ -144,6 +151,7 @@ function disconnect() {
 
 <template>
   <section
+    ref="panel"
     class="wire-popover"
     :style="popoverStyle"
     aria-label="连线配置"

@@ -10,7 +10,12 @@ defineProps<{
   pull?: PortPull
   label: string
 }>()
-defineEmits<{ wire: [event: PointerEvent, side: PortSide] }>()
+const emit = defineEmits<{ wire: [event: PointerEvent, side: PortSide]; chooseWire: [] }>()
+function chooseFromKeyboard(event: MouseEvent) {
+  if (event.detail === 0) {
+    emit('chooseWire')
+  }
+}
 </script>
 
 <template>
@@ -40,8 +45,9 @@ defineEmits<{ wire: [event: PointerEvent, side: PortSide] }>()
         }"
         type="button"
         :aria-label="label + (side === 'left' ? '左端口' : '右端口')"
-        :title="label + ' · 拖动建立连线'"
+        :title="label + ' · 拖动连线，或按 Enter 选择目标'"
         @pointerdown.stop.prevent="$emit('wire', $event, side)"
+        @click.stop="chooseFromKeyboard"
       >
         <Icon
           name="plus"
