@@ -1240,7 +1240,7 @@ function recenterImages() {
 
 function closeOverview() {
   overviewOpen.value = false
-  void nextTick(focusViewport)
+  nextTick(focusViewport).catch(reportError)
 }
 
 function navigateOverview(point: CanvasPoint, nodeId?: number) {
