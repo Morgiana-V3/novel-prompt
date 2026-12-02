@@ -42,6 +42,9 @@ export function toolGroup(name: string): ToolGroup {
   if (CORE.has(name)) {
     return 'core'
   }
+  if (name === 'get_infinite_canvas_context') {
+    return 'frontend'
+  }
   if (name.startsWith('ui_') || ['navigate_app', 'apply_app_prompt'].includes(name)) {
     return 'frontend'
   }

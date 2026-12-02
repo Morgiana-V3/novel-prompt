@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import type { CanvasAiEdit } from '@shared/canvas-ai'
+import type { CanvasAiEdit, CanvasAiNodeReference } from '@shared/canvas-ai'
+import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
+import type { CanvasAiChatState } from './canvas-ai-chat'
+import { cleanErr } from '../../shared/lib/format'
 import { REFERENCE_LABELS } from '@shared/generation/references'
 import type { NaiGenRequest } from '@shared/generation/types'
 import type { NaiImage } from '@shared/images/types'
@@ -18,7 +21,12 @@ import CanvasOperationCard from './CanvasOperationCard.vue'
 import CanvasOperationDialog, { type OperationDialogTab } from './CanvasOperationDialog.vue'
 import CanvasThumbnail from './CanvasThumbnail.vue'
 import CanvasWirePopover, { type ActiveWireEditor } from './CanvasWirePopover.vue'
-import { applyCanvasAiEdit, type CanvasAiAppliedTarget } from './canvas-ai-edits'
+import {
+  applyCanvasAiEdit,
+  canvasAiNodeReference,
+  type CanvasAiAppliedTarget,
+  type CanvasAiEditGuard,
+} from './canvas-ai-edits'
 import {
   DRAG_ASSET_MIME,
   activeCanvasDrag,
@@ -60,6 +68,7 @@ import { useCanvasFavorites, type FavoriteMaterial } from './use-canvas-favorite
 import { useCanvasGallery } from './use-canvas-gallery'
 import { canvasImageUrl, useCanvasPreviews, type CanvasPreview } from './use-canvas-previews'
 import { useCanvasViewport } from './use-canvas-viewport'
+import { trackCanvasInsertion } from './use-canvas-projects'
 
 interface WorkflowConnection {
   from: CanvasBox
@@ -82,7 +91,7 @@ interface PendingWireDrag {
   targetSide?: PortSide
 }
 
-const props = defineProps<{ session: CanvasSession; title: string }>()
+const props = defineProps<{ session: CanvasSession; title: string; chat: CanvasAiChatState }>()
 const galleryOpen = defineModel<boolean>('galleryOpen', { default: false })
 const emit = defineEmits<{ exit: [] }>()
 
@@ -98,7 +107,7 @@ const galleryId = useId()
 const galleryTitleId = useId()
 const materialSource = ref<'gallery' | 'favorites'>('gallery')
 
-const aiOpen = ref(false)
+const aiOpen = defineModel<boolean>('aiOpen', { required: true })
 const dialogNode = ref<CanvasOperation | null>(null)
 const dialogTab = ref<OperationDialogTab>('prompt')
 const wireDrag = ref<PendingWireDrag | null>(null)
@@ -113,6 +122,7 @@ const {
   zoom,
   canvasBackground,
   visibleImages,
+  snapGuides,
   worldPoint,
   getImageBounds,
   gestureType,
@@ -123,7 +133,7 @@ const {
   fitImages,
   selectImage,
   addImage,
-  removeSelected: removeSelectedNode,
+  removeSelected,
   beginGesture,
   beginResize,
   trackGesture,
@@ -708,20 +718,22 @@ async function importFile(file: File, atPoint?: CanvasPoint) {
   if (file.size > 40 * 1024 * 1024) {
     throw new Error('图片不能超过 40 MB')
   }
-  const image = await window.canvasApi.imagesImport(
-    new Uint8Array(await file.arrayBuffer()),
-    DEFAULT_COLLECTION,
-  )
-  placeImage(
-    {
-      kind: 'gallery',
-      name: image.name,
-      width: image.width,
-      height: image.height,
-      label: file.name,
-    },
-    atPoint,
-  )
+  await trackCanvasInsertion(props.session, async () => {
+    const image = await window.canvasApi.imagesImport(
+      new Uint8Array(await file.arrayBuffer()),
+      DEFAULT_COLLECTION,
+    )
+    placeImage(
+      {
+        kind: 'gallery',
+        name: image.name,
+        width: image.width,
+        height: image.height,
+        label: file.name,
+      },
+      atPoint,
+    )
+  })
 }
 
 async function pickFiles(event: Event) {
@@ -775,8 +787,7 @@ async function dropOnCanvas(event: DragEvent) {
         request?: NaiGenRequest
       }
       if (payload.hasThumbnail) {
-        const asset = await window.canvasApi.favoriteImage(payload.favoriteId)
-        placeImage({ ...asset, label: payload.label }, dropWorld)
+        await insertFavoriteImage(payload.favoriteId, payload.label, dropWorld)
       } else if (payload.request) {
         placeOperation('generate', event, payload.request)
       }
@@ -861,11 +872,17 @@ async function placeFavorite() {
     return
   }
   try {
-    const asset = await window.canvasApi.favoriteImage(favorite.asset.favoriteId)
-    placeImage({ ...asset, label: favorite.asset.label })
+    await insertFavoriteImage(favorite.asset.favoriteId, favorite.asset.label)
   } catch (reason) {
     reportError(reason)
   }
+}
+
+function insertFavoriteImage(id: string, label: string, point?: CanvasPoint) {
+  return trackCanvasInsertion(props.session, async () => {
+    const asset = await window.canvasApi.favoriteImage(id)
+    placeImage({ ...asset, label }, point)
+  })
 }
 
 function unobstructedWidth() {
@@ -943,10 +960,6 @@ function closeOperationDialog() {
   focusViewport()
 }
 
-function runDialogOperation() {
-  void toolbarRef.value?.runOperation().catch(reportError)
-}
-
 async function openSelectedPrimaryTool(node: CanvasOperation) {
   selectImage(node)
   await nextTick()
@@ -978,9 +991,45 @@ function focusAiNode(id: number, tab?: OperationDialogTab) {
   }
 }
 
-async function handleAiEdit(edit: CanvasAiEdit, done: (targets: CanvasAiAppliedTarget[]) => void) {
+async function focusAiReference(reference: CanvasAiNodeReference) {
+  if (!reference.outputId) {
+    focusAiNode(reference.sourceId ?? reference.id)
+    return
+  }
+  const operation = props.session.operations.find((node) => node.id === reference.id)
+  const output =
+    operation &&
+    allOperationOutputs(props.session, operation).find((entry) => entry.id === reference.outputId)
+  if (!operation || !output) {
+    toast('这次引用的结果版本已移除')
+    return
+  }
+  if (operation.outputMode === 'branch') {
+    const branch = props.session.images.find(
+      (image) =>
+        image.operationId === operation.id &&
+        image.asset.kind === 'gallery' &&
+        image.asset.name === output.asset.name &&
+        image.workspaceId === output.workspaceId &&
+        image.versionId === output.versionId,
+    )
+    if (branch) {
+      focusAiNode(branch.id)
+      return
+    }
+  }
+  focusAiNode(operation.id)
+  await nextTick()
+  await toolbarRef.value?.revealVersion(output)
+}
+
+function handleAiEdit(
+  edit: CanvasAiEdit,
+  guard: CanvasAiEditGuard,
+  done: (targets: CanvasAiAppliedTarget[], error?: string) => void,
+) {
   try {
-    const result = await applyCanvasAiEdit(props.session, edit, worldPoint())
+    const result = applyCanvasAiEdit(props.session, edit, worldPoint(), guard)
     if (result.selectedId !== null) {
       const target = props.session.operations.find((item) => item.id === result.selectedId)
       if (target) {
@@ -995,8 +1044,7 @@ async function handleAiEdit(edit: CanvasAiEdit, done: (targets: CanvasAiAppliedT
     }
     done(result.targets)
   } catch (reason) {
-    reportError(reason)
-    done([])
+    done([], cleanErr(reason))
   }
 }
 
@@ -1024,14 +1072,11 @@ const contextMenu = ref<{ screen: CanvasPoint; world: CanvasPoint; serial: numbe
 let menuSerial = 0
 function openCanvasMenu(event: MouseEvent) {
   const element = event.target instanceof Element ? event.target : null
-  const imageId = Number(element?.closest<HTMLElement>('[data-image-id]')?.dataset.imageId)
-  const operationId = Number(
-    element?.closest<HTMLElement>('[data-canvas-operation-id]')?.dataset.canvasOperationId,
-  )
+  const nodeId = Number(element?.closest<HTMLElement>('[data-port-node]')?.dataset.portNode)
   const session = props.session
   selectImage(
-    session.images.find((image) => image.id === imageId) ??
-      session.operations.find((node) => node.id === operationId),
+    session.images.find((image) => image.id === nodeId) ??
+      session.operations.find((node) => node.id === nodeId),
   )
   activeWireEditor.value = null
   toolbarRef.value?.closeTool()
@@ -1047,15 +1092,167 @@ function closeCanvasMenu() {
   contextMenu.value = undefined
 }
 
-function removeSelected() {
-  const session = props.session
-  const image = session.images.find((entry) => entry.id === session.selectedId)
-  const producer = session.operations.find((node) => node.id === image?.operationId)
-  if (producer) {
-    producer.outputs = allOperationOutputs(session, producer)
+function nudgeSelection(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    gestureType.value ||
+    wireDrag.value ||
+    activeWireEditor.value ||
+    contextMenu.value ||
+    dialogNode.value ||
+    activeCanvasDrag.value ||
+    document.querySelector('dialog[open]')
+  ) {
+    return
   }
-  removeSelectedNode()
+  const target = selectedTarget.value
+  const direction = nudgeKeys.get(event.key)
+  if (!target || !direction) {
+    return
+  }
+  const box = target.kind === 'image' ? target.image : target.node
+  event.preventDefault()
+  event.stopPropagation()
+  nudgeBox(box, direction, event.shiftKey)
 }
+
+function nudgeBox(box: CanvasBox, direction: CanvasPoint, large = false) {
+  const distance = large ? 10 : 1
+  box.x += direction.x * distance
+  box.y += direction.y * distance
+}
+
+const nudgeDirections = {
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+  up: { x: 0, y: -1 },
+  down: { x: 0, y: 1 },
+}
+const nudgeKeys = new Map(
+  Object.entries(nudgeDirections).map(([name, vector]) => [
+    'Arrow' + name.charAt(0).toUpperCase() + name.slice(1),
+    vector,
+  ]),
+)
+
+function canvasCommandBlocked() {
+  return !!(
+    dialogNode.value ||
+    gestureType.value ||
+    wireDrag.value ||
+    activeWireEditor.value ||
+    activeCanvasDrag.value ||
+    contextMenu.value ||
+    document.querySelector('dialog[open]')
+  )
+}
+
+async function addNodeToAiChat(id: number, outputId?: string) {
+  const reference = outputId ? { id, outputId } : canvasAiNodeReference(props.session, id)
+  await openAiDrawer()
+  if (!aiDrawerRef.value) {
+    throw new Error('画布 AI 面板尚未就绪')
+  }
+  aiDrawerRef.value.attachNodeReference(reference)
+  return reference
+}
+
+async function runCanvasCommand(
+  request: CanvasCommandRequest,
+): Promise<Partial<CanvasCommandResult>> {
+  if (canvasCommandBlocked()) {
+    throw new Error('画布正在编辑或操作中，请稍后再试')
+  }
+  const action = request.action
+  const session = props.session
+  if (action.kind === 'place_image') {
+    const { name, width, height, createdAt } = action.image
+    placeImage({ kind: 'gallery', name, width, height, modifiedAt: createdAt })
+    return { nodeId: session.selectedId ?? undefined, imageName: name }
+  }
+  if (action.kind === 'add_ai_reference') {
+    const reference = await addNodeToAiChat(action.nodeId, action.outputId)
+    return { nodeId: reference.id, outputId: reference.outputId, aiOpen: true }
+  }
+  if (action.kind === 'set_ai_drawer') {
+    if (action.open) {
+      await openAiDrawer()
+    } else {
+      closeAiDrawer()
+    }
+    await nextTick()
+    return { aiOpen: aiOpen.value }
+  }
+  if (
+    action.kind === 'ask_ai' ||
+    action.kind === 'propose_edit' ||
+    action.kind === 'apply_proposal'
+  ) {
+    await openAiDrawer()
+    if (!aiDrawerRef.value) {
+      throw new Error('画布 AI 面板尚未就绪')
+    }
+    return aiDrawerRef.value.runCanvasCommand(request)
+  }
+  if (
+    action.kind === 'select_node' ||
+    action.kind === 'nudge_node' ||
+    action.kind === 'run_operation'
+  ) {
+    const node = session.operations.find((item) => item.id === action.nodeId)
+    const box = node ?? session.images.find((item) => item.id === action.nodeId)
+    if (!box) {
+      throw new Error('画布节点已移除，请重新读取画布')
+    }
+    if (action.kind === 'nudge_node') {
+      selectImage(box)
+      nudgeBox(box, nudgeDirections[action.direction], action.large)
+      focusViewport()
+      return { nodeId: box.id }
+    }
+    if (action.kind === 'select_node') {
+      if (action.outputId !== undefined) {
+        if (
+          !node ||
+          !allOperationOutputs(session, node).some((output) => output.id === action.outputId)
+        ) {
+          throw new Error('该卡片不存在指定结果版本')
+        }
+        await focusAiReference({ id: box.id, outputId: action.outputId })
+      } else {
+        focusAiNode(box.id)
+      }
+      return { nodeId: box.id, outputId: action.outputId }
+    }
+    if (!node || runningCards.has(node)) {
+      throw new Error('请选择可执行且空闲的操作卡')
+    }
+    focusAiNode(node.id)
+    await nextTick()
+    if (!toolbarRef.value || session.selectedId !== node.id) {
+      throw new Error('操作卡已变化，请重新读取画布')
+    }
+    const workspaceId = await toolbarRef.value.runOperation(request.requestId)
+    const output = node.outputs?.filter((item) => item.workspaceId === workspaceId).at(-1)
+    if (!workspaceId || !output) {
+      throw new Error('本次操作没有返回新图片，请核对任务、工作台和余额')
+    }
+    return {
+      nodeId: node.id,
+      workspaceId,
+      outputId: output.id,
+      versionId: output.versionId,
+      imageName: output.asset.name,
+    }
+  }
+  throw new Error('当前画布视图不支持此操作')
+}
+
+defineExpose({ runCanvasCommand, canvasCommandBlocked })
 
 function cloneValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
@@ -1144,14 +1341,16 @@ async function imageFileAction(action: 'copy' | 'save' | 'reveal', asset: Canvas
 }
 
 async function createFromRecipe(image: CanvasImage) {
-  const recipe =
-    image.asset.kind === 'gallery' ? await window.canvasApi.naiRecipe(image.asset.name) : null
-  if (!recipe) {
-    toast('这张图片没有可载入的生成配方')
-    return
-  }
-  placeOperation('generate', undefined, recipe.request, {
-    point: { x: image.x + image.width + 168, y: image.y + 112 },
+  await trackCanvasInsertion(props.session, async () => {
+    const recipe =
+      image.asset.kind === 'gallery' ? await window.canvasApi.naiRecipe(image.asset.name) : null
+    if (!recipe) {
+      toast('这张图片没有可载入的生成配方')
+      return
+    }
+    placeOperation('generate', undefined, recipe.request, {
+      point: { x: image.x + image.width + 168, y: image.y + 112 },
+    })
   })
 }
 
@@ -1196,6 +1395,13 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
       ],
     ]
   }
+  const addToChat: CanvasMenuItem = {
+    label: '添加到 AI 对话',
+    run: async () => {
+      const id = target.kind === 'image' ? target.image.id : target.node.id
+      await addNodeToAiChat(id)
+    },
+  }
   const copy: CanvasMenuItem = {
     label: '复制',
     shortcut: 'Ctrl+C',
@@ -1233,6 +1439,7 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
   if (target.kind === 'image') {
     const image = target.image
     return [
+      [addToChat],
       [copy, duplicate, fileItem('copy', '复制图片到系统剪贴板', image.asset), paste],
       [newNodes, { label: '载入该图提示词新建生图盒', run: () => createFromRecipe(image) }],
       [fileItem('save', '另存为…', image.asset), fileItem('reveal', '在文件夹中显示', image.asset)],
@@ -1273,7 +1480,9 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
     {
       label: '立即执行',
       disabled: runningCards.has(node),
-      run: () => toolbarRef.value?.runOperation(),
+      run: async () => {
+        await toolbarRef.value?.runOperation()
+      },
     },
     { label: '编辑提示词与参数', run: () => openOperationDialog(node, 'prompt') },
   ]
@@ -1285,6 +1494,7 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
   }
   actions.push(fileItem('save', '另存图片…', output?.asset))
   return [
+    [addToChat],
     [copy, duplicate, extract, fileItem('copy', '复制图片到系统剪贴板', asset), paste],
     actions,
     [remove],
@@ -1593,6 +1803,7 @@ onBeforeUnmount(() => {
         :style="canvasBackground"
         tabindex="0"
         aria-label="画布视口"
+        aria-description="拖动或缩放元素时自动对齐，按住 Alt 暂停吸附。方向键微调选中元素，按住 Shift 每次移动 10 个画布单位"
         @contextmenu.prevent="openCanvasMenu"
         @dragover.prevent
         @drop.prevent="dropOnCanvas"
@@ -1603,9 +1814,21 @@ onBeforeUnmount(() => {
         @pointercancel="cancelGesture"
         @lostpointercapture="cancelGesture"
         @wheel.prevent="zoomAtPointer"
+        @keydown.self="nudgeSelection"
         @keydown.delete.self.stop.prevent="removeSelected"
         @keydown.backspace.self.stop.prevent="removeSelected"
       >
+        <svg
+          v-if="snapGuides.length"
+          class="canvas-snap-guides"
+          aria-hidden="true"
+        >
+          <line
+            v-for="(guide, index) in snapGuides"
+            :key="index"
+            v-bind="guide"
+          />
+        </svg>
         <svg
           v-if="workflowEdges.length || wirePreviewPath"
           class="canvas-relations"
@@ -1921,7 +2144,9 @@ onBeforeUnmount(() => {
         ref="aiDrawerRef"
         :session="session"
         :title="title"
+        :chat="chat"
         :image-preview="imagePreview"
+        @focus-reference="focusAiReference"
         @close="closeAiDrawer"
         @focus-classic="emit('exit')"
         @apply-edit="handleAiEdit"
@@ -1943,7 +2168,6 @@ onBeforeUnmount(() => {
       :initial-tab="dialogTab"
       :session="session"
       @close="closeOperationDialog"
-      @run="runDialogOperation"
       @bind-gallery="bindGallerySource"
     />
 

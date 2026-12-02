@@ -30,7 +30,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  run: []
   bindGallery: [image: NaiImage]
 }>()
 
@@ -93,14 +92,6 @@ const mode = computed(() => {
   return sourceAsset.value ? '图生图' : '文生图'
 })
 
-const canRun = computed(
-  () =>
-    card.value &&
-    !busy.value &&
-    !bindingImage.value &&
-    !(card.value.request.version === 'v5' && card.value.request.params.vibeReferences?.length),
-)
-
 watch(
   () => [props.node, props.initialTab] as const,
   async ([nextNode, nextTab]) => {
@@ -150,11 +141,6 @@ function updateParams(patch: Partial<CanvasOperation['request']['params']>) {
 }
 
 const backdrop = backdropCloser(() => emit('close'))
-
-function handleRun() {
-  emit('run')
-  emit('close')
-}
 </script>
 
 <template>
@@ -300,27 +286,14 @@ function handleRun() {
 
       <footer class="op-dialog-footer">
         <span class="op-dialog-hint">修改会自动同步到画布盒子</span>
-        <div class="op-dialog-footer-actions">
-          <button
-            class="btn small"
-            type="button"
-            @click="emit('close')"
-          >
-            完成
-          </button>
-          <button
-            class="btn small accent"
-            type="button"
-            :disabled="!canRun"
-            @click="handleRun"
-          >
-            <Icon
-              :name="TOOL_ICONS[card.kind]"
-              :size="14"
-            />
-            {{ busy ? '执行中…' : '立即执行' }}
-          </button>
-        </div>
+        <button
+          class="btn small accent"
+          type="button"
+          :disabled="bindingImage"
+          @click="emit('close')"
+        >
+          完成
+        </button>
       </footer>
     </div>
   </dialog>
@@ -558,12 +531,6 @@ function handleRun() {
 .op-dialog-hint {
   color: var(--muted);
   font-size: 12px;
-}
-
-.op-dialog-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 @media (width <= 560px) {

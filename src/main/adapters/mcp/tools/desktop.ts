@@ -11,6 +11,7 @@ import {
   type PageImageTool,
 } from '../../../../shared/workspace/model'
 import { dataDir } from '../../../infrastructure/paths'
+import { favoriteImagePath } from '../../../modules/images/recipes'
 import { imagePath } from '../../../modules/images/access'
 import { getSettings } from '../../../modules/settings/service'
 import type { TaskManager } from '../../../modules/tasks/task-manager'
@@ -596,14 +597,27 @@ export function desktopTools(
       name: 'read_image',
       title: '查看图片或选区预览',
       description:
-        '直接向支持图片的 MCP 客户端返回图像，供视觉检查。传图库 name 或 prepare_inpaint 返回的 preview_path；最长边最多 1280，不改原文件。',
+        '直接向支持图片的 MCP 客户端返回图像，供视觉检查。传图库 name、收藏 favorite_id 或 prepare_inpaint 返回的 preview_path；最长边最多 1280，不改原文件。',
       inputSchema: {
         type: 'object',
-        properties: { name: { type: 'string' }, preview_path: { type: 'string' } },
+        properties: {
+          name: { type: 'string' },
+          preview_path: { type: 'string' },
+          favorite_id: { type: 'string' },
+        },
       },
       annotations: READ,
       run: async (argumentsRecord) => {
+        if (
+          argumentsRecord.favorite_id !== undefined &&
+          (argumentsRecord.name !== undefined || argumentsRecord.preview_path !== undefined)
+        ) {
+          throw new Error('收藏标识须单独提供')
+        }
         let path = argumentsRecord.name ? imagePath(string(argumentsRecord.name)) : null
+        if (argumentsRecord.favorite_id !== undefined) {
+          path = favoriteImagePath(string(argumentsRecord.favorite_id))
+        }
         if (!path && argumentsRecord.preview_path) {
           const candidate = resolve(string(argumentsRecord.preview_path))
           const allowed = resolve(join(dataDir(), 'inpaint-previews')) + sep
@@ -615,7 +629,7 @@ export function desktopTools(
           }
         }
         if (!path || statSync(path).size > 40 * 1024 * 1024) {
-          throw new Error('请选择图库图片或 prepare_inpaint 生成的预览')
+          throw new Error('请选择有效的图库图片、收藏图片或 prepare_inpaint 生成的预览')
         }
         let image = nativeImage.createFromPath(path)
         if (image.isEmpty()) {

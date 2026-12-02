@@ -95,7 +95,12 @@ export function assertIpcDocumentation() {
         assert.ok(ts.isStringLiteral(node.arguments[0]), 'Inspect a new dynamic IPC registration')
         registered.push(node.arguments[0].text)
       }
-      if (imported && /^create.+Actions$/.test(imported.name)) {
+      // Only spreads assemble IPC handlers. A handler may also invoke an existing domain action.
+      if (
+        imported &&
+        /^create.+Actions$/.test(imported.name) &&
+        ts.isSpreadAssignment(node.parent)
+      ) {
         actionModules.add(imported.filename)
       }
     })

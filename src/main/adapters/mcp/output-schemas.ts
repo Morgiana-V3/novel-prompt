@@ -254,10 +254,85 @@ const favoriteFields = {
 }
 const favoriteSummary = shape(favoriteFields, ['id', 'name'])
 const snippet = shape({ id: str, name: str, text: str, category: str, updatedAt: int })
+const canvasAttachments = array(
+  shape({ kind: str, label: str, imageName: str, textLength: int, text: str }, ['kind', 'label']),
+)
 const scoredTag = shape({ name: str, score: num })
 const namedSchemas: Record<string, Schema> = {
   get_workspace: workspace,
   get_workspace_context: context,
+  ui_infinite_canvas: shape(
+    {
+      tabId: str,
+      revision: int,
+      selectedId: nullable(int),
+      messageId: str,
+      proposalId: str,
+      nodeId: int,
+      outputId: str,
+      workspaceId: str,
+      versionId: str,
+      imageName: str,
+      message: str,
+      aiOpen: bool,
+    },
+    ['tabId', 'revision', 'selectedId'],
+  ),
+  get_infinite_canvas_context: shape({
+    open: bool,
+    activeTabId: nullable(str),
+    tabs: array(
+      shape({ id: str, title: str, revision: int, dirty: bool, selectedId: nullable(int) }),
+    ),
+    document: nullable(
+      shape(
+        {
+          tabId: str,
+          revision: int,
+          selectedId: nullable(int),
+          totalNodes: int,
+          nextOffset: nullable(int),
+          images: array(),
+          operations: array(),
+          connections: array(shape({ from: int, to: int, role: str })),
+          chat: shape(
+            {
+              open: bool,
+              hasDraft: bool,
+              threadId: str,
+              draftReferences: array(shape({ id: int, outputId: str, sourceId: int }, ['id'])),
+              draftAttachments: canvasAttachments,
+              latestUserMessageId: str,
+              pending: bool,
+              message: shape(
+                {
+                  id: str,
+                  role: str,
+                  text: str,
+                  proposalId: str,
+                  proposalStatus: str,
+                  targetIds: array(int),
+                  attachments: canvasAttachments,
+                },
+                ['id', 'role', 'text'],
+              ),
+            },
+            ['open', 'hasDraft', 'threadId', 'pending'],
+          ),
+        },
+        [
+          'tabId',
+          'revision',
+          'selectedId',
+          'totalNodes',
+          'nextOffset',
+          'images',
+          'operations',
+          'connections',
+        ],
+      ),
+    ),
+  }),
   get_app_state: shape(
     {
       desktop: nullable(desktop),
@@ -271,6 +346,7 @@ const namedSchemas: Record<string, Schema> = {
       }),
       capabilities: shape({ ai: objectSchema, generation: objectSchema, canAutoWakeAgent: bool }),
       visible: bool,
+      infiniteCanvasOpen: bool,
       version: str,
       hostPid: int,
       runtime: objectSchema,
@@ -340,6 +416,11 @@ const namedSchemas: Record<string, Schema> = {
   }),
   navigate_app: desktop,
   apply_app_prompt: desktop,
+  ui_capture_infinite_canvas: shape({
+    capturedAt: str,
+    original: dimensions,
+    displayed: dimensions,
+  }),
   ui_capture_app: shape(
     {
       capturedAt: str,

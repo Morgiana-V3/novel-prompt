@@ -19,7 +19,7 @@ export function registerReverseIpc(
     undefined,
     net.fetch.bind(net),
   )
-  app.on('before-quit', () => service.cancel())
+  app.on('will-quit', () => service.cancel())
   // Agent（MCP）与界面共用这一个识别实例
   setReverseRuntime({
     analyze: (bytes, models, report) =>

@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CanvasWindowAction } from '@shared/contracts/api'
 import InfiniteCanvasView from '../features/infinite-canvas/InfiniteCanvasView.vue'
-import { useCanvasProjects } from '../features/infinite-canvas/use-canvas-projects'
+import { useCanvasMcpContext } from '../features/infinite-canvas/use-canvas-mcp-context'
+import { useCanvasMcpCommands } from '../features/infinite-canvas/use-canvas-mcp-commands'
+import {
+  isCanvasProjectDirty,
+  useCanvasProjects,
+} from '../features/infinite-canvas/use-canvas-projects'
 import { useCanvasSubscription } from '../features/infinite-canvas/use-canvas-subscription'
 import { reportError } from '../shared/lib/notifications'
 import { shellState } from '../shared/state/shell'
@@ -12,7 +17,35 @@ import ConfirmDialog from '../shared/ui/ConfirmDialog.vue'
 import type { ConfirmationRequest } from '@shared/contracts/confirmation'
 
 const isMac = navigator.userAgent.includes('Macintosh')
-const { tabs, activeId, active, create, open, save, close } = useCanvasProjects()
+const canvasView = ref<InstanceType<typeof InfiniteCanvasView>>()
+const {
+  tabs,
+  activeId,
+  active,
+  create,
+  open,
+  save,
+  close,
+  closing,
+  blocked,
+  restoring,
+  recoveryError,
+  waitUntilReady,
+  restore,
+  closePrompt,
+  decideClose,
+} = useCanvasProjects((): boolean =>
+  Boolean(commandStep.value || canvasView.value?.canvasCommandBlocked()),
+)
+const commandStep = useCanvasMcpCommands(
+  tabs,
+  activeId,
+  create,
+  canvasView,
+  blocked,
+  waitUntilReady,
+)
+useCanvasMcpContext(tabs, activeId, () => restoring.value || !!recoveryError.value)
 const {
   state: subscriptionState,
   balance,
@@ -33,12 +66,8 @@ function replyConfirmation(approved: boolean) {
 
 const galleryOpen = ref(false)
 const tabStrip = ref<HTMLElement>()
-const windowMenuOpen = ref(false)
-const windowMenuPanel = ref<HTMLElement>()
-const windowMenuButton = ref<HTMLButtonElement>()
-let windowMenuOpenedByHover = false
 
-const activeHasUnsaved = computed(() => active.value.revision !== active.value.saved)
+const activeHasUnsaved = computed(() => isCanvasProjectDirty(active.value))
 
 watch(
   activeId,
@@ -93,61 +122,7 @@ function refreshAccountQuota() {
   void refreshQuota(true).catch(reportError)
 }
 
-function hoverWindowMenu(event: PointerEvent) {
-  if (event.pointerType !== 'touch' && !windowMenuOpen.value) {
-    windowMenuOpen.value = true
-    windowMenuOpenedByHover = true
-  }
-}
-
-function leaveWindowMenu(event: PointerEvent) {
-  if (
-    event.pointerType !== 'touch' &&
-    windowMenuOpen.value &&
-    !windowMenuPanel.value?.contains(document.activeElement)
-  ) {
-    windowMenuOpen.value = false
-    windowMenuOpenedByHover = false
-  }
-}
-
-function blurWindowMenu(event: FocusEvent) {
-  const group = event.currentTarget as HTMLElement
-  if (
-    windowMenuOpen.value &&
-    event.relatedTarget instanceof Node &&
-    !group.contains(event.relatedTarget)
-  ) {
-    windowMenuOpen.value = false
-    windowMenuOpenedByHover = false
-  }
-}
-
-async function activateWindowMenu(event: MouseEvent) {
-  if (event instanceof PointerEvent && event.pointerType === 'touch' && windowMenuOpen.value) {
-    windowMenuOpen.value = false
-    windowMenuOpenedByHover = false
-    return
-  }
-  if (windowMenuOpen.value && windowMenuOpenedByHover) {
-    windowMenuOpenedByHover = false
-    return
-  }
-  windowMenuOpenedByHover = false
-  windowMenuOpen.value = !windowMenuOpen.value
-  if (windowMenuOpen.value && event.detail === 0) {
-    await nextTick()
-    windowMenuPanel.value?.querySelector('button')?.focus()
-  }
-}
-
-function closeWindowMenu() {
-  windowMenuOpen.value = false
-  windowMenuOpenedByHover = false
-}
-
 function runWindowAction(action: CanvasWindowAction) {
-  windowMenuOpen.value = false
   if (typeof window.canvasApi.canvasWindowAction !== 'function') {
     if (action === 'close') {
       window.close()
@@ -180,8 +155,8 @@ onBeforeUnmount(() => {
 <template>
   <main
     class="canvas-window"
+    :inert="closing || restoring"
     :class="{ 'canvas-window-mac': isMac }"
-    @pointerdown="closeWindowMenu"
   >
     <header
       class="canvas-topbar"
@@ -244,7 +219,7 @@ onBeforeUnmount(() => {
                 @click="activeId = tab.id"
               >
                 <span
-                  v-if="tab.revision !== tab.saved"
+                  v-if="isCanvasProjectDirty(tab)"
                   class="canvas-tab-dirty"
                   aria-label="未保存"
                 />
@@ -268,7 +243,7 @@ onBeforeUnmount(() => {
             type="button"
             title="新建画布 (Ctrl+N)"
             aria-label="新建画布"
-            @click="create"
+            @click="create()"
           >
             <Icon
               name="plus"
@@ -364,82 +339,104 @@ onBeforeUnmount(() => {
         <div
           v-if="!isMac"
           class="window-actions"
-          @pointerenter="hoverWindowMenu"
-          @pointerleave="leaveWindowMenu"
-          @pointerdown.stop
-          @focusout="blurWindowMenu"
+          role="group"
+          aria-label="窗口操作"
         >
           <button
-            ref="windowMenuButton"
             type="button"
-            class="chrome-btn chrome-window-trigger"
-            :class="{ active: windowMenuOpen }"
-            aria-label="窗口操作"
-            aria-controls="canvas-window-menu"
-            :aria-expanded="windowMenuOpen"
-            @click="activateWindowMenu"
+            title="最小化"
+            aria-label="最小化"
+            @click="runWindowAction('minimize')"
           >
             <Icon
-              name="more"
-              :size="16"
+              name="minus"
+              :size="14"
             />
           </button>
-          <Transition name="window-menu">
-            <div
-              v-if="windowMenuOpen"
-              class="window-menu-bridge"
-            >
-              <div
-                id="canvas-window-menu"
-                ref="windowMenuPanel"
-                class="window-menu-panel"
-                role="group"
-                aria-label="窗口操作"
-              >
-                <button
-                  type="button"
-                  @click="runWindowAction('minimize')"
-                >
-                  最小化
-                </button>
-                <button
-                  type="button"
-                  @click="runWindowAction('toggle-maximized')"
-                >
-                  最大化 / 还原
-                </button>
-                <button
-                  type="button"
-                  class="window-menu-danger"
-                  @click="runWindowAction('close')"
-                >
-                  关闭窗口
-                </button>
-              </div>
-            </div>
-          </Transition>
+          <button
+            type="button"
+            title="最大化 / 还原"
+            aria-label="最大化 / 还原"
+            @click="runWindowAction('toggle-maximized')"
+          >
+            <span
+              class="window-maximize-glyph"
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            class="window-close"
+            title="关闭窗口"
+            aria-label="关闭窗口"
+            @click="runWindowAction('close')"
+          >
+            <Icon
+              name="x"
+              :size="14"
+            />
+          </button>
         </div>
       </div>
     </header>
 
     <div class="canvas-window-content">
+      <div
+        v-if="recoveryError"
+        class="canvas-restore-state"
+        role="alert"
+      >
+        <p>暂时无法恢复上次的画布。{{ recoveryError }}</p>
+        <button
+          type="button"
+          class="btn"
+          @click="restore"
+        >
+          重新读取
+        </button>
+      </div>
+      <p
+        v-else-if="restoring"
+        class="canvas-restore-state"
+        role="status"
+      >
+        正在恢复画布…
+      </p>
       <InfiniteCanvasView
+        v-else
+        ref="canvasView"
         :key="active.id"
         v-model:gallery-open="galleryOpen"
+        v-model:ai-open="active.chat.open"
         :session="active.session"
+        :chat="active.chat"
         :title="active.name"
         @exit="focusClassicWindow"
       />
     </div>
 
     <p
-      v-if="shellState.toast"
+      v-if="commandStep || shellState.toast"
       class="toast"
       role="status"
     >
-      {{ shellState.toast }}
+      {{ commandStep ? '外部 Agent · ' + commandStep : shellState.toast }}
     </p>
   </main>
+  <ConfirmDialog
+    v-if="closePrompt"
+    :key="closePrompt.tabId"
+    :title="closePrompt.title"
+    :message="closePrompt.message"
+    :confirm-label="closePrompt.dirty ? '保存并关闭' : '关闭'"
+    :alternate-label="
+      closePrompt.dirty ? (closePrompt.keepForNextOpen ? '保留到下次' : '不保存') : undefined
+    "
+    cancel-label="取消"
+    @confirm="decideClose(closePrompt.dirty ? 'save' : 'discard')"
+    @alternate="decideClose('discard')"
+    @cancel="decideClose('cancel')"
+  />
   <ConfirmDialog
     v-if="confirmation"
     :key="confirmation.id"
@@ -457,6 +454,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.canvas-restore-state {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  height: 100%;
+  margin: 0;
+  color: var(--text2);
+}
+
 .canvas-window {
   --canvas-chrome-height: 46px;
   --canvas-chrome-fill: color-mix(in srgb, var(--bg) 88%, transparent);
@@ -526,7 +533,8 @@ onBeforeUnmount(() => {
 .chrome-btn,
 .canvas-tab-bar,
 .canvas-file-group,
-.canvas-quota-pill {
+.canvas-quota-pill,
+.window-actions {
   height: 32px;
   border: 1px solid var(--canvas-chrome-border);
   border-radius: 10px;
@@ -567,11 +575,6 @@ onBeforeUnmount(() => {
   border-color: var(--pink-line);
   background: var(--pink-soft);
   color: var(--pink-deep);
-}
-
-.chrome-window-trigger {
-  width: 32px;
-  padding: 0;
 }
 
 .chrome-back-icon {
@@ -799,66 +802,39 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-/* ---------- 右上角窗口菜单（Bluepad 风格） ---------- */
 .window-actions {
-  position: relative;
-  flex: 0 0 auto;
-}
-
-.window-menu-bridge {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  padding-top: 6px;
-}
-
-.window-menu-panel {
   display: flex;
-  flex-direction: column;
-  min-width: 136px;
-  padding: 4px;
-  border: 1px solid var(--line2);
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--bg) 96%, transparent);
-  box-shadow: var(--shadow-pop);
-  backdrop-filter: blur(14px);
+  flex-shrink: 0;
+  align-items: stretch;
+  overflow: hidden;
 }
 
-.window-menu-panel button {
-  padding: 7px 11px;
-  border-radius: 7px;
-  color: var(--text);
-  font-size: 12.5px;
-  text-align: left;
-  white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+.window-actions button {
+  display: grid;
+  width: 34px;
+  place-items: center;
+  color: var(--text2);
 }
 
-.window-menu-panel button:hover {
+.window-actions button:hover {
   background: var(--hover);
+  color: var(--text);
 }
 
-.window-menu-panel .window-menu-danger {
+.window-actions button:focus-visible {
+  outline-offset: -2px;
+}
+
+.window-actions .window-close:hover {
+  background: var(--bad-soft);
   color: var(--bad);
 }
 
-.window-menu-panel .window-menu-danger:hover {
-  background: var(--bad-soft);
-}
-
-.window-menu-enter-active,
-.window-menu-leave-active {
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-}
-
-.window-menu-enter-from,
-.window-menu-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
+.window-maximize-glyph {
+  width: 10px;
+  height: 10px;
+  border: 1px solid currentcolor;
+  border-radius: 1px;
 }
 
 @media (width <= 960px) {

@@ -1,3 +1,6 @@
+import type { CanvasRecoveryResult, CanvasRecoverySession } from './canvas-recovery'
+import type { CanvasCommandReply, CanvasCommandRequest } from './canvas-command'
+import type { CanvasContextReply, CanvasContextRequest } from './canvas-context'
 import type { CanvasAiRequest, CanvasAiResult } from '../canvas-ai'
 import type { CanvasSession, CanvasGalleryAsset } from '../canvas-project'
 import type { VibeCacheStatus, VibeReference } from '../generation/vibes'
@@ -260,10 +263,8 @@ export type CanvasWindowApi = Pick<
   | 'naiReveal'
   | 'naiSaveAs'
   | 'naiSubscription'
-  | 'pagesCreate'
   | 'pagesEdit'
   | 'pagesGenerate'
-  | 'pagesImageTool'
   | 'naiRecipe'
   | 'imagesImport'
   | 'naiImportReference'
@@ -275,6 +276,7 @@ export type CanvasWindowApi = Pick<
   | 'onGalleryChanged'
   | 'onSnippetsChanged'
   | 'onTasks'
+  | 'openWebUrl'
   | 'optimize'
   | 'preview'
   | 'recipesList'
@@ -286,6 +288,8 @@ export type CanvasWindowApi = Pick<
   | 'tagComplete'
   | 'tasksCancel'
 > & {
+  saveCanvasSession: (session: CanvasRecoverySession) => Promise<void>
+  restoreCanvasSession: () => Promise<CanvasRecoveryResult>
   openProject: (tab: string) => Promise<{ name: string; session: CanvasSession } | null>
   saveProject: (
     tab: string,
@@ -293,14 +297,54 @@ export type CanvasWindowApi = Pick<
     session: CanvasSession,
     saveAs: boolean,
   ) => Promise<string | null>
+  pagesCreate: (
+    image: string | null,
+    params: NaiGenParams,
+    model: NaiVersion,
+    draft: InpaintDraft,
+    img2imgConfig?: Img2ImgConfigSource,
+    canvasRequestId?: string,
+  ) => Promise<PageWorkspace>
+  pagesImageTool: (
+    id: string,
+    revision: number,
+    tool: PageImageTool,
+    canvasRequestId?: string,
+  ) => Promise<PageWorkspace>
+  onCanvasCommand: (callback: (request: CanvasCommandRequest) => void) => () => void
+  checkCanvasCommand: (requestId: string) => Promise<void>
+  onCanvasCommandCancel: (callback: (requestId: string) => void) => () => void
+  replyCanvasCommand: (requestId: string, reply: CanvasCommandReply) => Promise<void>
+  onContextRequest: (callback: (request: CanvasContextRequest) => void) => () => void
+  replyContext: (requestId: string, reply: CanvasContextReply) => Promise<void>
   closeProject: (tab: string) => Promise<void>
   favoriteImage: (id: string) => Promise<CanvasGalleryAsset>
-  askCanvasAi: (req: CanvasAiRequest) => Promise<CanvasAiResult>
+  askCanvasAi: (req: CanvasAiRequest, canvasRequestId?: string) => Promise<CanvasAiResult>
   focusClassicWindow: () => Promise<void>
+  onCloseRequest: (callback: (requestId: string) => void) => () => void
+  finishCloseRequest: (requestId: string, approved: boolean) => Promise<void>
   canvasWindowAction: (action: CanvasWindowAction) => Promise<void>
 }
 
 export interface IpcContract {
+  'canvas:command-reply': { args: Parameters<CanvasWindowApi['replyCanvasCommand']>; result: void }
+  'canvas:command-check': { args: [string]; result: void }
+  'canvas:agent-create': {
+    args: [string, ...Parameters<Api['pagesCreate']>]
+    result: PageWorkspace
+  }
+  'canvas:agent-generate': { args: [string, string, number, PageExecution]; result: PageWorkspace }
+  'canvas:agent-image-tool': {
+    args: [string, ...Parameters<Api['pagesImageTool']>]
+    result: PageWorkspace
+  }
+  'canvas:agent-ask': { args: [string, CanvasAiRequest]; result: CanvasAiResult }
+  'canvas:context-reply': { args: Parameters<CanvasWindowApi['replyContext']>; result: void }
+  'canvas:session-save': {
+    args: Parameters<CanvasWindowApi['saveCanvasSession']>
+    result: void
+  }
+  'canvas:session-restore': { args: []; result: CanvasRecoveryResult }
   'canvas:project-open': {
     args: Parameters<CanvasWindowApi['openProject']>
     result: Awaited<ReturnType<CanvasWindowApi['openProject']>>
@@ -318,11 +362,13 @@ export interface IpcContract {
     result: Awaited<ReturnType<CanvasWindowApi['favoriteImage']>>
   }
   'ai:canvas-ask': {
-    args: Parameters<CanvasWindowApi['askCanvasAi']>
+    args: [CanvasAiRequest]
     result: Awaited<ReturnType<CanvasWindowApi['askCanvasAi']>>
   }
   'window:open-canvas': { args: Parameters<Api['openCanvasWindow']>; result: void }
   'window:focus-classic': { args: Parameters<CanvasWindowApi['focusClassicWindow']>; result: void }
+  'canvas:close-ready': { args: []; result: void }
+  'canvas:close-decision': { args: Parameters<CanvasWindowApi['finishCloseRequest']>; result: void }
   'window:canvas-action': { args: Parameters<CanvasWindowApi['canvasWindowAction']>; result: void }
   'artists:catalog': {
     args: Parameters<Api['artistCatalog']>
@@ -692,6 +738,10 @@ export interface RendererMessages {
 }
 
 export interface AppEvents {
+  'canvas:command': CanvasCommandRequest
+  'canvas:command-cancel': string
+  'canvas:close-request': string
+  'canvas:context-request': CanvasContextRequest
   'confirmations:changed': ConfirmationRequest[]
   'desktop:command': DesktopCommand
   'desktop:frontend-cancel': string

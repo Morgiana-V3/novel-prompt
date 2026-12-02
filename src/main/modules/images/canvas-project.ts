@@ -22,7 +22,7 @@ function validBox(box: CanvasBox) {
   )
 }
 
-function validate(session: CanvasSession) {
+export function validateCanvasSession(session: CanvasSession) {
   const camera = session?.camera
   if (
     !camera ||
@@ -61,10 +61,13 @@ function validate(session: CanvasSession) {
       throw new Error('操作卡片数据损坏')
     }
   }
-  session.nextImageId = Math.max(0, ...elements.map((box) => box.id)) + 1
+  const nextAvailable = Math.max(0, ...elements.map((box) => box.id)) + 1
+  if (!Number.isSafeInteger(session.nextImageId) || session.nextImageId < nextAvailable) {
+    session.nextImageId = nextAvailable
+  }
 }
 
-function imageSlots(session: CanvasSession) {
+export function canvasImageSlots(session: CanvasSession) {
   const slots = []
   for (const image of session.images) {
     if (image.asset?.kind !== 'gallery' || typeof image.asset.name !== 'string') {
@@ -119,11 +122,11 @@ export async function snapshotFavorite(id: string) {
 }
 
 export async function saveCanvasFile(path: string, session: CanvasSession) {
-  validate(session)
+  validateCanvasSession(session)
   const assets = new Map<string, Buffer>()
   const originals = new Map<string, string>()
   let total = 0
-  for (const slot of imageSlots(session)) {
+  for (const slot of canvasImageSlots(session)) {
     let name = originals.get(slot.name)
     if (!name) {
       const source = libraryImagePath(slot.name)
@@ -180,7 +183,7 @@ export async function readCanvasFile(path: string): Promise<CanvasSession> {
   if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
     throw new Error('画布格式无效')
   }
-  validate(parsed.session)
+  validateCanvasSession(parsed.session)
   const chunks = new Map<string, Buffer>()
   for (const entry of parsed.entries) {
     if (
@@ -198,7 +201,7 @@ export async function readCanvasFile(path: string): Promise<CanvasSession> {
     chunks.set(entry.name, png)
     offset += entry.size
   }
-  const referenced = new Set(imageSlots(parsed.session).map((slot) => slot.name))
+  const referenced = new Set(canvasImageSlots(parsed.session).map((slot) => slot.name))
   if (
     offset !== bytes.length ||
     referenced.size !== chunks.size ||

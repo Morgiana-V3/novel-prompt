@@ -333,6 +333,24 @@ try {
   const state = await call('get_app_state')
   hostPid = state.hostPid
   assertCurrentDevState(client, state)
+  const canvasTool = catalog.find((tool) => tool.name === 'get_infinite_canvas_context')
+  assert.equal(canvasTool.annotations.readOnlyHint, true)
+  const canvasAction = catalog.find((tool) => tool.name === 'ui_infinite_canvas')
+  assert.ok(canvasAction.inputSchema.required.includes('operation_id'))
+  assert.equal(canvasAction.annotations.readOnlyHint, false)
+  assert.ok(canvasAction.inputSchema.properties.action.enum.includes('run_operation'))
+  assert.ok(canvasAction.inputSchema.properties.action.enum.includes('add_ai_reference'))
+  assert.equal(canvasTool.inputSchema.properties.limit.maximum, 100)
+  assert.equal(canvasTool.inputSchema.properties.include_attachment_text.type, 'boolean')
+  assert.equal(typeof state.infiniteCanvasOpen, 'boolean')
+  const canvas = await call('get_infinite_canvas_context', { limit: 1 })
+  if (canvas.open) {
+    assert.ok(canvas.tabs.some((tab) => tab.id === canvas.activeTabId))
+    assert.equal(canvas.document.tabId, canvas.activeTabId)
+    assert.ok(canvas.document.images.length + canvas.document.operations.length <= 1)
+  } else {
+    assert.deepEqual(canvas, { open: false, activeTabId: null, tabs: [], document: null })
+  }
   checkpoint()
   const tasks = await call('list_tasks')
   assert.ok(

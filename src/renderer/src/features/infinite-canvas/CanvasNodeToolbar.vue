@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { DEFAULT_COLLECTION, type ImageCollection } from '@shared/images/collections'
 import { cleanErr } from '../../shared/lib/format'
 import { vSegIndicator } from '../../shared/lib/seg-indicator'
@@ -363,6 +363,22 @@ function selectVersion(output: CanvasOperationOutput) {
   }
 }
 
+async function revealVersion(output: CanvasOperationOutput) {
+  if (inline.value) {
+    if (activeOutput.value?.id !== output.id) {
+      selectVersion(output)
+    }
+    return
+  }
+  openHistory()
+  await nextTick()
+  const versionButton = panelRef.value?.querySelector<HTMLButtonElement>(
+    `[data-output-id="${CSS.escape(output.id)}"]`,
+  )
+  versionButton?.focus({ preventScroll: true })
+  versionButton?.scrollIntoView({ block: 'nearest' })
+}
+
 function extractVersion(output: CanvasOperationOutput) {
   if (operation.value) {
     const image = extractOutputAsCanvasImage(props.session, operation.value, output)
@@ -539,15 +555,19 @@ function setEnhanceScale(scale: 1 | 1.5) {
   }
 }
 
-async function runOperation() {
+async function runOperation(canvasRequestId?: string) {
   const card = operation.value
   if (!card || busy.value) {
+    if (canvasRequestId) {
+      throw new Error('该卡片不可执行或已有任务运行')
+    }
     return
   }
   cardErrors.delete(card)
   try {
-    await executeCard(props.session, card, props.title)
+    const workspaceId = await executeCard(props.session, card, props.title, canvasRequestId)
     activePopover.value = null
+    return workspaceId
   } catch (reason) {
     const message = cleanErr(reason)
     cardErrors.set(card, message)
@@ -560,6 +580,9 @@ async function runOperation() {
         emit('openDialog', card, panel)
       }
     }
+    if (canvasRequestId) {
+      throw reason
+    }
   }
 }
 
@@ -570,7 +593,14 @@ function handleOverlayEscape(event: KeyboardEvent) {
   }
 }
 
-defineExpose({ openPrimaryTool, closeTool, runOperation, openHistory, historyAssets })
+defineExpose({
+  openPrimaryTool,
+  closeTool,
+  runOperation,
+  openHistory,
+  revealVersion,
+  historyAssets,
+})
 </script>
 
 <template>
@@ -787,7 +817,7 @@ defineExpose({ openPrimaryTool, closeTool, runOperation, openHistory, historyAss
           class="btn small accent ctx-run"
           type="button"
           :disabled="busy"
-          @click="runOperation"
+          @click="runOperation()"
         >
           <Icon
             :name="TOOL_ICONS[operation.kind]"
@@ -887,6 +917,7 @@ defineExpose({ openPrimaryTool, closeTool, runOperation, openHistory, historyAss
               >
                 <button
                   class="history-version"
+                  :data-output-id="output.id"
                   type="button"
                   :aria-pressed="inline && output.id === activeOutput?.id"
                   @click="selectVersion(output)"

@@ -1,4 +1,4 @@
-import type { NaiGenRequest } from './generation/types'
+import type { NaiGenRequest, NaiVersion } from './generation/types'
 
 export const CANVAS_TOOLS = {
   generate: '文生图',
@@ -10,6 +10,15 @@ export const CANVAS_TOOLS = {
 } as const
 
 export type CanvasTool = keyof typeof CANVAS_TOOLS
+
+export function isGenerateKind(kind: CanvasTool): boolean {
+  return kind === 'generate' || kind === 'img2img'
+}
+
+export function defaultCanvasVersion(kind: CanvasTool): NaiVersion {
+  return isGenerateKind(kind) ? 'v5' : 'v4.5'
+}
+
 export interface CanvasStroke {
   radius: number
   points: CanvasPoint[]

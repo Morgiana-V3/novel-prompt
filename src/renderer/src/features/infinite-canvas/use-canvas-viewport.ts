@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { CanvasAsset, CanvasImage, CanvasPoint, CanvasSession, CanvasBox } from './session'
-import { runningCards } from './operations'
+import { removeCanvasNode } from './operations'
+import { snapMove, snapResize, type SnapLine } from './snapping'
 
 const MIN_ZOOM = 0.15
 const MAX_ZOOM = 4
@@ -10,6 +11,7 @@ const VIEWPORT_PADDING_PX = 120
 interface CanvasGesture {
   mode: 'pan' | 'move' | 'resize'
   pointerId: number
+  targets?: CanvasBox[]
   start: CanvasPoint
   origin: CanvasPoint
   originSize?: { width: number; height: number }
@@ -27,6 +29,16 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   let gesture: CanvasGesture | undefined
   let pendingPoint: CanvasPoint | undefined
   let frame = 0
+  let freeDrag = false
+  const worldGuides = ref<SnapLine[]>([])
+  const snapGuides = computed(() =>
+    worldGuides.value.map((line) => ({
+      x1: line.x1 * zoom.value + origin.value.x,
+      x2: line.x2 * zoom.value + origin.value.x,
+      y1: line.y1 * zoom.value + origin.value.y,
+      y2: line.y2 * zoom.value + origin.value.y,
+    })),
+  )
 
   const center = computed(() => ({ x: size.width / 2, y: size.height / 2 }))
   const zoom = computed(() => getSession().camera.zoom)
@@ -169,25 +181,26 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   function removeSelected() {
     const session = getSession()
-    if (
-      session.operations.some(
-        (node) =>
-          runningCards.has(node) &&
-          (node.id === session.selectedId || node.sourceId === session.selectedId),
-      )
-    ) {
+    if (session.selectedId === null || !removeCanvasNode(session, session.selectedId)) {
       return
     }
-    session.operations = session.operations.filter((node) => node.id !== session.selectedId)
-    for (const node of session.operations) {
-      if (node.sourceId === session.selectedId) {
-        node.sourceId = null
-        node.strokes = []
-      }
-    }
-    session.images = session.images.filter((image) => image.id !== session.selectedId)
-    selectImage()
     focusViewport()
+  }
+
+  function snapTargets(moving: CanvasBox) {
+    const session = getSession()
+    return [...session.images, ...session.operations].filter((box) => {
+      if (box.id === moving.id) {
+        return false
+      }
+      const bounds = getImageBounds(box)
+      return (
+        bounds.left < size.width &&
+        bounds.top < size.height &&
+        bounds.left + bounds.width > 0 &&
+        bounds.top + bounds.height > 0
+      )
+    })
   }
 
   function beginGesture(event: PointerEvent, image?: CanvasBox) {
@@ -209,6 +222,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
       start,
       origin: { x: target.x, y: target.y },
       image: movingImage,
+      targets: movingImage ? snapTargets(movingImage) : undefined,
     }
     gestureType.value = gesture.mode
     viewport.value.setPointerCapture(event.pointerId)
@@ -239,6 +253,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
       minWidth,
       maxWidth,
       image: box,
+      targets: snapTargets(box),
     }
     gestureType.value = 'resize'
     viewport.value.setPointerCapture(event.pointerId)
@@ -248,28 +263,56 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     if (!gesture) {
       return
     }
-    if (gesture.mode === 'resize' && gesture.image && gesture.originSize && gesture.aspectRatio) {
-      const deltaX = (point.x - gesture.start.x) / zoom.value
+    const dx = point.x - gesture.start.x
+    const dy = point.y - gesture.start.y
+    const moving = gesture.image
+    if (moving && Math.hypot(dx, dy) < 3) {
+      Object.assign(moving, gesture.origin, gesture.originSize)
+      worldGuides.value = []
+      return
+    }
+    if (gesture.mode === 'resize' && moving && gesture.originSize && gesture.aspectRatio) {
+      const ratio = gesture.aspectRatio
+      const deltaX = (dx + dy / ratio) / ((1 + 1 / (ratio * ratio)) * zoom.value)
       const minW = gesture.minWidth ?? 120
       const maxW = gesture.maxWidth ?? 1400
       const nextWidth = Math.max(
         minW,
         Math.min(maxW, Math.round(gesture.originSize.width + deltaX)),
       )
-      gesture.image.width = nextWidth
-      gesture.image.height = nextWidth / gesture.aspectRatio
+      const rawSize = { width: nextWidth, height: nextWidth / ratio }
+      const snapped = snapResize(
+        { ...gesture.origin, ...rawSize },
+        freeDrag ? [] : (gesture.targets ?? []),
+        zoom.value,
+        ratio,
+        minW,
+        maxW,
+      )
+      Object.assign(moving, snapped.size)
+      worldGuides.value = snapped.lines
       return
     }
-    const target = gesture.image ?? getSession().camera
-    const scale = gesture.image ? zoom.value : 1
-    target.x = gesture.origin.x + (point.x - gesture.start.x) / scale
-    target.y = gesture.origin.y + (point.y - gesture.start.y) / scale
+    if (moving) {
+      const box = {
+        x: gesture.origin.x + dx / zoom.value,
+        y: gesture.origin.y + dy / zoom.value,
+        width: moving.width,
+        height: moving.height,
+      }
+      const snapped = snapMove(box, freeDrag ? [] : (gesture.targets ?? []), zoom.value)
+      Object.assign(moving, snapped.position)
+      worldGuides.value = snapped.lines
+      return
+    }
+    Object.assign(getSession().camera, { x: gesture.origin.x + dx, y: gesture.origin.y + dy })
   }
 
   function trackGesture(event: PointerEvent) {
     if (gesture?.pointerId !== event.pointerId) {
       return
     }
+    freeDrag = event.altKey
     pendingPoint = localPoint(event)
     if (!frame) {
       frame = requestAnimationFrame(() => {
@@ -285,6 +328,8 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     const pointerId = gesture?.pointerId
     gesture = undefined
     gestureType.value = undefined
+    worldGuides.value = []
+    freeDrag = false
     pendingPoint = undefined
     if (frame) {
       cancelAnimationFrame(frame)
@@ -297,6 +342,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   function finishGesture(event: PointerEvent) {
     if (gesture?.pointerId === event.pointerId) {
+      freeDrag = event.altKey
       applyGesture(localPoint(event))
       clearGesture()
     }
@@ -307,7 +353,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
       if (gesture.mode === 'resize' && gesture.image && gesture.originSize) {
         Object.assign(gesture.image, gesture.originSize)
       } else {
-        applyGesture(gesture.start)
+        Object.assign(gesture.image ?? getSession().camera, gesture.origin)
       }
       clearGesture()
       return true
@@ -315,10 +361,20 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     return false
   }
 
+  function changeSnapModifier(event: KeyboardEvent) {
+    if (event.key === 'Alt' && gesture?.image && pendingPoint) {
+      event.preventDefault()
+      freeDrag = event.type === 'keydown'
+      applyGesture(pendingPoint)
+    }
+  }
+
   onMounted(() => {
     if (!viewport.value) {
       return
     }
+    window.addEventListener('keydown', changeSnapModifier)
+    window.addEventListener('keyup', changeSnapModifier)
     size.width = viewport.value.clientWidth
     size.height = viewport.value.clientHeight
     resizeObserver = new ResizeObserver(([entry]) => {
@@ -331,6 +387,8 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   onBeforeUnmount(() => {
     clearGesture()
+    window.removeEventListener('keydown', changeSnapModifier)
+    window.removeEventListener('keyup', changeSnapModifier)
     resizeObserver?.disconnect()
   })
 
@@ -340,6 +398,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     zoom,
     canvasBackground,
     visibleImages,
+    snapGuides,
     worldPoint,
     getImageBounds,
     gestureType,

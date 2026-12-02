@@ -106,7 +106,7 @@ export function createWorkspaceActions(context: TaskContext) {
       execution: PageExecution,
       actionId?: string,
     ) => {
-      const front = claimFrontend(actionId, 'generate', id)
+      const front = context.canvasCommand ?? claimFrontend(actionId, 'generate', id)
       if (front && (!getSettings().mcpAllowGenerate || !getSettings().naiToken)) {
         throw new Error('Agent 生图权限已关闭或未配置')
       }
@@ -142,24 +142,38 @@ export function createWorkspaceActions(context: TaskContext) {
         },
       )
     },
-    'pages:image-tool': (id: string, revision: number, tool: PageImageTool) =>
-      tasks.run(
+    'pages:image-tool': (id: string, revision: number, tool: PageImageTool) => {
+      const front = context.canvasCommand
+      return tasks.run(
         'page-generate',
         async ({ id: taskId, signal, progress }) => {
-          const result = await runImageTool(
-            id,
-            revision,
-            tool,
-            (step) => {
-              progress(step)
-              send('nai:step', { id: taskId, kind: 'page-generate', step })
-            },
-            () => signal.aborted,
-          )
-          send('gallery:changed', null)
-          return result
+          const cancel = () => tasks.cancel(taskId)
+          front?.signal.addEventListener('abort', cancel, { once: true })
+          try {
+            const result = await runImageTool(
+              id,
+              revision,
+              tool,
+              (step) => {
+                progress(step)
+                front?.report(step)
+                send('nai:step', { id: taskId, kind: 'page-generate', step })
+              },
+              () => signal.aborted,
+            )
+            send('gallery:changed', null)
+            return result
+          } finally {
+            front?.signal.removeEventListener('abort', cancel)
+          }
         },
-        { resource: 'generation', targetId: id, cancelMode: 'after-current' },
-      ),
+        {
+          resource: 'generation',
+          targetId: id,
+          cancelMode: 'after-current',
+          ...(front ? { origin: 'agent', label: front.label } : {}),
+        },
+      )
+    },
   } satisfies Partial<IpcActions>
 }

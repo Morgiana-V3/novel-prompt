@@ -83,6 +83,7 @@ function protectedNames(live: string[]) {
   const library = imageLibraryDir()
   for (const path of [
     join(dataDir(), 'page-workspaces'),
+    join(dataDir(), 'canvas-recovery'),
     join(dataDir(), 'recipes'),
     legacyImageDir(),
     join(library, 'saved'),

@@ -64,17 +64,30 @@ export function createPromptsActions(context: TaskContext) {
         return result
       }),
     'ai:inpaint-plan-cancel': () => tasks.cancelKey('inpaint-plan'),
-    'ai:canvas-ask': (req: CanvasAiRequest) =>
-      tasks.run('canvas-ai', ({ id, signal, progress }) =>
-        askCanvasAi(
-          req,
-          (step) => {
-            if (progress(step)) {
-              send('ai:step', { id, kind: 'canvas', step })
-            }
-          },
-          signal,
-        ),
-      ),
+    'ai:canvas-ask': (req: CanvasAiRequest) => {
+      const front = context.canvasCommand
+      return tasks.run(
+        'canvas-ai',
+        async ({ id, signal, progress }) => {
+          const cancel = () => tasks.cancel(id)
+          front?.signal.addEventListener('abort', cancel, { once: true })
+          try {
+            return await askCanvasAi(
+              req,
+              (step) => {
+                if (progress(step)) {
+                  front?.report(step)
+                  send('ai:step', { id, kind: 'canvas', step })
+                }
+              },
+              signal,
+            )
+          } finally {
+            front?.signal.removeEventListener('abort', cancel)
+          }
+        },
+        { targetId: req.requestId, ...(front ? { origin: 'agent', label: front.label } : {}) },
+      )
+    },
   } satisfies Partial<IpcActions>
 }

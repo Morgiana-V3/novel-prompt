@@ -26,6 +26,9 @@ import { registerTaskIpc } from '../adapters/ipc/tasks'
 import { registerUpdatesIpc } from '../adapters/ipc/updates'
 import { registerWorkspaceIpc } from '../adapters/ipc/workspace'
 import { startMcpBridge } from '../adapters/mcp/bridge'
+import { canvasCaptureTool } from '../adapters/mcp/tools/canvas-capture'
+import { canvasCommandTool } from '../adapters/mcp/tools/canvas-command'
+import { canvasContextTool } from '../adapters/mcp/tools/infinite-canvas'
 import { desktopTools } from '../adapters/mcp/tools/desktop'
 import { frontendTools } from '../adapters/mcp/tools/frontend'
 import { agentExecutor } from '../adapters/mcp/runtime'
@@ -60,6 +63,7 @@ export function startApplication(): void {
     return owner ? requestConfirmation(owner, options, signal) : Promise.resolve(false)
   })
   let desktop: DesktopBridge
+  let canvasContext: ReturnType<typeof registerCanvasProjectIpc>
   let tasks: TaskManager
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined
   let changeTimer: ReturnType<typeof setTimeout> | undefined
@@ -136,7 +140,20 @@ export function startApplication(): void {
     }
     if (channel === 'tasks:changed') {
       notifyAppChanged()
-      notifyTasks(payload as TaskSnapshot)
+      const snapshot = payload as TaskSnapshot
+      notifyTasks(snapshot)
+      const canvas = windowManager.canvas
+      if (canvas && !canvas.isDestroyed()) {
+        const canvasTasks = snapshot.tasks.filter(
+          (task) => task.kind === 'canvas-ai' && taskIsActive(task),
+        )
+        if (canvasTasks.length) {
+          canvas.webContents.send('tasks:changed', {
+            revision: snapshot.revision,
+            tasks: canvasTasks,
+          })
+        }
+      }
     }
   }
 
@@ -148,6 +165,8 @@ export function startApplication(): void {
       getCanvasWindow: () => windowManager.canvas,
       focusClassicWindow: createWindow,
       openCanvasWindow: windowManager.openCanvasWindow,
+      canvasCloseReady: windowManager.canvasCloseReady,
+      finishCanvasClose: windowManager.finishCanvasClose,
       send,
       notifyAppChanged,
       runtimeInfo,
@@ -156,7 +175,7 @@ export function startApplication(): void {
       tasks,
     }
     registerApplicationIpc(context)
-    registerCanvasProjectIpc(context)
+    canvasContext = registerCanvasProjectIpc(context)
     registerTagsIpc(context)
     registerSettingsIpc(context)
     registerSkillsIpc(context)
@@ -282,13 +301,21 @@ export function startApplication(): void {
             hostPid: process.pid,
             runtime: runtimeInfo(),
             visible: desktop.visible(),
+            infiniteCanvasOpen: !!windowManager.canvas && !windowManager.canvas.isDestroyed(),
             desktop: desktop.state,
             tasks: tasks.snapshot(),
           })
           bridge = await startMcpBridge(
             app.isPackaged ? dirname(process.execPath) : app.getAppPath(),
             bridgeProfile,
-            [...buildTools(), ...desktopTools(desktop, tasks, appState), ...frontendTools(desktop)],
+            [
+              ...buildTools(),
+              ...desktopTools(desktop, tasks, appState),
+              ...frontendTools(desktop),
+              canvasContextTool(canvasContext.read),
+              canvasCommandTool(canvasContext.run),
+              canvasCaptureTool(() => windowManager.canvas),
+            ],
             { name: 'novel-prompt', version: app.getVersion(), instructions: MCP_INSTRUCTIONS },
             { state: appState, execute: agentExecutor(tasks, desktop, send) },
           )
@@ -343,8 +370,9 @@ export function startApplication(): void {
           app.quit()
         }
       })
-      app.on('before-quit', () => bridge?.close())
+      app.on('before-quit', windowManager.deferQuitForCanvas)
       app.on('will-quit', () => {
+        bridge?.close()
         try {
           clearTemporaryImages()
         } catch (error) {

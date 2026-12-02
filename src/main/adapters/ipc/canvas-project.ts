@@ -1,8 +1,20 @@
 import { dialog, type IpcMainInvokeEvent } from 'electron'
 import { basename, extname, resolve } from 'node:path'
 import { stat } from 'node:fs/promises'
+import { createCanvasCommands } from '../desktop/canvas-commands'
+import { withOperationContext } from '../../infrastructure/operation-policy'
+import { createPage } from '../../modules/workspace/service'
+import { createWorkspaceActions } from '../../modules/workspace/task-actions'
+import { createPromptsActions } from '../../modules/prompts/task-actions'
+import { claimFrontend } from '../desktop/frontend-operations'
+import { createCanvasContextBridge } from '../desktop/canvas-context'
 import { handle } from './handle'
 import type { IpcContext } from './context'
+import {
+  restoreCanvasRecovery,
+  saveCanvasRecovery,
+  type CanvasProjectBinding,
+} from '../../modules/images/canvas-recovery'
 import {
   readCanvasFile,
   saveCanvasFile,
@@ -10,7 +22,7 @@ import {
 } from '../../modules/images/canvas-project'
 
 export function registerCanvasProjectIpc(context: IpcContext) {
-  const files = new Map<string, { path: string; modified: number }>()
+  const files = new Map<string, CanvasProjectBinding>()
   const saving = new Set<string>()
   let owner = -1
   function sender(event: IpcMainInvokeEvent, tab?: string) {
@@ -28,6 +40,91 @@ export function registerCanvasProjectIpc(context: IpcContext) {
     }
     return win
   }
+  const canvasContext = createCanvasContextBridge(context.getCanvasWindow)
+  handle('canvas:context-reply', (event, requestId, reply) => {
+    const win = sender(event)
+    if (event.senderFrame === win.webContents.mainFrame) {
+      canvasContext.reply(event.sender, requestId, reply)
+    }
+  })
+  const commands = createCanvasCommands(context.getCanvasWindow, context.openCanvasWindow)
+  function commandOwner(event: IpcMainInvokeEvent) {
+    const owner = sender(event).webContents
+    if (event.senderFrame !== owner.mainFrame) {
+      throw new Error('仅支持画布主窗口前台操作')
+    }
+    return owner
+  }
+  handle('canvas:command-reply', (event, ticket, reply) =>
+    commands.reply(commandOwner(event), ticket, reply),
+  )
+  handle('canvas:command-check', (event, ticket) => {
+    commands.check(commandOwner(event), ticket)
+  })
+  handle('canvas:agent-create', (event, ticket, image, params, model, draft, source) => {
+    const owner = commandOwner(event)
+    return commands.bindWorkspace(owner, ticket, () =>
+      createPage(image, params, model, draft, undefined, source),
+    )
+  })
+  function paidContext(
+    event: IpcMainInvokeEvent,
+    ticket: string,
+    kind: 'ask_ai' | 'run_operation',
+    workspace?: string,
+  ) {
+    const canvasCommand = commands.claim(commandOwner(event), ticket, kind, workspace)
+    return { tasks: context.tasks, send: context.send, claimFrontend, canvasCommand }
+  }
+  handle('canvas:agent-generate', (event, ticket, id, revision, execution) => {
+    const ctx = paidContext(event, ticket, 'run_operation', id)
+    return withOperationContext(
+      { origin: 'agent', signal: ctx.canvasCommand.signal, requesterId: event.sender.id },
+      () => createWorkspaceActions(ctx)['pages:generate'](id, revision, execution),
+    )
+  })
+  handle('canvas:agent-image-tool', (event, ticket, id, revision, tool) => {
+    const ctx = paidContext(event, ticket, 'run_operation', id)
+    return withOperationContext(
+      { origin: 'agent', signal: ctx.canvasCommand.signal, requesterId: event.sender.id },
+      () => createWorkspaceActions(ctx)['pages:image-tool'](id, revision, tool),
+    )
+  })
+  handle('canvas:agent-ask', (event, ticket, req) => {
+    const ctx = paidContext(event, ticket, 'ask_ai')
+    return withOperationContext(
+      { origin: 'agent', signal: ctx.canvasCommand.signal, requesterId: event.sender.id },
+      () => createPromptsActions(ctx)['ai:canvas-ask'](req),
+    )
+  })
+  let sessionQueue: Promise<unknown> = Promise.resolve()
+  function queueSession<T>(event: IpcMainInvokeEvent, work: () => Promise<T>) {
+    const owner = commandOwner(event)
+    const result = sessionQueue.then(() => {
+      if (owner.isDestroyed() || context.getCanvasWindow()?.webContents !== owner) {
+        throw new Error('画布窗口已更换，请重新读取会话')
+      }
+      return work()
+    })
+    sessionQueue = result.catch(() => {})
+    return result
+  }
+  handle('canvas:session-save', (event, session) =>
+    queueSession(event, () => saveCanvasRecovery(session, new Map(files))),
+  )
+  handle('canvas:session-restore', (event) =>
+    queueSession(event, async () => {
+      const restoredBindings = new Map<string, CanvasProjectBinding>()
+      const session = await restoreCanvasRecovery(restoredBindings)
+      if (context.getCanvasWindow()?.webContents === event.sender && !event.sender.isDestroyed()) {
+        files.clear()
+        for (const [id, binding] of restoredBindings) {
+          files.set(id, binding)
+        }
+      }
+      return session
+    }),
+  )
   const filters = [{ name: 'NovelPrompt 画布', extensions: ['npcanvas'] }]
   handle('canvas:favorite-image', (event, id) => {
     sender(event)
@@ -72,8 +169,16 @@ export function registerCanvasProjectIpc(context: IpcContext) {
     }
     saving.add(key)
     try {
-      if (previous?.path === path && !saveAs && (await stat(path)).mtimeMs !== previous.modified) {
-        throw new Error('磁盘文件已变化，请另存为或重新打开')
+      if (previous && resolve(previous.path).toLowerCase() === key) {
+        const current = await stat(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') {
+            throw error
+          }
+          return undefined
+        })
+        if (current?.mtimeMs !== previous.modified) {
+          throw new Error('磁盘项目已变动或移走，请另存到新文件或重新打开')
+        }
       }
       await saveCanvasFile(path, session)
       files.set(tab, { path, modified: (await stat(path)).mtimeMs })
@@ -82,4 +187,5 @@ export function registerCanvasProjectIpc(context: IpcContext) {
       saving.delete(key)
     }
   })
+  return { read: canvasContext.read, run: commands.run }
 }

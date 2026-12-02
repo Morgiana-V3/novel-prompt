@@ -27,6 +27,29 @@ export function registerApplicationIpc(context: IpcContext): void {
     context.focusClassicWindow()
   })
 
+  handle('canvas:close-ready', (event) => {
+    const win = context.getCanvasWindow()
+    if (
+      win &&
+      event.sender === win.webContents &&
+      event.senderFrame === win.webContents.mainFrame
+    ) {
+      context.canvasCloseReady()
+    }
+  })
+  handle('canvas:close-decision', (event, requestId, approved) => {
+    const win = context.getCanvasWindow()
+    if (
+      win &&
+      event.sender === win.webContents &&
+      event.senderFrame === win.webContents.mainFrame &&
+      typeof requestId === 'string' &&
+      typeof approved === 'boolean'
+    ) {
+      context.finishCanvasClose(requestId, approved)
+    }
+  })
+
   handle('window:canvas-action', (event, action) => {
     const win = context.getCanvasWindow()
     if (!win || event.sender !== win.webContents) {

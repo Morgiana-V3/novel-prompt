@@ -84,6 +84,8 @@ for (const filename of sourceFiles(join(root, 'src'))) {
     if (
       source.startsWith('src/shared/') &&
       ts.isIdentifier(node) &&
+      // A contract field name does not access the browser global of the same name.
+      !(ts.isPropertySignature(node.parent) && node.parent.name === node) &&
       [
         'window',
         'document',

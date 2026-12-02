@@ -1,6 +1,10 @@
 import { reactive } from 'vue'
 import { estimateGeneration, estimateLabel, estimateUpscale } from '@shared/generation/pricing'
-import { V5_INPAINT_REFERENCE_NOTICE, type PreciseReference } from '@shared/generation/references'
+import {
+  hasOutfitPreference,
+  V5_INPAINT_REFERENCE_NOTICE,
+  type PreciseReference,
+} from '@shared/generation/references'
 import type { VibeReference } from '@shared/generation/vibes'
 import {
   pageCurrent,
@@ -14,6 +18,8 @@ import { DEFAULT_GEN } from '../generation/public'
 import { DEFAULT_PARAMS } from '../prompts/public/draft'
 import {
   CANVAS_TOOLS,
+  defaultCanvasVersion,
+  isGenerateKind,
   activeOperationOutput,
   allOperationOutputs,
   ensureOutputBranch,
@@ -36,9 +42,7 @@ export const CANVAS_PALETTE_TOOLS = [
 
 export type CanvasWireRole = 'img2img' | 'precise' | 'vibe' | 'source'
 
-export function isGenerateKind(kind: CanvasTool): boolean {
-  return kind === 'generate' || kind === 'img2img'
-}
+export { isGenerateKind }
 
 export function operationLabel(kind: CanvasTool): string {
   return isGenerateKind(kind) ? '生图' : CANVAS_TOOLS[kind]
@@ -50,6 +54,19 @@ export function resolvedReferenceName(galleryName: string): string {
   return referenceAliases.get(galleryName) ?? galleryName
 }
 
+export function setCanvasReferenceMode(
+  reference: PreciseReference,
+  mode: PreciseReference['mode'],
+  version: CanvasOperation['request']['version'],
+) {
+  if (reference.mode === mode) {
+    return
+  }
+  reference.mode = mode
+  reference.preferSameOutfit =
+    version === 'v5' && hasOutfitPreference(mode) ? mode === 'character&style' : undefined
+}
+
 export function connectImageToOperation(
   node: CanvasOperation,
   image: CanvasImage,
@@ -57,6 +74,7 @@ export function connectImageToOperation(
   overrideImageName?: string,
 ): void {
   if (role === 'source' || role === 'img2img') {
+    const sourceChanged = node.sourceId !== image.id
     node.sourceId = image.id
     const output = activeOperationOutput(node)
     if (node.outputMode !== 'branch' && output) {
@@ -65,7 +83,9 @@ export function connectImageToOperation(
       fitOperationBoxToImage(node, image)
     }
     if (node.kind === 'inpaint') {
-      node.strokes = []
+      if (sourceChanged) {
+        node.strokes = []
+      }
       if (image.asset.width && image.asset.height) {
         Object.assign(node.request.params, {
           width: image.asset.width,
@@ -164,6 +184,34 @@ export const TOOL_TONES = {
 export const runningCards = reactive(new WeakSet<CanvasOperation>())
 export const cardErrors = reactive(new WeakMap<CanvasOperation, string>())
 
+export function removeCanvasNode(session: CanvasSession, id: number) {
+  if (
+    session.operations.some(
+      (node) => runningCards.has(node) && (node.id === id || node.sourceId === id),
+    )
+  ) {
+    return false
+  }
+  const image = session.images.find((item) => item.id === id)
+  const producer = session.operations.find((node) => node.id === image?.operationId)
+  if (producer) {
+    producer.outputs = allOperationOutputs(session, producer)
+  }
+  session.operations = session.operations.filter((node) => node.id !== id)
+  if (image) {
+    for (const node of session.operations) {
+      if (node.sourceId === id) {
+        disconnectImageFromOperation(node, image, 'source')
+      }
+    }
+    session.images = session.images.filter((item) => item.id !== id)
+  }
+  if (session.selectedId === id) {
+    session.selectedId = null
+  }
+  return true
+}
+
 function imageTool(node: CanvasOperation): PageImageTool | undefined {
   if (node.kind === 'enhance') {
     return { kind: node.kind, scale: node.scale, strength: node.strength, noise: node.noise }
@@ -248,7 +296,7 @@ export function newOperation(kind: CanvasTool, id: number, source?: CanvasImage)
       base: '',
       negative: '',
       characters: [],
-      version: 'v4.5',
+      version: defaultCanvasVersion(kind),
       params: { ...DEFAULT_PARAMS, ...DEFAULT_GEN },
     },
     strength: kind === 'inpaint' ? 1 : 0.6,
@@ -378,7 +426,12 @@ function maskRegion(node: CanvasOperation, width: number, height: number): PageR
   }
 }
 
-export async function executeCard(session: CanvasSession, node: CanvasOperation, title: string) {
+export async function executeCard(
+  session: CanvasSession,
+  node: CanvasOperation,
+  title: string,
+  canvasRequestId?: string,
+) {
   if (runningCards.has(node)) {
     return
   }
@@ -420,6 +473,7 @@ export async function executeCard(session: CanvasSession, node: CanvasOperation,
       request.version,
       draft,
       'creation',
+      canvasRequestId,
     )
     node.lastRun = { workspaceId: workspace.id, message: '已创建工作台' }
     workspace = await window.canvasApi.pagesEdit(workspace.id, workspace.revision, {
@@ -443,10 +497,15 @@ export async function executeCard(session: CanvasSession, node: CanvasOperation,
     const before = new Set(workspace.versions.map((version) => version.id))
     node.lastRun.message = '正在执行'
     if (tool) {
-      workspace = await window.canvasApi.pagesImageTool(workspace.id, workspace.revision, {
-        ...tool,
-        ...storage,
-      })
+      workspace = await window.canvasApi.pagesImageTool(
+        workspace.id,
+        workspace.revision,
+        {
+          ...tool,
+          ...storage,
+        },
+        canvasRequestId,
+      )
     } else {
       const execution = usesImg2Img
         ? { kind: 'img2img' as const, regionId: null, strength: node.strength, noise: node.noise }
@@ -454,10 +513,15 @@ export async function executeCard(session: CanvasSession, node: CanvasOperation,
             kind: node.kind === 'inpaint' ? ('inpaint' as const) : ('generate' as const),
             regionId: regions[0]?.id ?? null,
           }
-      workspace = await window.canvasApi.pagesGenerate(workspace.id, workspace.revision, {
-        ...execution,
-        ...storage,
-      })
+      workspace = await window.canvasApi.pagesGenerate(
+        workspace.id,
+        workspace.revision,
+        {
+          ...execution,
+          ...storage,
+        },
+        canvasRequestId,
+      )
     }
     node.outputs = allOperationOutputs(session, node)
     for (const version of workspace.versions) {
@@ -490,6 +554,7 @@ export async function executeCard(session: CanvasSession, node: CanvasOperation,
       }
     }
     node.lastRun.message = workspace.messages.at(-1)?.text ?? '执行完成'
+    return workspace.id
   } catch (error) {
     if (node.lastRun?.message === '正在执行') {
       node.lastRun.message = '执行未完成，请核对工作台记录：' + cleanErr(error)

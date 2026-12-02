@@ -1,0 +1,193 @@
+import { onBeforeUnmount, onMounted, type Ref } from 'vue'
+import type {
+  CanvasContextAttachment,
+  CanvasContextDocument,
+  CanvasContextQuery,
+  CanvasContextReply,
+  CanvasWindowContext,
+} from '@shared/contracts/canvas-context'
+import type { CanvasAiAttachment } from '@shared/canvas-ai'
+import { hasCanvasChatDraft } from './canvas-ai-chat'
+import { buildCanvasAiSnapshot } from './canvas-ai-edits'
+import { reportError } from '../../shared/lib/notifications'
+
+import { isCanvasProjectDirty, type CanvasProjectTab } from './use-canvas-projects'
+
+function summarizeAttachments(
+  attachments: CanvasAiAttachment[] | undefined,
+  includeText: boolean,
+): CanvasContextAttachment[] | undefined {
+  return attachments?.map((file) =>
+    file.kind === 'image'
+      ? { kind: file.kind, label: file.label, imageName: file.imageName }
+      : {
+          kind: file.kind,
+          label: file.label,
+          textLength: file.text.length,
+          text: includeText ? file.text : undefined,
+        },
+  )
+}
+
+function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasContextDocument['chat'] {
+  const { messageId, includeAttachmentText } = query
+  const thread = messageId
+    ? tab.chat.conversations.find((entry) =>
+        entry.messages.some((message) => message.id === messageId),
+      )
+    : tab.chat.conversations.find((entry) => entry.id === tab.chat.activeId)
+  if (!thread) {
+    throw new Error('指定的画布对话或消息不存在')
+  }
+  const message = messageId
+    ? thread.messages.find((entry) => entry.id === messageId)
+    : thread.messages.at(-1)
+  let proposalStatus: 'pending' | 'applied' | undefined
+  if (message?.proposal) {
+    proposalStatus = 'pending'
+  } else if (message?.appliedTargets) {
+    proposalStatus = 'applied'
+  }
+  return {
+    open: tab.chat.open,
+    hasDraft: hasCanvasChatDraft(thread) || thread.importingAttachments,
+    draftReferences: thread.explicitRefs.map(({ id, outputId, sourceId }) => ({
+      id,
+      outputId,
+      sourceId,
+    })),
+    draftAttachments: summarizeAttachments(
+      thread.attachments,
+      !messageId && !!includeAttachmentText,
+    ),
+    latestUserMessageId: thread.messages
+      .slice()
+      .reverse()
+      .find((entry) => entry.role === 'user')?.id,
+    threadId: thread.id,
+    pending: thread.pending,
+    message: message && {
+      id: message.id,
+      role: message.role,
+      text: message.content.slice(0, 8000),
+      attachments: summarizeAttachments(
+        message.attachments,
+        !!messageId && !!includeAttachmentText,
+      ),
+      proposalId: proposalStatus ? message.id : undefined,
+      proposalStatus,
+      targetIds: message.appliedTargets?.map((target) => target.id),
+    },
+  }
+}
+
+function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasContextDocument {
+  const references =
+    query.nodeId !== undefined ? [{ id: query.nodeId, outputId: query.outputId }] : []
+  const { session } = tab
+  const totalNodes = session.images.length + session.operations.length
+  const end = query.offset + query.limit
+  const nodeIds = new Set<number>()
+  if (query.nodeId !== undefined) {
+    nodeIds.add(query.nodeId)
+  } else {
+    for (let index = query.offset; index < Math.min(end, totalNodes); index++) {
+      const node =
+        index < session.images.length
+          ? session.images[index]
+          : session.operations[index - session.images.length]
+      nodeIds.add(node.id)
+    }
+  }
+  const { images, operations } = buildCanvasAiSnapshot(session, tab.name, references, nodeIds)
+  if (query.nodeId !== undefined && !images.length && !operations.length) {
+    throw new Error('此节点已移除，请重新读取画布')
+  }
+  if (
+    query.outputId !== undefined &&
+    !operations.some((node) => node.outputs.some((output) => output.id === query.outputId))
+  ) {
+    throw new Error('此节点没有指定的结果版本，请重新读取画布')
+  }
+  const connections: CanvasContextDocument['connections'] = []
+  for (const node of operations) {
+    if (node.sourceId !== null) {
+      connections.push({
+        from: node.sourceId,
+        to: node.id,
+        role: node.kind === 'generate' || node.kind === 'img2img' ? 'img2img' : 'source',
+      })
+    }
+    for (const ref of node.preciseReferences) {
+      if (ref.imageId !== undefined) {
+        connections.push({ from: ref.imageId, to: node.id, role: 'precise' })
+      }
+    }
+    for (const ref of node.vibeReferences) {
+      if (ref.imageId !== undefined) {
+        connections.push({ from: ref.imageId, to: node.id, role: 'vibe' })
+      }
+    }
+  }
+  for (const image of images) {
+    if (image.operationId !== undefined) {
+      connections.push({ from: image.operationId, to: image.id, role: 'output' })
+    }
+  }
+  return {
+    tabId: tab.id,
+    revision: tab.revision,
+    selectedId: tab.session.selectedId,
+    totalNodes,
+    nextOffset: query.nodeId === undefined && end < totalNodes ? end : null,
+    images,
+    operations,
+    connections,
+    chat: readChat(tab, query),
+  }
+}
+
+export function useCanvasMcpContext(
+  tabs: Readonly<Ref<CanvasProjectTab[]>>,
+  activeId: Readonly<Ref<string>>,
+  restoring: () => boolean,
+) {
+  let stop: (() => void) | undefined
+  function read(query: CanvasContextQuery): CanvasWindowContext {
+    if (restoring()) {
+      throw new Error('画布正在恢复，请稍后重新读取')
+    }
+    const tab = tabs.value.find((item) => item.id === (query.tabId ?? activeId.value))
+    if (!tab) {
+      throw new Error('指定的画布标签已关闭，请重新读取标签列表')
+    }
+    return {
+      open: true,
+      activeTabId: activeId.value,
+      tabs: tabs.value.map((item) => ({
+        id: item.id,
+        title: item.name,
+        revision: item.revision,
+        dirty: isCanvasProjectDirty(item),
+        selectedId: item.session.selectedId,
+      })),
+      document: readDocument(tab, query),
+    }
+  }
+
+  onMounted(() => {
+    stop = window.canvasApi.onContextRequest?.((query) => {
+      let reply: CanvasContextReply
+      try {
+        reply = { context: read(query) }
+      } catch (error) {
+        reply = { error: error instanceof Error ? error.message : '无法读取画布' }
+      }
+      // Reactive settings can contain proxies; IPC accepts only plain structured data.
+      void window.canvasApi
+        .replyContext(query.requestId, JSON.parse(JSON.stringify(reply)))
+        .catch(reportError)
+    })
+  })
+  onBeforeUnmount(() => stop?.())
+}

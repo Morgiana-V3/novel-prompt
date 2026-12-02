@@ -3,6 +3,7 @@ import type { PageAgentIdentity } from '../../../shared/workspace/model'
 import type { TaskManager } from './task-manager'
 
 export interface TaskContext {
+  canvasCommand?: NonNullable<ReturnType<TaskContext['claimFrontend']>>
   tasks: TaskManager
   send: (channel: string, payload: unknown) => void
   claimFrontend: (

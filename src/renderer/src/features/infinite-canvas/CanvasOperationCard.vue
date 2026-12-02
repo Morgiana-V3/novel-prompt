@@ -47,7 +47,7 @@ const outputs = computed(() => allOperationOutputs(props.session, props.node))
 const inlineOutput = computed(() =>
   props.node.outputMode === 'branch' ? undefined : activeOperationOutput(props.node, outputs.value),
 )
-const promptExcerpt = computed(() => props.node.request.base.trim())
+const generate = computed(() => isGenerateKind(props.node.kind))
 const preciseCount = computed(() => props.node.request.params.preciseReferences?.length ?? 0)
 const vibeCount = computed(() => props.node.request.params.vibeReferences?.length ?? 0)
 
@@ -104,13 +104,6 @@ const outpaintInsetStyle = computed(() => {
     width: `${(original.width / total.width) * 100}%`,
     height: `${(original.height / total.height) * 100}%`,
   }
-})
-
-const emptyHint = computed(() => {
-  if (isGenerateKind(props.node.kind)) {
-    return '点击「提示词」编写，或拖入图片连线'
-  }
-  return '拖入图片连线，或点击上方「底图」'
 })
 
 function handlePointerDown(event: PointerEvent) {
@@ -244,25 +237,9 @@ function handlePointerDown(event: PointerEvent) {
       </template>
 
       <div
-        v-else-if="isGenerateKind(node.kind) && promptExcerpt"
-        class="op-box-prompt-card"
-      >
-        <p class="op-box-prompt-text">{{ promptExcerpt }}</p>
-        <div
-          v-if="node.request.characters.length"
-          class="op-box-sub-pill"
-        >
-          <Icon
-            name="user"
-            :size="11"
-          />
-          <span>{{ node.request.characters.length }} 个角色</span>
-        </div>
-      </div>
-
-      <div
         v-else
         class="op-box-placeholder"
+        :class="{ 'empty-generation': generate }"
       >
         <span
           class="op-box-placeholder-icon"
@@ -270,11 +247,16 @@ function handlePointerDown(event: PointerEvent) {
           aria-hidden="true"
         >
           <Icon
-            :name="TOOL_ICONS[node.kind]"
-            :size="20"
+            :name="generate ? 'image' : TOOL_ICONS[node.kind]"
+            :size="generate ? 30 : 20"
+            :stroke="generate ? 1.3 : 1.8"
           />
         </span>
-        <span class="op-box-placeholder-hint">{{ emptyHint }}</span>
+        <span
+          v-if="!generate"
+          class="op-box-placeholder-hint"
+          >拖入图片连线，或点击上方「底图」</span
+        >
       </div>
 
       <span
@@ -544,41 +526,6 @@ function handlePointerDown(event: PointerEvent) {
   box-shadow: var(--shadow-sm);
 }
 
-.op-box-prompt-card {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  gap: 8px;
-  min-height: 0;
-  padding: 16px 16px 38px;
-  background: linear-gradient(180deg, var(--bg), color-mix(in srgb, var(--panel) 80%, var(--bg)));
-}
-
-.op-box-prompt-text {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 5;
-}
-
-.op-box-sub-pill {
-  display: inline-flex;
-  align-self: flex-start;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--hover);
-  color: var(--text2);
-  font-size: 11px;
-}
-
 .op-box-placeholder {
   display: flex;
   flex: 1;
@@ -596,6 +543,15 @@ function handlePointerDown(event: PointerEvent) {
   width: 40px;
   height: 40px;
   border-radius: 12px;
+}
+
+.op-box-placeholder.empty-generation {
+  background: color-mix(in srgb, var(--panel) 55%, var(--bg));
+}
+
+.empty-generation .op-box-placeholder-icon {
+  background: transparent;
+  color: color-mix(in srgb, var(--muted) 65%, var(--line));
 }
 
 .op-box-placeholder-hint {

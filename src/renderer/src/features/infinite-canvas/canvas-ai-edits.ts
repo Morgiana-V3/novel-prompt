@@ -2,6 +2,7 @@ import type {
   CanvasAiCreateOperation,
   CanvasAiEdit,
   CanvasAiImageSummary,
+  CanvasAiNodeReference,
   CanvasAiOperationSummary,
   CanvasAiSnapshot,
   CanvasAiUpdateOperation,
@@ -9,23 +10,73 @@ import type {
 import { REFERENCE_LABELS } from '@shared/generation/references'
 import type { IconName } from '../../shared/ui/icons'
 import type { OperationDialogTab } from './CanvasOperationDialog.vue'
+import {
+  assertCanvasAiEditCurrent,
+  assertCanvasProposalTargets,
+  type CanvasAiEditGuard,
+} from './canvas-ai-edit-guard'
 import { freePosition } from './layout'
+export {
+  captureCanvasAiEditGuard,
+  scopeCanvasAiEditGuard,
+  type CanvasAiEditGuard,
+} from './canvas-ai-edit-guard'
 import {
   connectImageToOperation,
   disconnectImageFromOperation,
   newOperation,
   operationLabel,
   operationSize,
+  removeCanvasNode,
   resolvedReferenceName,
+  setCanvasReferenceMode,
   TOOL_ICONS,
 } from './operations'
-import type { CanvasBox, CanvasImage, CanvasOperation, CanvasPoint, CanvasSession } from './session'
+import {
+  activeOperationOutput,
+  allOperationOutputs,
+  type CanvasBox,
+  type CanvasImage,
+  type CanvasOperation,
+  type CanvasPoint,
+  type CanvasSession,
+} from './session'
 
 const WORKFLOW_GAP_X = 96
 
-export function buildCanvasAiSnapshot(session: CanvasSession, title: string): CanvasAiSnapshot {
+const OUTPUT_HISTORY_LIMIT = 12
+
+export function canvasAiNodeReference(session: CanvasSession, id: number): CanvasAiNodeReference {
+  const node = session.operations.find((operation) => operation.id === id)
+  if (!node) {
+    return { id }
+  }
+  if (node.outputMode !== 'branch') {
+    const output = activeOperationOutput(node, allOperationOutputs(session, node))
+    if (output) {
+      return { id, outputId: output.id }
+    }
+  }
+  return node.sourceId === null ? { id } : { id, sourceId: node.sourceId }
+}
+
+export function buildCanvasAiSnapshot(
+  session: CanvasSession,
+  title: string,
+  references: CanvasAiNodeReference[] = [],
+  nodeIds?: ReadonlySet<number>,
+): CanvasAiSnapshot {
+  const linkedImages = new Map<number, CanvasImage[]>()
   const imageIdByName = new Map<string, number>()
   for (const image of session.images) {
+    if (image.operationId !== undefined && (!nodeIds || nodeIds.has(image.operationId))) {
+      const links = linkedImages.get(image.operationId)
+      if (links) {
+        links.push(image)
+      } else {
+        linkedImages.set(image.operationId, [image])
+      }
+    }
     if (image.asset.kind === 'gallery') {
       if (!imageIdByName.has(image.asset.name)) {
         imageIdByName.set(image.asset.name, image.id)
@@ -37,11 +88,20 @@ export function buildCanvasAiSnapshot(session: CanvasSession, title: string): Ca
     }
   }
 
-  const images: CanvasAiImageSummary[] = session.images.map((image) => ({
+  const imageNodes = nodeIds
+    ? session.images.filter((image) => nodeIds.has(image.id))
+    : session.images
+  const operationNodes = nodeIds
+    ? session.operations.filter((op) => nodeIds.has(op.id))
+    : session.operations
+  const images: CanvasAiImageSummary[] = imageNodes.map((image) => ({
     id: image.id,
     label: image.asset.label ?? `图片 ${image.id}`,
     kind: image.asset.kind,
     galleryName: image.asset.kind === 'gallery' ? image.asset.name : undefined,
+    favoriteId: image.asset.kind === 'favorite' ? image.asset.favoriteId : undefined,
+    workspaceId: image.workspaceId,
+    versionId: image.versionId,
     width: image.asset.width,
     height: image.asset.height,
     x: Math.round(image.x),
@@ -49,52 +109,80 @@ export function buildCanvasAiSnapshot(session: CanvasSession, title: string): Ca
     operationId: image.operationId,
   }))
 
-  const operations: CanvasAiOperationSummary[] = session.operations.map((node) => ({
-    id: node.id,
-    kind: node.kind,
-    x: Math.round(node.x),
-    y: Math.round(node.y),
-    width: node.width,
-    height: node.height,
-    sourceId: node.sourceId,
-    version: node.request.version,
-    base: node.request.base,
-    negative: node.request.negative,
-    characters: node.request.characters.map((character) => ({ ...character })),
-    params: {
-      width: node.request.params.width,
-      height: node.request.params.height,
-      steps: node.request.params.steps,
-      guidance: node.request.params.scale,
-      sampler: node.request.params.sampler,
-      seed: node.request.params.seed,
-      count: node.request.params.count,
-      qualityTags: node.request.params.qualityTags,
-      qualityMode: node.request.params.qualityMode,
-      ucPreset: node.request.params.ucPreset,
-    },
-    strength: node.strength,
-    noise: node.noise,
-    scale: node.scale,
-    margins: { ...node.margins },
-    hasMask: node.strokes.length > 0,
-    preciseReferences: (node.request.params.preciseReferences ?? []).map((entry) => ({
-      imageName: entry.imageName,
-      imageId: imageIdByName.get(entry.imageName),
-      mode: entry.mode,
-      strength: entry.strength,
-      fidelity: entry.fidelity,
-    })),
-    vibeReferences: (node.request.params.vibeReferences ?? []).map((entry) => ({
-      imageName: entry.imageName,
-      imageId: imageIdByName.get(entry.imageName),
-      strength: entry.strength,
-      information: entry.information,
-    })),
-    lastRunMessage: node.lastRun?.message,
-  }))
+  const operations: CanvasAiOperationSummary[] = operationNodes.map((node) => {
+    const links = linkedImages.get(node.id)
+    const outputs = links
+      ? allOperationOutputs({ ...session, images: links }, node)
+      : (node.outputs ?? [])
+    const activeOutputId = activeOperationOutput(node, outputs)?.id
+    const pinned = new Set(
+      references.filter((ref) => ref.id === node.id).map((ref) => ref.outputId),
+    )
+    const history = outputs.filter(
+      (output, index) =>
+        index >= outputs.length - OUTPUT_HISTORY_LIMIT ||
+        output.id === activeOutputId ||
+        pinned.has(output.id),
+    )
+    return {
+      outputMode: node.outputMode ?? 'inline',
+      activeOutputId,
+      outputCount: outputs.length,
+      outputs: history.map((output) => ({
+        id: output.id,
+        label: output.label,
+        galleryName: output.asset.name,
+        width: output.asset.width,
+        height: output.asset.height,
+        workspaceId: output.workspaceId,
+        versionId: output.versionId,
+      })),
+      id: node.id,
+      kind: node.kind,
+      x: Math.round(node.x),
+      y: Math.round(node.y),
+      width: node.width,
+      height: node.height,
+      sourceId: node.sourceId,
+      version: node.request.version,
+      base: node.request.base,
+      negative: node.request.negative,
+      characters: node.request.characters.map((character) => ({ ...character })),
+      params: {
+        width: node.request.params.width,
+        height: node.request.params.height,
+        steps: node.request.params.steps,
+        guidance: node.request.params.scale,
+        sampler: node.request.params.sampler,
+        seed: node.request.params.seed,
+        count: node.request.params.count,
+        qualityTags: node.request.params.qualityTags,
+        qualityMode: node.request.params.qualityMode,
+        ucPreset: node.request.params.ucPreset,
+      },
+      strength: node.strength,
+      noise: node.noise,
+      scale: node.scale,
+      margins: { ...node.margins },
+      hasMask: node.strokes.length > 0,
+      preciseReferences: (node.request.params.preciseReferences ?? []).map((entry) => ({
+        imageName: entry.imageName,
+        imageId: imageIdByName.get(entry.imageName),
+        mode: entry.mode,
+        strength: entry.strength,
+        fidelity: entry.fidelity,
+      })),
+      vibeReferences: (node.request.params.vibeReferences ?? []).map((entry) => ({
+        imageName: entry.imageName,
+        imageId: imageIdByName.get(entry.imageName),
+        strength: entry.strength,
+        information: entry.information,
+      })),
+      lastRunMessage: node.lastRun?.message,
+    }
+  })
 
-  return { title, images, operations }
+  return { title, selectedId: session.selectedId, images, operations }
 }
 
 function applyFields(
@@ -224,11 +312,14 @@ function boundReference<T extends { imageName: string }>(
   }
 }
 
-export async function applyCanvasAiEdit(
+export function applyCanvasAiEdit(
   session: CanvasSession,
   edit: CanvasAiEdit,
   anchorPoint: CanvasPoint,
+  guard: CanvasAiEditGuard,
 ) {
+  assertCanvasAiEditCurrent(session, guard)
+  assertCanvasProposalTargets(session, edit)
   const changes = new Map<number, OperationChange>()
   const summaries: string[] = []
   const focusBoxes: CanvasBox[] = []
@@ -268,12 +359,18 @@ export async function applyCanvasAiEdit(
     if (update.kind && update.kind !== node.kind) {
       node.kind = update.kind
     }
-    if (update.sourceImageId === null) {
-      node.sourceId = null
-    } else if (update.sourceImageId !== undefined && imagesById.has(update.sourceImageId)) {
-      node.sourceId = update.sourceImageId
-    }
     applyFields(node, update)
+    if (update.sourceImageId !== undefined && update.sourceImageId !== node.sourceId) {
+      const previousSource = node.sourceId === null ? undefined : imagesById.get(node.sourceId)
+      if (previousSource) {
+        disconnectImageFromOperation(node, previousSource, 'source')
+      }
+      const newSource =
+        update.sourceImageId === null ? undefined : imagesById.get(update.sourceImageId)
+      if (newSource) {
+        connectImageToOperation(node, newSource, 'source')
+      }
+    }
     const { id: _id, base, negative, characters, sourceImageId, ...params } = update
     if (base !== undefined || negative !== undefined || characters !== undefined) {
       recordChange(node, 'updated', 'prompt', '已更新提示词')
@@ -295,6 +392,9 @@ export async function applyCanvasAiEdit(
       spec.sourceImageId !== undefined ? imagesById.get(spec.sourceImageId) : undefined
     const node = newOperation(spec.kind, session.nextImageId++, sourceImage)
     applyFields(node, spec)
+    if (sourceImage) {
+      connectImageToOperation(node, sourceImage, 'source')
+    }
     recordChange(node, 'created', spec.kind === 'generate' ? 'prompt' : 'params')
 
     const predecessor =
@@ -328,12 +428,12 @@ export async function applyCanvasAiEdit(
       if (!image || image.asset.kind !== 'gallery') {
         continue
       }
-      await connectImageToOperation(node, image, 'precise')
+      connectImageToOperation(node, image, 'precise')
       const entry = boundReference(node.request.params.preciseReferences, image)
       recordChange(node, 'connected', 'references', '已连接精确参考')
       if (entry) {
         if (ref.mode) {
-          entry.mode = ref.mode
+          setCanvasReferenceMode(entry, ref.mode, node.request.version)
         }
         if (ref.strength !== undefined) {
           entry.strength = ref.strength
@@ -354,7 +454,7 @@ export async function applyCanvasAiEdit(
       if (!image || image.asset.kind !== 'gallery' || node.request.version === 'v5') {
         continue
       }
-      await connectImageToOperation(node, image, 'vibe')
+      connectImageToOperation(node, image, 'vibe')
       const entry = boundReference(node.request.params.vibeReferences, image)
       recordChange(node, 'connected', 'references', '已连接 Vibe')
       if (entry) {
@@ -382,7 +482,7 @@ export async function applyCanvasAiEdit(
     if ((wire.role === 'precise' || wire.role === 'vibe') && image.asset.kind !== 'gallery') {
       continue
     }
-    await connectImageToOperation(node, image, wire.role)
+    connectImageToOperation(node, image, wire.role)
     recordChange(
       node,
       'connected',
@@ -401,7 +501,7 @@ export async function applyCanvasAiEdit(
       const entry = boundReference(node.request.params.preciseReferences, image)
       if (entry) {
         if (wire.mode) {
-          entry.mode = wire.mode
+          setCanvasReferenceMode(entry, wire.mode, node.request.version)
         }
         if (wire.strength !== undefined) {
           entry.strength = wire.strength
@@ -466,13 +566,12 @@ export async function applyCanvasAiEdit(
       }
     }
     const before = session.operations.length
-    session.operations = session.operations.filter((item) => !removeIds.has(item.id))
+    for (const id of removeIds) {
+      removeCanvasNode(session, id)
+    }
     const removedCount = before - session.operations.length
     if (removedCount > 0) {
       summaries.push(`移除 ${removedCount} 个盒子`)
-    }
-    if (session.selectedId !== null && removeIds.has(session.selectedId)) {
-      session.selectedId = null
     }
   }
 

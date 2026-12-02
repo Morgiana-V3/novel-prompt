@@ -7,7 +7,7 @@ import type { McpProgress } from '../mcp/types'
 // matching renderer request; background tools never gain this capability.
 interface Operation {
   id: string
-  action: FrontendAction
+  action: FrontendAction | 'canvas-command'
   workspace?: string
   label: string
   ctrl: AbortController
@@ -45,7 +45,7 @@ export function claimFrontend(id: string | undefined, action: FrontendAction, wo
   }
 }
 export async function runFrontend<T>(
-  action: FrontendAction,
+  action: FrontendAction | 'canvas-command',
   workspace: string | undefined,
   label: string,
   signal: AbortSignal,

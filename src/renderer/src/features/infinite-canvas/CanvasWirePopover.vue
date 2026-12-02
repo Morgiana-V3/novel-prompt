@@ -16,6 +16,7 @@ import {
   operationLabel,
   referenceAliases,
   resolvedReferenceName,
+  setCanvasReferenceMode,
   type CanvasWireRole,
 } from './operations'
 import type { CanvasImage, CanvasOperation } from './session'
@@ -111,12 +112,8 @@ async function switchRole(nextRole: CanvasWireRole) {
 
 function setPreciseMode(mode: PreciseReference['mode']) {
   const entry = preciseEntry.value
-  if (!entry) {
-    return
-  }
-  entry.mode = mode
-  if (isV5.value) {
-    entry.preferSameOutfit = hasOutfitPreference(mode) ? mode === 'character&style' : undefined
+  if (entry) {
+    setCanvasReferenceMode(entry, mode, card.value.request.version)
   }
 }
 

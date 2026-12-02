@@ -10,9 +10,82 @@ export type CanvasAiWireRole = 'img2img' | 'precise' | 'vibe' | 'source'
 export type CanvasAiReferenceMode = PreciseReference['mode']
 export type CanvasAiQualityMode = 'standard' | 'light'
 
+export interface CanvasAiNodeReference {
+  id: number
+  outputId?: string
+  sourceId?: number
+}
+
+export type CanvasAiAttachment =
+  | { kind: 'image'; label: string; imageName: string }
+  | { kind: 'document'; label: string; text: string }
+
+export const MAX_CANVAS_DOCUMENT_CHARS = 16_384
+export const MAX_CANVAS_DOCUMENT_CONTEXT_CHARS = 48_000
+
+export function validateCanvasAttachments(attachments: CanvasAiAttachment[], nodeCount: number) {
+  if (!Array.isArray(attachments) || attachments.length + nodeCount > MAX_CANVAS_AI_REFERENCES) {
+    throw new Error(`每条消息最多引用 ${MAX_CANVAS_AI_REFERENCES} 个画布元素或附件`)
+  }
+  let totalChars = 0
+  for (const file of attachments) {
+    if (!file || typeof file.label !== 'string' || !file.label.trim() || file.label.length > 120) {
+      throw new Error('附件名称无效')
+    }
+    if (
+      file.kind === 'image' &&
+      typeof file.imageName === 'string' &&
+      /^ref-[a-f0-9]{64}\.png$/.test(file.imageName)
+    ) {
+      continue
+    }
+    if (
+      file.kind !== 'document' ||
+      typeof file.text !== 'string' ||
+      !file.text.trim() ||
+      file.text.length > MAX_CANVAS_DOCUMENT_CHARS
+    ) {
+      throw new Error(`文档须包含正文，且每份最多 ${MAX_CANVAS_DOCUMENT_CHARS} 个字符`)
+    }
+    totalChars += file.text.length
+  }
+  if (totalChars > MAX_CANVAS_DOCUMENT_CONTEXT_CHARS) {
+    throw new Error(`每条消息的文档合计最多 ${MAX_CANVAS_DOCUMENT_CONTEXT_CHARS} 个字符`)
+  }
+}
+
 export interface CanvasAiMessage {
   role: 'user' | 'assistant'
   content: string
+  attachments?: CanvasAiAttachment[]
+  references?: CanvasAiNodeReference[]
+}
+
+export const CANVAS_AI_HISTORY_WINDOW = 24
+
+export function canvasAiRecentReferences(messages: readonly CanvasAiMessage[]) {
+  const recent: { reference: CanvasAiNodeReference; turnsAgo: number }[] = []
+  const seen = new Set<string>()
+  let turnsAgo = 0
+  for (const message of messages.slice(-CANVAS_AI_HISTORY_WINDOW, -1).reverse()) {
+    if (message.role !== 'user') {
+      continue
+    }
+    turnsAgo++
+    for (const ref of message.references?.slice(0, MAX_CANVAS_AI_REFERENCES) ?? []) {
+      const reference = { id: ref.id, sourceId: ref.sourceId, outputId: ref.outputId }
+      const key = JSON.stringify(reference)
+      if (seen.has(key)) {
+        continue
+      }
+      recent.push({ reference, turnsAgo })
+      seen.add(key)
+      if (recent.length >= MAX_CANVAS_AI_REFERENCES) {
+        return recent
+      }
+    }
+  }
+  return recent
 }
 
 export interface CanvasAiPreciseRefSummary {
@@ -35,11 +108,24 @@ export interface CanvasAiImageSummary {
   label: string
   kind: 'gallery' | 'favorite'
   galleryName?: string
+  favoriteId?: string
+  workspaceId?: string
+  versionId?: string
   width?: number
   height?: number
   x: number
   y: number
   operationId?: number
+}
+
+export interface CanvasAiOutputSummary {
+  id: string
+  label: string
+  galleryName: string
+  workspaceId?: string
+  versionId?: string
+  width?: number
+  height?: number
 }
 
 export interface CanvasAiOperationSummary {
@@ -73,10 +159,15 @@ export interface CanvasAiOperationSummary {
   hasMask: boolean
   preciseReferences: CanvasAiPreciseRefSummary[]
   vibeReferences: CanvasAiVibeRefSummary[]
+  outputMode: 'inline' | 'branch'
+  activeOutputId?: string
+  outputs: CanvasAiOutputSummary[]
+  outputCount: number
   lastRunMessage?: string
 }
 
 export interface CanvasAiSnapshot {
+  selectedId: number | null
   title: string
   images: CanvasAiImageSummary[]
   operations: CanvasAiOperationSummary[]
@@ -171,6 +262,8 @@ export interface CanvasAiEdit {
 export interface CanvasAiRequest {
   mode: CanvasAiMode
   messages: CanvasAiMessage[]
+  requestId?: string
+  references?: CanvasAiNodeReference[]
   referencedIds: number[]
   /** 本轮显式指定的 Skill，按优先级排列，最多 6 个。 */
   skillIds?: string[]

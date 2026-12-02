@@ -10,6 +10,20 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 无限画布入口复用同一 Electron 主进程中的独立窗口。经典窗口与画布分别加载 `index.html` 和 `canvas.html`。画布 preload 提供图库、图集和收藏方案读取与变更通知，也可以切回经典窗口。经典工作台、前台 Agent 与费用确认继续由经典窗口承接。每个标签维护独立文档，项目文件可恢复布局、图片和操作卡。
 
+画布 AI 回复与经典工作台共用 `MarkdownText`。助手回复可显示 Markdown，用户输入按原文展示；回复中的图片只显示替代文本。点击 HTTP(S) 链接经画布 preload 的 `openWebUrl` 调用既有 `web:open` 校验后在外部浏览器打开。
+
+新建的生图卡（含图生图）采用 V5，其他操作卡采用 V4.5。`shared/canvas-project.ts` 的 `defaultCanvasVersion` 供画布、内置 AI 和前台 MCP 共用。从收藏或图片配方创建的卡片继承配方模型，打开 `.npcanvas` 时沿用已保存的模型。配置编辑立即同步到当前卡片，点击「完成」返回画布；节点工具栏的「执行」触发已有生成流程。没有底图或结果时，卡面仅显示图像占位和规格，提示词可在配置中查看。
+
+无限画布的 MCP 入口为前台组的 `get_infinite_canvas_context`。窗口按请求从现有标签读取，返回标签、revision、selectedId，以及文档的分页图片、操作卡、引用关系和结果版本。省略 tab_id 读取活动标签；指定 tab_id 不切换可见标签。关闭窗口时返回 open=false。按 node_id 可读一个节点，配合 output_id 补读特定版本。像素通过 `read_image` 的 name 或 favorite_id 读取。
+
+画布 AI 的会话、草稿和待采纳建议随已打开的项目标签保留。收起抽屉、切换标签时，`ai:canvas-ask` 仍向原会话返回结果，`CanvasAiRequest.requestId` 对应任务的 `targetId`。同一用户的数据目录自动记住打开的标签、活动标签、视口、选择、会话、草稿与待采纳建议；显式关闭标签会将该标签从下次恢复列表移除。引用以节点编号和当时显示的输出编号或底图编号定位，读取历史结果时复用画布的版本信息。编辑建议在用户点击「应用到画布」时统一检查涉及的节点、底图和运行状态，应用到原标签。卡片执行继续使用现有运行入口与费用确认。
+
+前台工具 `ui_infinite_canvas` 可打开画布、创建或切换具名标签、放入图库原图、选择或微调节点、通过 `add_ai_reference` 将节点当前或指定结果固定到活动对话草稿、开合 AI 面板、提出及采纳修改、调用内置 AI 或执行操作卡。每次调用先生成 operation_id，除开窗动作外，须携带当前活动标签和 revision。step_delay_ms 默认 300。收费操作额外要求 confirm:true 和现有 Agent 权限。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。工具不接受本地文件路径。
+
+画布 AI 的本地 PNG、JPEG、WebP 附图复用参考图库导入与哈希去重；Markdown、TXT 作为 UTF-8 正文随对话与本机会话记忆保存。外部附件与显式画布引用每条消息合计最多 6 项，每份文档最多 16,384 个字符，当前请求文档正文预算为 48,000 个字符。前台拖放、粘贴与文件选择使用同一入口。发送后图片经现有视觉路由，文档作为用户引用资料随消息传递。附件只参与讨论。只读 `get_infinite_canvas_context` 的 `chat.draftReferences`、`draftAttachments` 与 `message.attachments` 返回各自归属的引用。附图以 `read_image(name=imageName)` 查看；`include_attachment_text=true` 读取待发送文档，加上 `message_id` 则读取指定消息的文档。
+
+画布通过 `canvas:session-save`、`canvas:session-restore` 在当前数据目录的 `data/canvas-recovery` 保存会话。索引原子记录每个标签的原始 CanvasSession、聊天、修订号和项目关联。图片使用既有 `.npcanvas` 读写器生成私有恢复副本，来源与内容未变时与上次检查点共用；平移、编辑文本和输入 AI 草稿只更新索引。成功切换索引后回收已无标签引用的旧恢复包。返回原文件继续保存时核对原有修改时间；文件移走或发生变化时保留本地恢复版本、提示另存为。会话提交失败时窗口保留。
+
 ## 领域入口与持久化
 
 | 领域   | 当前入口                                                                        | 数据与约束                                                                                                                                    |
@@ -40,6 +54,10 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 | 通道                                                                                                                          | 注册来源                                                                                                                                           |
 | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canvas:close-ready`、`canvas:close-decision` | `src/main/adapters/ipc/application.ts` |
+| `canvas:command-reply`、`canvas:command-check`、`canvas:agent-create`、`canvas:agent-generate`、`canvas:agent-image-tool`、`canvas:agent-ask` | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
+| `canvas:context-reply`                                                                                                                        | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
+| `canvas:session-save`、`canvas:session-restore` | `src/main/adapters/ipc/canvas-project.ts` |
 | `canvas:project-open`、`canvas:project-save`、`canvas:project-close`、`canvas:favorite-image`                                 | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `agents:list`                                                                                                                 | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/workspace/task-actions.ts`                                                                    |
 | `ai:canvas-ask`                                                                                                               | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
@@ -159,6 +177,9 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 | `ai:step`                                                        | `src/preload/api/application.ts` |
 | `desktop:state`                                                  | `src/preload/api/desktop.ts`     |
 | `desktop:reply`                                                  | `src/preload/api/desktop.ts`     |
+| `canvas:command`、`canvas:command-cancel`                        | `src/preload/canvas.ts`          |
+| `canvas:close-request` | `src/preload/canvas.ts` |
+| `canvas:context-request`                                         | `src/preload/canvas.ts`          |
 | `desktop:command`                                                | `src/preload/api/desktop.ts`     |
 | `desktop:cancel-frontend`                                        | `src/preload/api/desktop.ts`     |
 | `desktop:frontend-cancel`                                        | `src/preload/api/desktop.ts`     |
@@ -188,6 +209,9 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 | `delete_workspace_image`                                                                                                                   | `src/main/adapters/mcp/tools/management.ts`         |
 | `generate_image`                                                                                                                           | `src/main/adapters/mcp/tools/images.ts`             |
 | `generate_workspace`                                                                                                                       | `src/main/adapters/mcp/tools/desktop.ts`            |
+| `ui_infinite_canvas`                                                                                                                       | `src/main/adapters/mcp/tools/canvas-command.ts`     |
+| `ui_capture_infinite_canvas` | `src/main/adapters/mcp/tools/canvas-capture.ts` |
+| `get_infinite_canvas_context`                                                                                                              | `src/main/adapters/mcp/tools/infinite-canvas.ts`    |
 | `get_app_state`                                                                                                                            | `src/main/adapters/mcp/tools/desktop.ts`            |
 | `get_favorite`                                                                                                                             | `src/main/adapters/mcp/tools/library.ts`            |
 | `get_operation`                                                                                                                            | `src/main/adapters/mcp/server.ts`                   |

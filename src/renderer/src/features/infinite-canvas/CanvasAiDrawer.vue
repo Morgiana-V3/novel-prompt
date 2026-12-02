@@ -1,17 +1,38 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, useId, watch } from 'vue'
 import {
   MAX_CANVAS_AI_REFERENCES,
+  canvasAiRecentReferences,
   type CanvasAiEdit,
-  type CanvasAiMessage,
-  type CanvasAiMode,
+  type CanvasAiNodeReference,
 } from '@shared/canvas-ai'
-import { cleanErr } from '../../shared/lib/format'
+import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
+import { markRaw } from 'vue'
+import { assertCanvasProposalTargets, scopeCanvasAiEditGuard } from './canvas-ai-edit-guard'
 import type { SkillConfigItem } from '@shared/skills/types'
 import { settingsState } from '../settings/state'
 import Icon from '../../shared/ui/Icon.vue'
+import MarkdownText from '../../shared/ui/MarkdownText.vue'
 import type { IconName } from '../../shared/ui/icons'
-import { buildCanvasAiSnapshot, type CanvasAiAppliedTarget } from './canvas-ai-edits'
+import {
+  buildCanvasAiSnapshot,
+  canvasAiNodeReference,
+  captureCanvasAiEditGuard,
+  type CanvasAiAppliedTarget,
+  type CanvasAiEditGuard,
+} from './canvas-ai-edits'
+import {
+  askForCanvasConversation,
+  canvasRequestMessages,
+  createConversation,
+  hasCanvasChatDraft,
+  type CanvasAiChatState,
+  type CanvasChatMessage,
+  type CanvasChatReference,
+  type CanvasConversation,
+} from './canvas-ai-chat'
+import { canvasFileAccept, useCanvasChatFiles } from './use-canvas-chat-files'
+import { allOperationOutputs } from './session'
 import type { OperationDialogTab } from './CanvasOperationDialog.vue'
 import { operationLabel, TOOL_ICONS } from './operations'
 import type { CanvasAsset, CanvasImage, CanvasOperation, CanvasSession } from './session'
@@ -37,24 +58,6 @@ type CanvasRefItem =
       operation: CanvasOperation
     }
 
-interface ThreadMessage extends CanvasAiMessage {
-  references?: string[]
-  skills?: string[]
-  appliedTargets?: CanvasAiAppliedTarget[]
-}
-
-interface Conversation {
-  id: string
-  draft: string
-  explicitIds: number[]
-  selectedSkillIds: string[]
-  messages: ThreadMessage[]
-  mode: CanvasAiMode
-  pending: boolean
-  step: string
-  error: string
-}
-
 type Picker =
   | { kind: 'mention' | 'skill-slash'; query: string; start: number; end: number }
   | { kind: 'search' | 'skill-search'; query: string }
@@ -76,6 +79,7 @@ const actionLabels = {
 
 const props = defineProps<{
   session: CanvasSession
+  chat: CanvasAiChatState
   title: string
   imagePreview: (asset: CanvasAsset) => CanvasPreview | undefined
 }>()
@@ -83,30 +87,22 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   focusClassic: []
-  applyEdit: [edit: CanvasAiEdit, done: (targets: CanvasAiAppliedTarget[]) => void]
+  applyEdit: [
+    edit: CanvasAiEdit,
+    guard: CanvasAiEditGuard,
+    done: (targets: CanvasAiAppliedTarget[], error?: string) => void,
+  ]
+  focusReference: [reference: CanvasAiNodeReference]
   focusNode: [id: number]
   openNode: [id: number, tab: OperationDialogTab]
 }>()
 
-function createConversation(): Conversation {
-  return {
-    id: crypto.randomUUID(),
-    draft: '',
-    explicitIds: [],
-    selectedSkillIds: [],
-    messages: [],
-    mode: 'edit',
-    pending: false,
-    step: '',
-    error: '',
-  }
-}
-
-const conversations = ref<Conversation[]>([createConversation()])
-const activeId = ref(conversations.value[0].id)
+const { conversations, activeId } = toRefs(props.chat)
 const conversation = computed(
   () => conversations.value.find((entry) => entry.id === activeId.value) ?? conversations.value[0],
 )
+const { fileInput, dragging, pickFiles, pasteFiles, dragEnter, dragOver, dragLeave, dropFiles } =
+  useCanvasChatFiles(conversation)
 const historyOpen = ref(false)
 const picker = ref<Picker | null>(null)
 const skills = ref<SkillConfigItem[]>([])
@@ -145,11 +141,6 @@ const composerRef = ref<HTMLTextAreaElement>()
 const searchInputRef = ref<HTMLInputElement>()
 const listboxId = useId()
 const historyId = useId()
-
-let disposed = false
-let activeTaskId: string | null = null
-let offAiStep: (() => void) | undefined
-let offTasks: (() => void) | undefined
 
 const configuredModel = computed(() => {
   const settings = settingsState.settings
@@ -193,33 +184,79 @@ const canvasItems = computed<CanvasRefItem[]>(() => {
 
 const itemsById = computed(() => new Map(canvasItems.value.map((item) => [item.id, item])))
 
-const explicitRefs = computed(() =>
-  conversation.value.explicitIds.flatMap((id) => {
-    const item = itemsById.value.get(id)
-    return item ? [item] : []
-  }),
-)
+function referenceFor(
+  item: CanvasRefItem,
+  reference = canvasAiNodeReference(props.session, item.id),
+): CanvasChatReference {
+  const outputs =
+    item.kind === 'operation' && reference.outputId
+      ? allOperationOutputs(props.session, item.operation)
+      : []
+  const index = outputs.findIndex((output) => output.id === reference.outputId)
+  let title = item.title
+  if (index >= 0) {
+    title += ` · 结果 ${index + 1}`
+  } else if (reference.sourceId !== undefined) {
+    title += ` · 底图 #${reference.sourceId}`
+  }
+  return { ...reference, title }
+}
 
+function referenceAvailable(reference: CanvasAiNodeReference): boolean {
+  if (reference.sourceId !== undefined) {
+    return itemsById.value.get(reference.sourceId)?.kind === 'image'
+  }
+  const item = itemsById.value.get(reference.id)
+  if (!item) {
+    return false
+  }
+  if (!reference.outputId) {
+    return true
+  }
+  return (
+    item.kind === 'operation' &&
+    allOperationOutputs(props.session, item.operation).some(
+      (output) => output.id === reference.outputId,
+    )
+  )
+}
+
+function referenceSendable(reference: CanvasAiNodeReference) {
+  return itemsById.value.has(reference.id) && referenceAvailable(reference)
+}
+
+function referenceKey(reference: CanvasAiNodeReference) {
+  return JSON.stringify([reference.id, reference.outputId, reference.sourceId])
+}
+
+const explicitRefs = computed(() => conversation.value.explicitRefs)
+const canAttach = computed(
+  () =>
+    explicitRefs.value.length + conversation.value.attachments.length < MAX_CANVAS_AI_REFERENCES,
+)
+const pinnedKeys = computed(() => new Set(explicitRefs.value.map(referenceKey)))
 const implicitRefs = computed(() => {
   const selectedId = props.session.selectedId
-  if (selectedId === null || explicitRefs.value.length >= MAX_CANVAS_AI_REFERENCES) {
-    return []
-  }
-  if (conversation.value.explicitIds.includes(selectedId)) {
+  if (selectedId === null || !canAttach.value) {
     return []
   }
   const item = itemsById.value.get(selectedId)
-  return item ? [item] : []
+  if (!item) {
+    return []
+  }
+  const reference = referenceFor(item)
+  return pinnedKeys.value.has(referenceKey(reference)) ? [] : [reference]
 })
-
-const canAttach = computed(() => explicitRefs.value.length < MAX_CANVAS_AI_REFERENCES)
 
 const pickerOptions = computed(() => {
   const query = picker.value?.query.trim().toLocaleLowerCase() ?? ''
-  const attached = new Set(conversation.value.explicitIds)
+  const attachedNodes = new Set(explicitRefs.value.map((reference) => reference.id))
   return canvasItems.value.filter((item) => {
-    if (attached.has(item.id)) {
-      return false
+    if (attachedNodes.has(item.id)) {
+      const reference = canvasAiNodeReference(props.session, item.id)
+      if (pinnedKeys.value.has(referenceKey(reference))) {
+        return false
+      }
     }
     if (!query) {
       return true
@@ -244,7 +281,7 @@ function highlightedIndex() {
   return Math.min(highlight.value, Math.max(0, optionCount.value - 1))
 }
 
-function conversationTitle(entry: Conversation, showDraft = false): string {
+function conversationTitle(entry: CanvasConversation, showDraft = false): string {
   const firstUser = entry.messages.find((message) => message.role === 'user')?.content
   const title = firstUser || (showDraft ? entry.draft : '')
   return title.replace(/\s+/gu, ' ').trim() || '新对话'
@@ -340,9 +377,10 @@ async function openSearch(kind: 'search' | 'skill-search') {
   searchInputRef.value?.focus()
 }
 
-function removeReference(id: number) {
+function removeReference(reference: CanvasAiNodeReference) {
+  const key = referenceKey(reference)
   const thread = conversation.value
-  thread.explicitIds = thread.explicitIds.filter((entry) => entry !== id)
+  thread.explicitRefs = thread.explicitRefs.filter((entry) => referenceKey(entry) !== key)
 }
 
 function skillDisabled(id: string) {
@@ -377,12 +415,34 @@ async function toggleSkill(id: string) {
   }
 }
 
-async function attachReference(item: CanvasRefItem) {
+function pinReference(reference: CanvasChatReference) {
+  if (pinnedKeys.value.has(referenceKey(reference))) {
+    return true
+  }
   if (!canAttach.value) {
+    return false
+  }
+  conversation.value.explicitRefs.push(reference)
+  return true
+}
+
+function attachNodeReference(reference: CanvasAiNodeReference) {
+  const item = itemsById.value.get(reference.id)
+  if (!item || !referenceAvailable(reference)) {
+    throw new Error('引用的节点或结果已移除')
+  }
+  if (!pinReference(referenceFor(item, reference))) {
+    throw new Error(`每条消息最多可添加 ${MAX_CANVAS_AI_REFERENCES} 个引用或附件`)
+  }
+  historyOpen.value = false
+  picker.value = null
+}
+
+async function attachReference(item: CanvasRefItem) {
+  if (!pinReference(referenceFor(item))) {
     return
   }
   const thread = conversation.value
-  thread.explicitIds = [...explicitRefs.value.map(({ id }) => id), item.id]
   const currentPicker = picker.value
   picker.value = null
   if (currentPicker?.kind === 'mention') {
@@ -463,119 +523,211 @@ function toggleMode() {
 }
 
 function cancelActiveRequest() {
-  if (activeTaskId && typeof window.canvasApi?.tasksCancel === 'function') {
-    void window.canvasApi.tasksCancel(activeTaskId).catch(() => {})
+  const taskId = conversation.value.taskId
+  if (taskId) {
+    void window.canvasApi.tasksCancel(taskId).catch(() => {})
   }
 }
 
-async function send() {
+function applyProposal(message: CanvasChatMessage) {
+  const proposal = message.proposal
+  if (!proposal || proposal.applying) {
+    return
+  }
+  proposal.applying = true
+  proposal.error = ''
+  emit('applyEdit', proposal.edit, proposal.guard, (targets, error) => {
+    proposal.applying = false
+    if (error) {
+      proposal.error = error
+      return
+    }
+    message.appliedTargets = targets
+    delete message.proposal
+  })
+}
+
+interface AgentQuestion {
+  message: string
+  mode: CanvasConversation['mode']
+  references: CanvasChatReference[]
+  frontendId: string
+}
+async function submitQuestion(agent?: AgentQuestion) {
   const thread = conversation.value
-  const content = thread.draft.trim()
-  if (!content || thread.pending) {
+  const attachments = thread.attachments.map((file) => ({ ...file }))
+  const content =
+    (agent?.message ?? thread.draft).trim() ||
+    (attachments.length ? '请阅读附件并概述其内容。' : '')
+  if (!content || thread.pending || thread.importingAttachments) {
     return
   }
   if (!configuredModel.value) {
+    if (agent) {
+      throw new Error('请先在主窗口配置 AI 模型')
+    }
     emit('focusClassic')
     return
   }
-
+  const attached = agent?.references ?? [...explicitRefs.value, ...implicitRefs.value]
+  if (attached.some((reference) => !referenceSendable(reference))) {
+    thread.error = '引用的元素或结果已移除，请移除该引用后再发送'
+    return
+  }
   picker.value = null
   historyOpen.value = false
-  const requestMode = thread.mode
-  const attached = [...explicitRefs.value, ...implicitRefs.value]
-  const previousDraft = thread.draft
-  const previousExplicit = [...thread.explicitIds]
-  const skillIds = [...thread.selectedSkillIds]
-
-  thread.messages.push({
+  const references = attached.map(({ id, outputId, sourceId }) => ({ id, outputId, sourceId }))
+  const userMessage: CanvasChatMessage = {
+    id: crypto.randomUUID(),
+    origin: agent ? 'external' : undefined,
     role: 'user',
     content,
-    references: attached.map((item) => item.title),
+    attachments,
+    references: attached.map((reference) => ({ ...reference })),
     skills: selectedSkills.value.map((skill) => skill.name),
-  })
-  thread.draft = ''
-  thread.explicitIds = []
-  thread.selectedSkillIds = []
-  thread.error = ''
-  thread.pending = true
-  thread.step = '正在理解画布与需求…'
-  revealMessages().catch(() => {})
+  }
+  const messages = canvasRequestMessages([...thread.messages, userMessage])
+  const historyReferences = canvasAiRecentReferences(messages).map(({ reference }) => reference)
+  const request = {
+    mode: agent?.mode ?? thread.mode,
+    skillIds: [...thread.selectedSkillIds],
+    referencedIds: references.map(({ id }) => id),
+    references,
+    messages,
+    canvas: buildCanvasAiSnapshot(props.session, props.title, [
+      ...references,
+      ...historyReferences,
+    ]),
+  }
+  return askForCanvasConversation(
+    thread,
+    request,
+    userMessage,
+    request.mode === 'edit' ? captureCanvasAiEditGuard(props.session) : undefined,
+    agent?.frontendId,
+  )
+}
 
-  try {
-    const result = await window.canvasApi.askCanvasAi({
-      mode: requestMode,
-      skillIds,
-      referencedIds: attached.map((item) => item.id),
-      messages: thread.messages.slice(-24).map(({ role, content: text }) => ({
-        role,
-        content: text,
-      })),
-      canvas: buildCanvasAiSnapshot(props.session, props.title),
-    })
-    if (disposed) {
-      return
+function send() {
+  return submitQuestion()
+}
+
+function commandReferences(references?: CanvasAiNodeReference[]) {
+  if (!references) {
+    return [...implicitRefs.value]
+  }
+  return references.map((reference) => {
+    const item = itemsById.value.get(reference.id)
+    if (!item || !referenceSendable(reference)) {
+      throw new Error('指定的节点或引用版本已移除')
     }
-    const replyMessage = reactive<ThreadMessage>({
+    if (reference.sourceId !== undefined) {
+      const historical = conversation.value.messages.some((message) =>
+        message.references?.some((entry) => referenceKey(entry) === referenceKey(reference)),
+      )
+      if (
+        item.kind !== 'operation' ||
+        (item.operation.sourceId !== reference.sourceId && !historical)
+      ) {
+        throw new Error('指定的底图与引用卡片不匹配')
+      }
+    }
+    if (reference.outputId === undefined && reference.sourceId === undefined) {
+      return referenceFor(item)
+    }
+    return referenceFor(item, reference)
+  })
+}
+
+async function runCanvasCommand(
+  request: CanvasCommandRequest,
+): Promise<Partial<CanvasCommandResult>> {
+  const action = request.action
+  if (action.kind === 'apply_proposal') {
+    const thread = conversations.value.find((entry) =>
+      entry.messages.some((message) => message.id === action.proposalId),
+    )
+    const message = thread?.messages.find((entry) => entry.id === action.proposalId)
+    if (!thread || !message?.proposal || message.proposal.applying) {
+      throw new Error('该方案不存在、正在应用或已应用，请重新读取对话')
+    }
+    selectConversation(thread.id)
+    applyProposal(message)
+    if (message.proposal?.error) {
+      throw new Error(message.proposal.error)
+    }
+    if (message.proposal) {
+      throw new Error('方案尚未完成应用，请检查当前画布')
+    }
+    const target = message.appliedTargets?.find((entry) => entry.action !== 'removed')
+    return { messageId: message.id, proposalId: message.id, nodeId: target?.id }
+  }
+  if (action.kind !== 'propose_edit' && action.kind !== 'ask_ai') {
+    throw new Error('无法在对话面板中执行此操作')
+  }
+  const thread = conversation.value
+  if (thread.pending) {
+    throw new Error('当前会话正在等待回复，请稍后再试')
+  }
+  const references = commandReferences(action.references)
+  if (action.kind === 'propose_edit') {
+    assertCanvasProposalTargets(props.session, action.edit)
+    const referencedIds = references.flatMap((ref) =>
+      ref.sourceId === undefined ? [ref.id] : [ref.id, ref.sourceId],
+    )
+    const guard = scopeCanvasAiEditGuard(
+      captureCanvasAiEditGuard(props.session),
+      action.edit,
+      referencedIds,
+    )
+    const message: CanvasChatMessage = {
+      id: crypto.randomUUID(),
+      origin: 'external',
       role: 'assistant',
-      content: result.message,
-    })
-    thread.messages.push(replyMessage)
-    if (requestMode === 'edit' && result.edit) {
-      emit('applyEdit', result.edit, (targets) => {
-        if (!disposed && targets.length) {
-          replyMessage.appliedTargets = targets
-          revealMessages().catch(() => {})
-        }
-      })
+      content: action.message,
+      references,
+      proposal: { edit: action.edit, guard: markRaw(guard), applying: false, error: '' },
     }
-  } catch (reason) {
-    if (!disposed) {
-      thread.error = cleanErr(reason)
-      thread.draft = previousDraft
-      thread.explicitIds = previousExplicit
-      thread.selectedSkillIds = skillIds
-      thread.messages.pop()
-    }
-  } finally {
-    thread.pending = false
-    thread.step = ''
-    activeTaskId = null
-    if (!disposed && activeId.value === thread.id) {
-      revealMessages().catch(() => {})
-    }
+    thread.messages.push(message)
+    return { messageId: message.id, proposalId: message.id }
+  }
+  if (hasCanvasChatDraft(thread) || thread.importingAttachments) {
+    throw new Error('当前会话有未发送的草稿，请先保留草稿或新建对话')
+  }
+  const reply = await submitQuestion({
+    message: action.message,
+    mode: action.mode,
+    references,
+    frontendId: request.requestId,
+  })
+  if (!reply) {
+    throw new Error(thread.error || '画布 AI 未提交请求')
+  }
+  return {
+    messageId: reply.id,
+    proposalId: reply.proposal ? reply.id : undefined,
+    message: reply.content,
   }
 }
 
-onMounted(async () => {
+watch(
+  () => [conversation.value.messages.length, conversation.value.step, conversation.value.pending],
+  () => {
+    revealMessages().catch(() => {})
+  },
+  { flush: 'post', immediate: true },
+)
+
+onMounted(() => {
   document.addEventListener('pointerdown', closePopoversOnOutsidePress)
-  if (typeof window.canvasApi?.onAiStep === 'function') {
-    offAiStep = window.canvasApi.onAiStep('canvas', (text) => {
-      const current = conversations.value.find((entry) => entry.pending)
-      if (current) {
-        current.step = text
-        revealMessages().catch(() => {})
-      }
-    })
-  }
-  if (typeof window.canvasApi?.onTasks === 'function') {
-    offTasks = window.canvasApi.onTasks((snapshot) => {
-      const running = snapshot.tasks.find(
-        (task) => task.kind === 'canvas-ai' && task.status === 'running',
-      )
-      activeTaskId = running?.id ?? null
-    })
-  }
-  await loadSkills()
+  return loadSkills()
 })
 
 onBeforeUnmount(() => {
-  disposed = true
   document.removeEventListener('pointerdown', closePopoversOnOutsidePress)
-  offAiStep?.()
-  offTasks?.()
 })
 
-defineExpose({ focusInput })
+defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
 </script>
 
 <template>
@@ -584,6 +736,12 @@ defineExpose({ focusInput })
     class="ai-drawer"
     aria-label="画布 AI 助手"
     tabindex="-1"
+    :class="{ 'is-file-drag': dragging }"
+    @dragenter.stop="dragEnter"
+    @dragover.stop="dragOver"
+    @dragleave.stop="dragLeave"
+    @drop.stop="dropFiles"
+    @paste="pasteFiles"
     @pointerdown.stop
     @wheel.stop
     @keydown.stop
@@ -688,7 +846,7 @@ defineExpose({ focusInput })
         >
           前往主窗口配置模型
         </button>
-        <span v-else>用 @ 引用画布图片或盒子，修改参数或生成整套工作流</span>
+        <span v-else>用 @ 引用画布元素，或拖入图片、Markdown 和 TXT 文档</span>
       </div>
 
       <article
@@ -696,18 +854,48 @@ defineExpose({ focusInput })
         :key="index"
         :class="'chat-' + message.role"
       >
+        <small
+          v-if="message.origin === 'external'"
+          class="ai-external-author"
+          >外部 Agent</small
+        >
         <div
-          v-if="message.references?.length || message.skills?.length"
+          v-if="message.references?.length || message.skills?.length || message.attachments?.length"
           class="ai-sent-references"
         >
           <span
-            v-for="(name, refIndex) in message.references"
-            :key="refIndex"
-            :title="name"
-            class="truncate"
+            v-for="(file, fileIndex) in message.attachments"
+            :key="'file-' + fileIndex"
+            class="ai-file-label"
+            :title="file.label"
           >
-            @{{ name }}
+            <img
+              v-if="file.kind === 'image'"
+              :src="'np-img://img/' + file.imageName"
+              alt=""
+            />
+            <Icon
+              v-else
+              name="file"
+              :size="13"
+            />
+            <span class="truncate">{{ file.label }}</span>
           </span>
+          <button
+            v-for="reference in message.references"
+            :key="referenceKey(reference)"
+            type="button"
+            :title="
+              referenceAvailable(reference)
+                ? '在画布中定位 ' + reference.title
+                : '引用的元素或结果已移除'
+            "
+            :disabled="!referenceAvailable(reference)"
+            class="ai-sent-reference truncate"
+            @click="emit('focusReference', reference)"
+          >
+            @{{ reference.title }}{{ referenceAvailable(reference) ? '' : '（已移除）' }}
+          </button>
           <span
             v-for="name in message.skills"
             :key="name"
@@ -716,7 +904,43 @@ defineExpose({ focusInput })
             >/{{ name }}</span
           >
         </div>
-        <div class="ai-message-content">{{ message.content }}</div>
+        <MarkdownText
+          v-if="message.role === 'assistant'"
+          :text="message.content"
+        />
+        <div
+          v-else
+          class="ai-message-content"
+        >
+          {{ message.content }}
+        </div>
+        <p
+          v-if="message.deliveryError"
+          class="ai-error"
+          role="status"
+        >
+          {{ message.deliveryError }}
+        </p>
+        <div
+          v-if="message.proposal"
+          class="ai-edit-proposal"
+        >
+          <button
+            type="button"
+            class="btn small"
+            :disabled="message.proposal.applying"
+            @click="applyProposal(message)"
+          >
+            {{ message.proposal.applying ? '正在应用…' : '应用到画布' }}
+          </button>
+          <p
+            v-if="message.proposal.error"
+            class="ai-error"
+            role="alert"
+          >
+            {{ message.proposal.error }}
+          </p>
+        </div>
         <div
           v-if="message.appliedTargets?.length"
           class="ai-applied-list"
@@ -824,7 +1048,7 @@ defineExpose({ focusInput })
           v-else-if="!skillPicker && !canAttach"
           class="ai-reference-empty"
         >
-          每条消息最多引用 {{ MAX_CANVAS_AI_REFERENCES }} 个元素
+          每条消息最多引用 {{ MAX_CANVAS_AI_REFERENCES }} 个画布元素或附件
         </p>
         <p
           v-else-if="!skillPicker && !pickerOptions.length"
@@ -927,6 +1151,13 @@ defineExpose({ focusInput })
       </div>
 
       <p
+        v-if="dragging || conversation.importingAttachments"
+        class="ai-file-status"
+        role="status"
+      >
+        {{ dragging ? '松开以添加到当前对话' : '正在读取附件…' }}
+      </p>
+      <p
         v-if="conversation.error"
         class="ai-error"
         role="alert"
@@ -935,9 +1166,39 @@ defineExpose({ focusInput })
       </p>
 
       <div
-        v-if="explicitRefs.length || implicitRefs.length || selectedSkills.length"
+        v-if="
+          explicitRefs.length ||
+          implicitRefs.length ||
+          selectedSkills.length ||
+          conversation.attachments.length
+        "
         class="ai-chips"
       >
+        <button
+          v-for="(file, fileIndex) in conversation.attachments"
+          :key="'file-' + fileIndex"
+          type="button"
+          class="ai-chip ai-file-label"
+          :title="file.label"
+          :aria-label="'移除附件 ' + file.label"
+          @click="conversation.attachments.splice(fileIndex, 1)"
+        >
+          <img
+            v-if="file.kind === 'image'"
+            :src="'np-img://img/' + file.imageName"
+            alt=""
+          />
+          <Icon
+            v-else
+            name="file"
+            :size="13"
+          />
+          <span class="truncate">{{ file.label }}</span>
+          <Icon
+            name="x"
+            :size="11"
+          />
+        </button>
         <button
           v-for="skill in selectedSkills"
           :key="skill.id"
@@ -954,18 +1215,22 @@ defineExpose({ focusInput })
         </button>
         <button
           v-for="item in explicitRefs"
-          :key="'exp-' + item.id"
+          :key="'exp-' + referenceKey(item)"
           type="button"
           class="ai-chip"
-          :title="'点击移除引用 · ' + item.title"
+          :title="
+            (referenceSendable(item) ? '点击移除引用 · ' : '引用已失效，点击移除 · ') + item.title
+          "
           :aria-label="'移除引用 ' + item.title"
-          @click="removeReference(item.id)"
+          @click="removeReference(item)"
         >
           <Icon
-            :name="item.icon"
+            :name="itemsById.get(item.id)?.icon ?? 'image'"
             :size="12"
           />
-          <span class="truncate">{{ item.title }}</span>
+          <span class="truncate"
+            >{{ item.title }}{{ referenceSendable(item) ? '' : '（已移除）' }}</span
+          >
           <Icon
             name="x"
             :size="11"
@@ -973,15 +1238,17 @@ defineExpose({ focusInput })
         </button>
         <span
           v-for="item in implicitRefs"
-          :key="'imp-' + item.id"
+          :key="'imp-' + referenceKey(item)"
           class="ai-chip ai-chip-implicit"
           :title="'当前画布选中 · ' + item.title"
         >
           <Icon
-            :name="item.icon"
+            :name="itemsById.get(item.id)?.icon ?? 'image'"
             :size="12"
           />
-          <span class="truncate">{{ item.title }}</span>
+          <span class="truncate"
+            >{{ item.title }}{{ referenceSendable(item) ? '' : '（已移除）' }}</span
+          >
         </span>
       </div>
 
@@ -989,9 +1256,10 @@ defineExpose({ focusInput })
         ref="composerRef"
         v-model="conversation.draft"
         rows="3"
-        placeholder="输入消息，@ 引用画布、/ 使用技能"
+        :placeholder="
+          conversation.pending ? '等待回复中，可先写下一条消息' : '输入消息，@ 引用画布、/ 使用技能'
+        "
         aria-label="输入消息"
-        :disabled="conversation.pending"
         :aria-controls="inlinePicker ? listboxId : undefined"
         :aria-activedescendant="inlinePicker ? highlightedOptionId : undefined"
         @input="onDraftInput"
@@ -1002,6 +1270,27 @@ defineExpose({ focusInput })
       />
 
       <div class="ai-composer-actions">
+        <input
+          ref="fileInput"
+          type="file"
+          :accept="canvasFileAccept"
+          multiple
+          hidden
+          @change="pickFiles"
+        />
+        <button
+          type="button"
+          class="icon-btn sm ai-action-icon"
+          title="添加图片或文档（PNG、JPEG、WebP、Markdown、TXT）"
+          aria-label="添加图片或文档"
+          :disabled="!canAttach || conversation.importingAttachments"
+          @click="fileInput?.click()"
+        >
+          <Icon
+            name="upload"
+            :size="15"
+          />
+        </button>
         <button
           type="button"
           class="icon-btn sm ai-action-icon"
@@ -1009,7 +1298,6 @@ defineExpose({ focusInput })
           aria-label="引用画布元素"
           :aria-expanded="Boolean(picker) && !skillPicker"
           :aria-controls="picker && !skillPicker ? listboxId : undefined"
-          :disabled="conversation.pending"
           @click="openSearch('search')"
         >
           <Icon
@@ -1024,7 +1312,6 @@ defineExpose({ focusInput })
           :class="{ 'has-skills': selectedSkills.length }"
           :aria-expanded="skillPicker"
           :aria-controls="skillPicker ? listboxId : undefined"
-          :disabled="conversation.pending"
           @click="openSearch('skill-search')"
         >
           <Icon
@@ -1039,7 +1326,6 @@ defineExpose({ focusInput })
           title="切换只读对话或协助编辑画布"
           :aria-label="conversation.mode === 'chat' ? '启用协助编辑' : '切回只读对话'"
           :aria-pressed="conversation.mode === 'edit'"
-          :disabled="conversation.pending"
           @click="toggleMode"
         >
           <Icon
@@ -1068,6 +1354,7 @@ defineExpose({ focusInput })
           class="ai-send ai-stop"
           title="停止生成"
           aria-label="停止生成"
+          :disabled="!conversation.taskId"
           @click="cancelActiveRequest"
         >
           <Icon
@@ -1081,7 +1368,10 @@ defineExpose({ focusInput })
           class="ai-send"
           title="发送 (Enter)"
           aria-label="发送"
-          :disabled="!conversation.draft.trim()"
+          :disabled="
+            conversation.importingAttachments ||
+            (!conversation.draft.trim() && !conversation.attachments.length)
+          "
         >
           <Icon
             name="arrow-up"
@@ -1240,6 +1530,13 @@ defineExpose({ focusInput })
   background: color-mix(in srgb, var(--pink-soft) 65%, var(--side));
 }
 
+.ai-external-author {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .ai-sent-references {
   display: flex;
   flex-wrap: wrap;
@@ -1250,8 +1547,35 @@ defineExpose({ focusInput })
   font-weight: 500;
 }
 
+.ai-sent-reference,
 .ai-sent-references span {
   max-width: 100%;
+}
+
+.ai-sent-reference {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ai-sent-reference:hover,
+.ai-sent-reference:focus-visible {
+  text-decoration: underline;
+}
+
+.ai-sent-reference:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.ai-edit-proposal {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-top: 8px;
 }
 
 .ai-message-content {
@@ -1342,6 +1666,32 @@ defineExpose({ focusInput })
   border-radius: 10px;
   background: var(--side);
   transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.ai-drawer.is-file-drag .ai-composer {
+  outline: 2px dashed var(--pink);
+  outline-offset: 2px;
+}
+
+.ai-file-status {
+  margin: 3px 4px;
+  color: var(--pink-deep);
+  font-size: 12px;
+}
+
+.ai-file-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+}
+
+.ai-file-label img {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
 }
 
 .ai-composer:focus-within {

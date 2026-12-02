@@ -1,7 +1,7 @@
 import { contextBridge } from 'electron'
 import type { CanvasWindowApi } from '../shared/contracts/api'
 import { applicationApi } from './api/application'
-import { invoke } from './api/bridge'
+import { invoke, on } from './api/bridge'
 import { imagesApi } from './api/images'
 import { promptsApi } from './api/prompts'
 import { tagsApi } from './api/tags'
@@ -18,6 +18,7 @@ const sharedApi = {
   onAiStep: applicationApi.onAiStep,
   onSnippetsChanged: applicationApi.onSnippetsChanged,
   onTasks: applicationApi.onTasks,
+  openWebUrl: applicationApi.openWebUrl,
   optimize: promptsApi.optimize,
   preview: promptsApi.preview,
   snippetsDelete: applicationApi.snippetsDelete,
@@ -30,18 +31,36 @@ const sharedApi = {
 const canvasApi: CanvasWindowApi = {
   ...sharedApi,
   skillsList: () => invoke('skills:list'),
-  pagesCreate: workspaceApi.pagesCreate,
+  pagesCreate: (image, params, model, draft, source, ticket) =>
+    ticket !== undefined
+      ? invoke('canvas:agent-create', ticket, image, params, model, draft, source)
+      : workspaceApi.pagesCreate(image, params, model, draft, source),
   pagesEdit: workspaceApi.pagesEdit,
-  pagesGenerate: workspaceApi.pagesGenerate,
-  pagesImageTool: workspaceApi.pagesImageTool,
+  pagesGenerate: (id, revision, execution, ticket) =>
+    ticket !== undefined
+      ? invoke('canvas:agent-generate', ticket, id, revision, execution)
+      : workspaceApi.pagesGenerate(id, revision, execution),
+  pagesImageTool: (id, revision, tool, ticket) =>
+    ticket !== undefined
+      ? invoke('canvas:agent-image-tool', ticket, id, revision, tool)
+      : workspaceApi.pagesImageTool(id, revision, tool),
   naiRecipe: (name) => invoke('nai:recipe', name),
   imagesImport: imagesApi.imagesImport,
+  onCanvasCommand: (callback) => on('canvas:command', callback),
+  onCanvasCommandCancel: (callback) => on('canvas:command-cancel', callback),
+  checkCanvasCommand: (ticket) => invoke('canvas:command-check', ticket),
+  replyCanvasCommand: (requestId, reply) => invoke('canvas:command-reply', requestId, reply),
+  onContextRequest: (callback) => on('canvas:context-request', callback),
+  replyContext: (requestId, reply) => invoke('canvas:context-reply', requestId, reply),
+  saveCanvasSession: (session) => invoke('canvas:session-save', session),
+  restoreCanvasSession: () => invoke('canvas:session-restore'),
   openProject: (tab) => invoke('canvas:project-open', tab),
   closeProject: (tab) => invoke('canvas:project-close', tab),
   saveProject: (tab, title, session, saveAs) =>
     invoke('canvas:project-save', tab, title, session, saveAs),
   favoriteImage: (id) => invoke('canvas:favorite-image', id),
-  askCanvasAi: (req) => invoke('ai:canvas-ask', req),
+  askCanvasAi: (req, ticket) =>
+    ticket !== undefined ? invoke('canvas:agent-ask', ticket, req) : invoke('ai:canvas-ask', req),
   collectionsList: () => invoke('collections:list'),
   naiCopyImage: (name) => invoke('nai:copyImage', name),
   naiReadImage: (name) => invoke('nai:readImage', name),
@@ -53,6 +72,12 @@ const canvasApi: CanvasWindowApi = {
   onGalleryChanged: applicationApi.onGalleryChanged,
   onFavoritesChanged: applicationApi.onFavoritesChanged,
   focusClassicWindow: () => invoke('window:focus-classic'),
+  onCloseRequest: (callback) => {
+    const off = on('canvas:close-request', callback)
+    void invoke('canvas:close-ready').catch(console.error)
+    return off
+  },
+  finishCloseRequest: (requestId, approved) => invoke('canvas:close-decision', requestId, approved),
   canvasWindowAction: (action) => invoke('window:canvas-action', action),
 }
 
