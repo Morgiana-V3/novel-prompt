@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
 import { open, readFile, stat, type FileHandle } from 'node:fs/promises'
 import { writeFileAtomicAsync } from '../../infrastructure/atomic-file'
-import { CANVAS_TOOLS, type CanvasSession, type CanvasBox } from '../../../shared/canvas-project'
+import {
+  CANVAS_TOOLS,
+  MIN_CANVAS_ZOOM,
+  MAX_CANVAS_ZOOM,
+  type CanvasSession,
+  type CanvasBox,
+} from '../../../shared/canvas-project'
 import { imageBytesWithRecipe, libraryImagePath, storeReferenceImage } from './library'
 import { favoriteImagePath } from './recipes'
 import { pngSize } from '../../providers/novelai/png-response'
@@ -27,8 +33,8 @@ export function validateCanvasSession(session: CanvasSession) {
   if (
     !camera ||
     ![camera.x, camera.y, camera.zoom].every(Number.isFinite) ||
-    camera.zoom < 0.15 ||
-    camera.zoom > 4 ||
+    camera.zoom < MIN_CANVAS_ZOOM ||
+    camera.zoom > MAX_CANVAS_ZOOM ||
     !Array.isArray(session.images) ||
     !Array.isArray(session.operations)
   ) {
@@ -231,7 +237,7 @@ export async function readCanvasFile(path: string): Promise<CanvasSession> {
     const length = header.readUInt32LE(magic.length)
     let offset = header.length + length
     if (length > maxManifest || offset > fileSize) {
-      throw new Error('画布目录损坏')
+      throw new Error('画布项目文件不完整或已损坏，请重新选择文件或使用备份。')
     }
     const manifest = await readBytes(handle, header.length, length)
     const parsed = JSON.parse(manifest.toString('utf8')) as {

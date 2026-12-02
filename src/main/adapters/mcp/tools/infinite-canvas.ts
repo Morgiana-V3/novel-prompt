@@ -11,7 +11,7 @@ export function canvasContextTool(
     name: 'get_infinite_canvas_context',
     title: '读取无限画布',
     description:
-      '读取已打开的无限画布标签、活动标签、选择、节点、连线及结果版本。默认读活动标签，可指定 tab_id；不打开窗口或切换标签。按 nextOffset 分页，跨页核对 revision。node_id 精确读一个节点，可用 output_id 补读指定历史结果。根据 activeOutputId 找当前展示版本，read_image(name=galleryName) 或 read_image(favorite_id=favoriteId) 查看实际像素。chat.draftAttachments 和 message.attachments 返回附件摘要，附图用 read_image(name=imageName) 查看。include_attachment_text=true 读取当前会话待发送文档正文；带 message_id 时改读指定消息的文档，可用 latestUserMessageId 定位。',
+      '读取已打开的无限画布标签、活动标签、选择、节点、连线及结果版本。默认读活动标签，可指定 tab_id；不打开窗口或切换标签。document.camera 返回相对视口中心的屏幕像素偏移 x/y 和缩放比例 zoom（1 为 100%）。按 nextOffset 分页，跨页核对 revision。node_id 精确读一个节点，可用 output_id 补读指定历史结果。根据 activeOutputId 找当前展示版本，read_image(name=galleryName) 或 read_image(favorite_id=favoriteId) 查看实际像素。chat.draftAttachments 和 message.attachments 返回附件摘要，附图用 read_image(name=imageName) 查看。include_attachment_text=true 读取当前会话待发送文档正文；带 message_id 时改读指定消息的文档，可用 latestUserMessageId 定位。',
     inputSchema: {
       type: 'object',
       properties: {

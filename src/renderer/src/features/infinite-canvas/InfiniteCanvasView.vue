@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '@shared/canvas-project'
 import { canvasHistory } from './canvas-history'
 import type { CanvasAiAttachment, CanvasAiEdit, CanvasAiNodeReference } from '@shared/canvas-ai'
 import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
@@ -266,7 +267,10 @@ const { previewFor } = useCanvasPreviews(() => [
   ...(toolbarRef.value?.historyAssets ?? []),
   ...visibleGalleryAssets.value,
 ])
-const zoomPercent = computed(() => `${Math.round(zoom.value * 100)}%`)
+const zoomPercent = computed(() => {
+  const percent = zoom.value * 100
+  return (percent < 10 ? Number(percent.toPrecision(2)) : Math.round(percent)) + '%'
+})
 
 const canvasCountLabel = computed(() => {
   const imageCount = props.session.images.length
@@ -1222,7 +1226,12 @@ function handleViewportPointerDown(event: PointerEvent) {
 }
 
 function recenterImages() {
-  fitImages(unobstructedWidth())
+  const fitted = fitImages(unobstructedWidth())
+  if (fitted === false) {
+    const message = '已到最小缩放，部分元素仍在视口外'
+    toast(message)
+    return message
+  }
 }
 
 function resetZoom() {
@@ -1337,6 +1346,12 @@ async function runCanvasCommand(
   }
   const action = request.action
   const session = props.session
+  if (action.kind === 'fit_all') {
+    if (!size.width || !size.height) {
+      throw new Error('画布视口尚未就绪，请稍后重新定位')
+    }
+    return { message: recenterImages() }
+  }
   if (action.kind === 'undo' || action.kind === 'redo') {
     if (!travelHistory(action.kind === 'redo')) {
       throw new Error(action.kind === 'redo' ? '当前没有可以重做的编辑' : '当前没有可以撤销的编辑')
@@ -1568,7 +1583,12 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
       ],
       [paste],
       [
-        { label: '定位全部元素', run: recenterImages },
+        {
+          label: '定位全部元素',
+          run: () => {
+            recenterImages()
+          },
+        },
         { label: '恢复 100% 缩放', run: resetZoom },
       ],
     ]
@@ -2300,6 +2320,7 @@ onBeforeUnmount(() => {
           type="button"
           aria-label="缩小"
           title="缩小"
+          :disabled="zoom <= MIN_CANVAS_ZOOM"
           @click="zoomBy(1 / 1.25)"
         >
           <Icon
@@ -2321,6 +2342,7 @@ onBeforeUnmount(() => {
           type="button"
           aria-label="放大"
           title="放大"
+          :disabled="zoom >= MAX_CANVAS_ZOOM"
           @click="zoomBy(1.25)"
         >
           <Icon

@@ -90,6 +90,10 @@ export interface CanvasImage extends CanvasPoint, CanvasSize {
   versionId?: string
 }
 
+// Stored as a scale ratio: 0.00001 displays as 0.001% in the viewport.
+export const MIN_CANVAS_ZOOM = 0.00001
+export const MAX_CANVAS_ZOOM = 4
+
 export interface CanvasCamera extends CanvasPoint {
   zoom: number
 }

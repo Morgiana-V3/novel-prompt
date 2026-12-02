@@ -1,3 +1,4 @@
+import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '../../../shared/canvas-project'
 import { RESULT_SCHEMA } from './contract'
 import type { Schema } from './schema'
 import { pageExecutionObservationSchema, pageMessageEventSchema } from './workspace-event-schema'
@@ -290,6 +291,11 @@ const namedSchemas: Record<string, Schema> = {
           tabId: str,
           revision: int,
           selectedId: nullable(int),
+          camera: shape({
+            x: num,
+            y: num,
+            zoom: { type: 'number', minimum: MIN_CANVAS_ZOOM, maximum: MAX_CANVAS_ZOOM },
+          }),
           canUndo: bool,
           canRedo: bool,
           totalNodes: int,
@@ -330,6 +336,7 @@ const namedSchemas: Record<string, Schema> = {
           'tabId',
           'revision',
           'selectedId',
+          'camera',
           'canUndo',
           'canRedo',
           'totalNodes',

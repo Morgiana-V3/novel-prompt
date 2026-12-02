@@ -3,6 +3,7 @@ import type { NaiImage } from '../images/types'
 
 export type CanvasCommandAction =
   | { kind: 'open_window' }
+  | { kind: 'fit_all' }
   | { kind: 'undo' }
   | { kind: 'redo' }
   | { kind: 'new_tab'; title: string }

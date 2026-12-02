@@ -1,3 +1,4 @@
+import type { CanvasCamera } from '../canvas-project'
 import type {
   CanvasAiImageSummary,
   CanvasAiNodeReference,
@@ -36,6 +37,7 @@ export interface CanvasContextAttachment {
 }
 
 export interface CanvasContextDocument {
+  camera: CanvasCamera
   canUndo: boolean
   canRedo: boolean
   tabId: string

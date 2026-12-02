@@ -147,6 +147,7 @@ function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasC
   return {
     tabId: tab.id,
     revision: tab.revision,
+    camera: { ...session.camera },
     canUndo: idle && history.canUndo.value,
     canRedo: idle && history.canRedo.value,
     selectedId: tab.session.selectedId,

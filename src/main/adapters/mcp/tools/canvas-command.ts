@@ -14,6 +14,7 @@ const id = { type: 'string', minLength: 1, maxLength: 256 }
 const nodeId = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
 const fields: Record<CanvasCommandAction['kind'], string[]> = {
   open_window: [],
+  fit_all: [],
   undo: [],
   redo: [],
   new_tab: ['title'],
@@ -58,6 +59,7 @@ function actionFrom(args: Record<string, unknown>): CanvasCommandAction {
   switch (kind) {
     case 'undo':
     case 'redo':
+    case 'fit_all':
     case 'open_window':
       return { kind }
     case 'new_tab':
@@ -133,7 +135,7 @@ export function canvasCommandTool(
     name: 'ui_infinite_canvas',
     title: '前台 · 操作无限画布',
     description:
-      'open_window 打开/聚焦，其他动作须提供活动 tab_id 和 expected_revision。undo 与 redo 撤销、重做当前标签的一次编辑；new_tab(title)、switch_tab(target_tab_id)、place_image(image_name)、select_node(node_id,可选 output_id)、nudge_node(node_id,direction,可选 large)、set_ai_drawer(open)、add_ai_reference(node_id,可选 output_id) 将节点固定到本标签当前对话草稿、propose_edit(message,edit,可选 references)、apply_proposal(proposal_id)、ask_ai(message,mode,confirm:true,可选 references)、run_operation(node_id,confirm:true)。外部 Agent 自行看图并提交 propose_edit，采纳后另行执行。内置 AI 和实际生图遵守用户权限，可能收费。结果用 get_infinite_canvas_context/read_image 核对；operation_id 应于调用前生成，结果未知查询 get_operation。',
+      'open_window 打开/聚焦，其他动作须提供活动 tab_id 和 expected_revision。fit_all 定位当前标签所有元素；undo 与 redo 撤销、重做当前标签的一次编辑；new_tab(title)、switch_tab(target_tab_id)、place_image(image_name)、select_node(node_id,可选 output_id)、nudge_node(node_id,direction,可选 large)、set_ai_drawer(open)、add_ai_reference(node_id,可选 output_id) 将节点固定到本标签当前对话草稿、propose_edit(message,edit,可选 references)、apply_proposal(proposal_id)、ask_ai(message,mode,confirm:true,可选 references)、run_operation(node_id,confirm:true)。外部 Agent 自行看图并提交 propose_edit，采纳后另行执行。内置 AI 和实际生图遵守用户权限，可能收费。结果用 get_infinite_canvas_context/read_image 核对；operation_id 应于调用前生成，结果未知查询 get_operation。',
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',

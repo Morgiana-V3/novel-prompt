@@ -1,11 +1,10 @@
+import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '@shared/canvas-project'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import type { CanvasAsset, CanvasImage, CanvasPoint, CanvasSession, CanvasBox } from './session'
 import { removeCanvasNode } from './operations'
 import { freePosition } from './layout'
 import { snapMove, snapResize, type SnapLine } from './snapping'
 
-const MIN_ZOOM = 0.15
-const MAX_ZOOM = 4
 const GRID_STEP_PX = 24
 const VIEWPORT_PADDING_PX = 120
 
@@ -98,15 +97,17 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   }
 
   function setZoom(next: number, anchor = center.value) {
-    if (gesture) {
+    if (gesture || !Number.isFinite(next)) {
       return
     }
     const camera = getSession().camera
-    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next))
+    const nextZoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, next))
     const ratio = nextZoom / camera.zoom
-    camera.x += (anchor.x - origin.value.x) * (1 - ratio)
-    camera.y += (anchor.y - origin.value.y) * (1 - ratio)
-    camera.zoom = nextZoom
+    const x = camera.x + (anchor.x - origin.value.x) * (1 - ratio)
+    const y = camera.y + (anchor.y - origin.value.y) * (1 - ratio)
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      Object.assign(camera, { x, y, zoom: nextZoom })
+    }
   }
 
   function zoomBy(factor: number) {
@@ -127,10 +128,13 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   function fitImages(availableWidth: number, selection?: CanvasBox[]) {
     const session = getSession()
     const camera = session.camera
+    if (availableWidth <= 0 || size.height <= 0) {
+      return
+    }
     const boxes = selection ?? [...session.images, ...session.operations]
     if (!boxes.length) {
       Object.assign(camera, { x: 0, y: 0, zoom: 1 })
-      return
+      return true
     }
 
     let left = Infinity
@@ -139,19 +143,19 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     let bottom = -Infinity
     for (const image of boxes) {
       left = Math.min(left, image.x)
-      right = Math.max(right, image.x + image.width)
+      right = Math.max(right, Math.min(Number.MAX_VALUE, image.x + image.width))
       top = Math.min(top, image.y - 32)
-      bottom = Math.max(bottom, image.y + image.height)
+      bottom = Math.max(bottom, Math.min(Number.MAX_VALUE, image.y + image.height))
     }
-    const margin = 96
-    const fitZoom = Math.min(
-      1,
-      (availableWidth - margin) / (right - left),
-      (size.height - margin) / (bottom - top),
-    )
-    camera.zoom = Math.max(MIN_ZOOM, fitZoom)
-    camera.x = (availableWidth - size.width) / 2 - ((left + right) / 2) * camera.zoom
-    camera.y = (-(top + bottom) / 2) * camera.zoom
+    // Leave room for the viewport tools without consuming a narrow viewport.
+    const usableWidth = availableWidth - 2 * Math.min(64, availableWidth / 5)
+    const usableHeight = size.height - 2 * Math.min(56, size.height / 5)
+    const fitZoom = Math.min(1, usableWidth / (right - left), usableHeight / (bottom - top))
+    const fitted = Math.max(MIN_CANVAS_ZOOM, fitZoom)
+    camera.zoom = fitted
+    camera.x = (availableWidth - size.width) / 2 - (left / 2 + right / 2) * fitted
+    camera.y = -(top / 2 + bottom / 2) * fitted
+    return fitted === fitZoom
   }
 
   function selectImage(image?: CanvasBox) {

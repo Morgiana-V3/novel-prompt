@@ -338,7 +338,7 @@ try {
   const canvasAction = catalog.find((tool) => tool.name === 'ui_infinite_canvas')
   assert.ok(canvasAction.inputSchema.required.includes('operation_id'))
   assert.equal(canvasAction.annotations.readOnlyHint, false)
-  for (const action of ['undo', 'redo', 'run_operation']) {
+  for (const action of ['fit_all', 'undo', 'redo', 'run_operation']) {
     assert.ok(canvasAction.inputSchema.properties.action.enum.includes(action))
   }
   assert.ok(canvasAction.inputSchema.properties.action.enum.includes('add_ai_reference'))
@@ -349,6 +349,14 @@ try {
   if (canvas.open) {
     assert.ok(canvas.tabs.some((tab) => tab.id === canvas.activeTabId))
     assert.equal(canvas.document.tabId, canvas.activeTabId)
+    const { x, y, zoom } = canvas.document.camera
+    assert.ok([x, y, zoom].every(Number.isFinite))
+    const canvasSchema = canvasTool.outputSchema.anyOf.find((schema) => schema.properties?.document)
+    const viewport = canvasSchema.properties.document.anyOf.find(
+      (schema) => schema.properties?.camera,
+    )
+    const range = viewport.properties.camera.properties.zoom
+    assert.ok(zoom >= range.minimum && zoom <= range.maximum)
     assert.equal(typeof canvas.document.canUndo, 'boolean')
     assert.equal(typeof canvas.document.canRedo, 'boolean')
     assert.ok(canvas.document.images.length + canvas.document.operations.length <= 1)
