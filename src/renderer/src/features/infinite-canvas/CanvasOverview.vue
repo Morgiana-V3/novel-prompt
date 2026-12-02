@@ -8,6 +8,7 @@ import {
 } from '@shared/canvas-project'
 import { backdropCloser, closeDialogThen } from '../../shared/lib/dialog-motion'
 import Icon from '../../shared/ui/Icon.vue'
+import { canvasReferenceEntries, referenceSourceLookup } from './canvas-reference-bindings'
 
 type Rect = Omit<CanvasBox, 'id'>
 interface MapNode {
@@ -30,6 +31,7 @@ const keyboardNode = ref<number>()
 let observer: ResizeObserver | undefined
 let closing = false
 
+const legacyReferenceSource = computed(() => referenceSourceLookup(props.session.images))
 const nodes = computed<MapNode[]>(() => [
   ...props.session.images.map((image) => ({
     box: image,
@@ -39,6 +41,16 @@ const nodes = computed<MapNode[]>(() => [
   })),
   ...props.session.operations.map((node) => {
     const links = new Set(node.referenceBindings?.map((binding) => binding.imageId))
+    if (!node.referenceBindings?.length) {
+      for (const role of ['precise', 'vibe'] as const) {
+        for (const reference of canvasReferenceEntries(node, role)) {
+          const image = legacyReferenceSource.value(node, role, reference.imageName)
+          if (image) {
+            links.add(image.id)
+          }
+        }
+      }
+    }
     if (node.sourceId !== null) {
       links.add(node.sourceId)
     }
@@ -52,6 +64,9 @@ const nodes = computed<MapNode[]>(() => [
 ])
 
 function finite(value: number) {
+  if (Number.isNaN(value)) {
+    return 0
+  }
   return Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, value))
 }
 
@@ -59,8 +74,15 @@ function center(box: Rect): CanvasPoint {
   return { x: finite(box.x + box.width / 2), y: finite(box.y + box.height / 2) }
 }
 
+const viewport = computed<Rect>(() => ({
+  x: finite(props.viewport.x),
+  y: finite(props.viewport.y),
+  width: Math.max(0, finite(props.viewport.width)),
+  height: Math.max(0, finite(props.viewport.height)),
+}))
+
 const projection = computed(() => {
-  const world = [props.viewport, ...nodes.value.map((node) => node.box)]
+  const world = [viewport.value, ...nodes.value.map((node) => node.box)]
   // Normalize before adding extents so widely separated coordinates stay finite.
   let factor = 1
   for (const box of world) {
@@ -143,7 +165,7 @@ const scene = computed(() => {
   }
 })
 
-const viewRect = computed(() => projection.value.extent(props.viewport, 8))
+const viewRect = computed(() => projection.value.extent(viewport.value, 8))
 const selected = computed(() => scene.value.byId.get(props.session.selectedId ?? -1))
 const target = computed(() => scene.value.byId.get(keyboardNode.value ?? -1))
 const cursorPoint = computed(() => cursor.value && projection.value.screen(cursor.value))
@@ -201,7 +223,7 @@ function activate(event: MouseEvent) {
     if (target.value) {
       choose(target.value.node)
     } else {
-      finish(cursor.value ?? center(props.viewport))
+      finish(cursor.value ?? center(viewport.value))
     }
     return
   }
@@ -245,7 +267,7 @@ function moveCursor(event: KeyboardEvent) {
   const step = steps[event.key]
   if (step) {
     event.preventDefault()
-    const point = cursor.value ?? center(props.viewport)
+    const point = cursor.value ?? center(viewport.value)
     const { x, y } = projection.value.screen(point)
     const delta = event.shiftKey ? 36 : 10
     cursor.value = projection.value.position(x + step[0] * delta, y + step[1] * delta)
@@ -355,7 +377,14 @@ onBeforeUnmount(() => {
     <div class="overview-legend">
       <span><i class="key-image" />图片</span><span><i class="key-operation" />操作盒</span
       ><span><i class="key-viewport" />当前视口</span
-      ><span v-if="selected"><i class="key-selected" />已选节点</span>
+      ><span
+        v-if="selected"
+        class="overview-selection"
+        :title="selected.node.label"
+        ><i class="key-selected" />已选<span class="selected-name">{{
+          selected.node.label
+        }}</span></span
+      >
     </div>
     <p :id="helpId">点击地图定位。方向键选位置，Page Up / Page Down 切换节点，Enter 定位。</p>
     <output
@@ -513,6 +542,17 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 5px 14px;
   margin-top: 8px;
+}
+
+.overview-selection {
+  min-width: 0;
+}
+
+.overview-legend .selected-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .overview-legend i {
