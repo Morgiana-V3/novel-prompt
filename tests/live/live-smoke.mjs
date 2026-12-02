@@ -345,17 +345,19 @@ try {
   assert.equal(canvasTool.inputSchema.properties.limit.maximum, 100)
   assert.equal(canvasTool.inputSchema.properties.include_attachment_text.type, 'boolean')
   assert.equal(typeof state.infiniteCanvasOpen, 'boolean')
+  const canvasSchema = canvasTool.outputSchema.anyOf.find((schema) => schema.properties?.document)
+  const viewport = canvasSchema.properties.document.anyOf.find(
+    (schema) => schema.properties?.camera,
+  )
+  const range = viewport.properties.camera.properties.zoom
+  assert.equal(range.minimum, 0.25)
+  assert.equal(range.maximum, 4)
   const canvas = await call('get_infinite_canvas_context', { limit: 1 })
   if (canvas.open) {
     assert.ok(canvas.tabs.some((tab) => tab.id === canvas.activeTabId))
     assert.equal(canvas.document.tabId, canvas.activeTabId)
     const { x, y, zoom } = canvas.document.camera
     assert.ok([x, y, zoom].every(Number.isFinite))
-    const canvasSchema = canvasTool.outputSchema.anyOf.find((schema) => schema.properties?.document)
-    const viewport = canvasSchema.properties.document.anyOf.find(
-      (schema) => schema.properties?.camera,
-    )
-    const range = viewport.properties.camera.properties.zoom
     assert.ok(zoom >= range.minimum && zoom <= range.maximum)
     assert.equal(typeof canvas.document.canUndo, 'boolean')
     assert.equal(typeof canvas.document.canRedo, 'boolean')

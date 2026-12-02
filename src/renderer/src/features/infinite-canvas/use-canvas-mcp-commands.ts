@@ -5,7 +5,7 @@ import { reportError } from '../../shared/lib/notifications'
 import type { CanvasProjectTab } from './use-canvas-projects'
 
 interface CanvasCommandView {
-  canvasCommandBlocked(): boolean
+  canvasCommandBlocked(kind?: CanvasCommandRequest['action']['kind']): boolean
   runCanvasCommand(request: CanvasCommandRequest): Promise<Partial<CanvasCommandResult>>
 }
 
@@ -38,14 +38,18 @@ export function useCanvasMcpCommands(
   const commandStep = ref('')
   let stop: (() => void) | undefined
 
-  function assertVisible(tab: CanvasProjectTab, revision: number) {
+  function assertVisible(
+    tab: CanvasProjectTab,
+    revision: number,
+    kind: CanvasCommandRequest['action']['kind'],
+  ) {
     if (activeId.value !== tab.id || tab.revision !== revision) {
       throw new Error('活动画布或文档版本已改变，请重新读取上下文')
     }
     if (
       closing.value ||
-      view.value?.canvasCommandBlocked() ||
-      document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')
+      (view.value?.canvasCommandBlocked(kind) ??
+        !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'))
     ) {
       throw new Error('请先完成画布上的拖拽、编辑或弹窗确认')
     }
@@ -66,7 +70,7 @@ export function useCanvasMcpCommands(
     const originallySelected = tab.session.selectedId
     const conversationId = tab.chat.activeId
     const action = request.action
-    assertVisible(tab, revision)
+    assertVisible(tab, revision, action.kind)
     commandStep.value = stepLabels[action.kind]
     try {
       await nextTick()
@@ -74,7 +78,7 @@ export function useCanvasMcpCommands(
         await new Promise<void>((resolve) => setTimeout(resolve, request.stepDelayMs))
       }
       await window.canvasApi.checkCanvasCommand(request.requestId)
-      assertVisible(tab, revision)
+      assertVisible(tab, revision, action.kind)
       if (originallySelected !== tab.session.selectedId || conversationId !== tab.chat.activeId) {
         throw new Error('用户已切换选择或对话，请重新读取画布')
       }

@@ -1,3 +1,4 @@
+import { normalizeStoredCanvasCamera } from '../../../shared/canvas-project'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, link, mkdir, readFile, readdir, stat, unlink } from 'node:fs/promises'
 import { extname, isAbsolute, join } from 'node:path'
@@ -99,6 +100,9 @@ async function readRawIndex(root: string): Promise<SessionIndex> {
   const index: SessionIndex = JSON.parse(await readFile(path, 'utf8'))
   if (index?.version !== 1 || !Array.isArray(index.tabs) || index.tabs.length > 256) {
     throw new Error('无法识别画布恢复记录的版本或标签列表')
+  }
+  for (const tab of index.tabs) {
+    normalizeStoredCanvasCamera(tab?.session?.camera)
   }
   return index
 }

@@ -4,6 +4,7 @@ import { writeFileAtomicAsync } from '../../infrastructure/atomic-file'
 import {
   CANVAS_TOOLS,
   MIN_CANVAS_ZOOM,
+  normalizeStoredCanvasCamera,
   MAX_CANVAS_ZOOM,
   type CanvasSession,
   type CanvasBox,
@@ -248,6 +249,7 @@ export async function readCanvasFile(path: string): Promise<CanvasSession> {
     if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
       throw new Error('画布格式无效')
     }
+    normalizeStoredCanvasCamera(parsed.session?.camera)
     validateCanvasSession(parsed.session)
     const referenced = new Set(canvasImageSlots(parsed.session).map((slot) => slot.name))
     const unique = new Set<string>()

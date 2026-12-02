@@ -20,6 +20,7 @@ import CanvasNodeToolbar, { type SelectedCanvasTarget } from './CanvasNodeToolba
 import CanvasPortNode from './CanvasPortNode.vue'
 import CanvasWireTargetDialog from './CanvasWireTargetDialog.vue'
 import { edgePoint, nearestPort, type PortSide } from './canvas-ports'
+import CanvasOverview from './CanvasOverview.vue'
 import CanvasOperationCard from './CanvasOperationCard.vue'
 import CanvasOperationDialog, { type OperationDialogTab } from './CanvasOperationDialog.vue'
 import CanvasThumbnail from './CanvasThumbnail.vue'
@@ -122,6 +123,7 @@ const wireDrag = ref<PendingWireDrag | null>(null)
 const activeWireEditor = ref<ActiveWireEditor | null>(null)
 const wireEditorPanel = ref<InstanceType<typeof CanvasWirePopover>>()
 const wireOrigin = ref<CanvasImage | CanvasOperation>()
+const overviewOpen = ref(false)
 const locatedId = ref<number>()
 let locateTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -149,6 +151,8 @@ const {
   size,
   zoom,
   canvasBackground,
+  visibleWorldViewport,
+  centerOn,
   visibleImages,
   snapGuides,
   worldPoint,
@@ -267,10 +271,8 @@ const { previewFor } = useCanvasPreviews(() => [
   ...(toolbarRef.value?.historyAssets ?? []),
   ...visibleGalleryAssets.value,
 ])
-const zoomPercent = computed(() => {
-  const percent = zoom.value * 100
-  return (percent < 10 ? Number(percent.toPrecision(2)) : Math.round(percent)) + '%'
-})
+const zoomPercent = computed(() => `${Math.round(zoom.value * 100)}%`)
+const zoomRange = `${MIN_CANVAS_ZOOM * 100}%～${MAX_CANVAS_ZOOM * 100}%`
 
 const canvasCountLabel = computed(() => {
   const imageCount = props.session.images.length
@@ -1226,11 +1228,31 @@ function handleViewportPointerDown(event: PointerEvent) {
 }
 
 function recenterImages() {
-  const fitted = fitImages(unobstructedWidth())
-  if (fitted === false) {
-    const message = '已到最小缩放，部分元素仍在视口外'
-    toast(message)
-    return message
+  if (overviewOpen.value) {
+    closeOverview()
+    return
+  }
+  if (fitImages(unobstructedWidth()) === false) {
+    overviewOpen.value = true
+    return '已打开画布全览，可定位节点或再次定位全部以返回编辑。'
+  }
+}
+
+function closeOverview() {
+  overviewOpen.value = false
+  void nextTick(focusViewport)
+}
+
+function navigateOverview(point: CanvasPoint, nodeId?: number) {
+  centerOn(point)
+  if (nodeId !== undefined) {
+    const box =
+      props.session.images.find((item) => item.id === nodeId) ??
+      props.session.operations.find((item) => item.id === nodeId)
+    if (box) {
+      selectImage(box)
+      highlightLocated(box.id)
+    }
   }
 }
 
@@ -1316,7 +1338,9 @@ const nudgeKeys = new Map(
   ]),
 )
 
-function canvasCommandBlocked() {
+function canvasCommandBlocked(kind?: CanvasCommandRequest['action']['kind']) {
+  const navigating = kind === 'fit_all' || kind === 'select_node'
+  const modals = document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')
   return !!(
     dialogNode.value ||
     gestureType.value ||
@@ -1324,7 +1348,7 @@ function canvasCommandBlocked() {
     activeWireEditor.value ||
     activeCanvasDrag.value ||
     contextMenu.value ||
-    document.querySelector('dialog[open]')
+    [...modals].some((dialog) => !navigating || !dialog.hasAttribute('data-canvas-overview'))
   )
 }
 
@@ -1341,7 +1365,7 @@ async function addNodeToAiChat(id: number, outputId?: string) {
 async function runCanvasCommand(
   request: CanvasCommandRequest,
 ): Promise<Partial<CanvasCommandResult>> {
-  if (canvasCommandBlocked()) {
+  if (canvasCommandBlocked(request.action.kind)) {
     throw new Error('画布正在编辑或操作中，请稍后再试')
   }
   const action = request.action
@@ -1404,6 +1428,9 @@ async function runCanvasCommand(
       return { nodeId: box.id }
     }
     if (action.kind === 'select_node') {
+      if (overviewOpen.value) {
+        closeOverview()
+      }
       if (action.outputId !== undefined) {
         if (
           !node ||
@@ -2319,7 +2346,7 @@ onBeforeUnmount(() => {
           class="canvas-zoom-step"
           type="button"
           aria-label="缩小"
-          title="缩小"
+          :title="`缩小（最低 ${MIN_CANVAS_ZOOM * 100}%）`"
           :disabled="zoom <= MIN_CANVAS_ZOOM"
           @click="zoomBy(1 / 1.25)"
         >
@@ -2332,7 +2359,7 @@ onBeforeUnmount(() => {
           class="canvas-zoom-value"
           type="button"
           aria-label="恢复 100% 缩放"
-          title="恢复 100% 缩放"
+          :title="`恢复 100% 缩放（编辑范围 ${zoomRange}）`"
           @click="resetZoom"
         >
           {{ zoomPercent }}
@@ -2341,7 +2368,7 @@ onBeforeUnmount(() => {
           class="canvas-zoom-step"
           type="button"
           aria-label="放大"
-          title="放大"
+          :title="`放大（最高 ${MAX_CANVAS_ZOOM * 100}%）`"
           :disabled="zoom >= MAX_CANVAS_ZOOM"
           @click="zoomBy(1.25)"
         >
@@ -2358,7 +2385,7 @@ onBeforeUnmount(() => {
           class="canvas-fit"
           type="button"
           aria-label="定位所有元素"
-          title="定位所有元素"
+          title="定位所有元素，超出编辑范围时打开全览"
           @click="recenterImages"
         >
           <Icon
@@ -2409,6 +2436,14 @@ onBeforeUnmount(() => {
         @open-node="focusAiNode"
       />
     </Transition>
+
+    <CanvasOverview
+      v-if="overviewOpen"
+      :session="session"
+      :viewport="visibleWorldViewport"
+      @navigate="navigateOverview"
+      @close="closeOverview"
+    />
 
     <CanvasContextMenu
       v-if="contextMenu"

@@ -90,12 +90,34 @@ export interface CanvasImage extends CanvasPoint, CanvasSize {
   versionId?: string
 }
 
-// Stored as a scale ratio: 0.00001 displays as 0.001% in the viewport.
-export const MIN_CANVAS_ZOOM = 0.00001
 export const MAX_CANVAS_ZOOM = 4
+export const MIN_CANVAS_ZOOM = 1 / MAX_CANVAS_ZOOM
 
 export interface CanvasCamera extends CanvasPoint {
   zoom: number
+}
+
+// Project and recovery readers call this before strict session validation.
+export function normalizeStoredCanvasCamera(camera: CanvasCamera | undefined) {
+  if (!camera || ![camera.x, camera.y, camera.zoom].every(Number.isFinite) || camera.zoom <= 0) {
+    return
+  }
+  const originalZoom = camera.zoom
+  const zoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, originalZoom))
+  if (zoom === originalZoom) {
+    return
+  }
+
+  const ratio = zoom / originalZoom
+  const limit = Number.MAX_VALUE * Math.min(zoom, 1)
+  function rescale(offset: number) {
+    // A subnormal stored zoom can overflow the ratio even when the world center is small.
+    const scaled = Number.isFinite(ratio) ? offset * ratio : (offset / originalZoom) * zoom
+    return Math.max(-limit, Math.min(limit, scaled))
+  }
+  camera.x = rescale(camera.x)
+  camera.y = rescale(camera.y)
+  camera.zoom = zoom
 }
 
 export interface CanvasSession {

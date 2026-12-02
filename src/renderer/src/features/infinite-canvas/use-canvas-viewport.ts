@@ -46,6 +46,21 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     x: center.value.x + getSession().camera.x,
     y: center.value.y + getSession().camera.y,
   }))
+  const visibleWorldViewport = computed(() => ({
+    x: -origin.value.x / zoom.value,
+    y: -origin.value.y / zoom.value,
+    width: size.width / zoom.value,
+    height: size.height / zoom.value,
+  }))
+
+  function centerOn(point: CanvasPoint) {
+    const x = -point.x * zoom.value
+    const y = -point.y * zoom.value
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      Object.assign(getSession().camera, { x, y })
+    }
+  }
+
   const canvasBackground = computed(() => {
     const gridZoom = Math.pow(2, Math.floor(Math.log2(zoom.value)))
     const step = (GRID_STEP_PX * zoom.value) / gridZoom
@@ -102,6 +117,9 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     }
     const camera = getSession().camera
     const nextZoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, next))
+    if (nextZoom === camera.zoom) {
+      return
+    }
     const ratio = nextZoom / camera.zoom
     const x = camera.x + (anchor.x - origin.value.x) * (1 - ratio)
     const y = camera.y + (anchor.y - origin.value.y) * (1 - ratio)
@@ -151,6 +169,9 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     const usableWidth = availableWidth - 2 * Math.min(64, availableWidth / 5)
     const usableHeight = size.height - 2 * Math.min(56, size.height / 5)
     const fitZoom = Math.min(1, usableWidth / (right - left), usableHeight / (bottom - top))
+    if (!selection && fitZoom < MIN_CANVAS_ZOOM) {
+      return false
+    }
     const fitted = Math.max(MIN_CANVAS_ZOOM, fitZoom)
     camera.zoom = fitted
     camera.x = (availableWidth - size.width) / 2 - (left / 2 + right / 2) * fitted
@@ -411,6 +432,8 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     size,
     zoom,
     canvasBackground,
+    visibleWorldViewport,
+    centerOn,
     visibleImages,
     snapGuides,
     worldPoint,
