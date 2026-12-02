@@ -136,8 +136,9 @@ function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasC
       }
     }
   }
+  const producers = new Set(session.operations.map((node) => node.id))
   for (const image of images) {
-    if (image.operationId !== undefined) {
+    if (image.operationId !== undefined && producers.has(image.operationId)) {
       connections.push({ from: image.operationId, to: image.id, role: 'output' })
     }
   }

@@ -1467,10 +1467,11 @@ function placeClipboardItem(item: CanvasClipboardItem, point?: CanvasPoint) {
     }
     const source = copy.source
     if (source) {
-      const matching = session.images.filter(
-        (image) =>
-          image.asset.kind === source.asset.kind &&
-          assetTitle(image.asset) === assetTitle(source.asset),
+      const original = source.asset
+      const matching = session.images.filter(({ asset }) =>
+        original.kind === 'gallery'
+          ? asset.kind === 'gallery' && asset.name === original.name
+          : asset.kind === 'favorite' && asset.favoriteId === original.favoriteId,
       )
       let bound = matching.find((image) => image.id === source.id) ?? matching[0]
       if (!bound) {

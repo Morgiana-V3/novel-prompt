@@ -226,6 +226,12 @@ export function removeCanvasNode(session: CanvasSession, id: number) {
       }
     }
     session.images = session.images.filter((item) => item.id !== id)
+  } else {
+    for (const result of session.images) {
+      if (result.operationId === id) {
+        delete result.operationId
+      }
+    }
   }
   if (session.selectedId === id) {
     session.selectedId = null
