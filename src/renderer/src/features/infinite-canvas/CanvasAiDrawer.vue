@@ -1849,9 +1849,9 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   transform: rotate(90deg);
 }
 
-.ai-messages :is(button, summary, a):focus-visible {
-  outline: 2px solid var(--pink-deep);
-  outline-offset: 2px;
+.ai-messages :is(button, summary):focus-visible,
+.ai-reply :deep(a:focus-visible) {
+  box-shadow: 0 0 0 2px var(--pink-deep);
 }
 
 @media (prefers-reduced-motion: reduce) {

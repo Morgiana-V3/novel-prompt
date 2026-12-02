@@ -9,7 +9,14 @@ export async function snapshotVibeSource(name: string) {
     return name
   }
   const snapshot = await window.canvasApi.naiImportReference(name)
+  referenceAliases.delete(name)
   referenceAliases.set(name, snapshot)
+  if (referenceAliases.size > 512) {
+    const oldest = referenceAliases.keys().next().value
+    if (oldest !== undefined) {
+      referenceAliases.delete(oldest)
+    }
+  }
   return snapshot
 }
 

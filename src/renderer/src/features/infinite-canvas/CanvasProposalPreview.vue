@@ -30,9 +30,12 @@ const heading = computed(() => {
       return '画布修改'
   }
 })
-const issue = computed(
-  () => preview.value.error || (preview.value.status === 'pending' ? props.proposal.error : ''),
-)
+const issue = computed(() => {
+  if (preview.value.status === 'stale') {
+    return preview.value.error.replace('，请根据最新画布重新提问。', '。')
+  }
+  return preview.value.error || (preview.value.status === 'pending' ? props.proposal.error : '')
+})
 const removed = computed(
   () => preview.value.differences.filter(({ target }) => target.action === 'removed').length,
 )
@@ -243,8 +246,7 @@ const removed = computed(
 }
 
 .proposal-preview :is(button, summary):focus-visible {
-  outline: 2px solid var(--pink-deep);
-  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--pink-deep);
 }
 
 @media (prefers-reduced-motion: reduce) {
