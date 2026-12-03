@@ -68,6 +68,13 @@ const summaryTag = computed(() => {
       preciseCount.value ? `精确参考×${preciseCount.value}` : '',
       vibeCount.value ? `Vibe×${vibeCount.value}` : '',
     ].filter(Boolean)
+    if (
+      card.request.version === 'v5' &&
+      preciseCount.value &&
+      card.request.params.omitReferenceBindingFields
+    ) {
+      extras.push('绑定字段全省略')
+    }
     if (extras.length) {
       return `${model} · ${extras.join(' ')}`
     }

@@ -90,6 +90,8 @@ export function canvasAiRecentReferences(messages: readonly CanvasAiMessage[]) {
 }
 
 export interface CanvasAiPreciseRefSummary {
+  targetCharacterIds?: string[]
+  bindingOverrides?: PreciseReference['bindingOverrides']
   imageName: string
   imageId?: number
   mode: CanvasAiReferenceMode
@@ -149,6 +151,7 @@ export interface CanvasAiOperationSummary {
     sampler: NaiSampler
     seed: number | null
     count: number
+    omitReferenceBindingFields?: boolean
     qualityTags: boolean
     qualityMode?: CanvasAiQualityMode
     ucPreset: UcPreset
@@ -190,6 +193,7 @@ export interface CanvasAiCreateOperation {
   sampler?: NaiSampler
   seed?: number | null
   count?: number
+  omitReferenceBindingFields?: boolean
   qualityTags?: boolean
   qualityMode?: CanvasAiQualityMode
   ucPreset?: UcPreset
@@ -202,6 +206,8 @@ export interface CanvasAiCreateOperation {
     mode?: CanvasAiReferenceMode
     strength?: number
     fidelity?: number
+    targetCharacterIds?: string[]
+    bindingOverrides?: PreciseReference['bindingOverrides']
   }[]
   vibeReferences?: {
     imageId: number
@@ -225,6 +231,7 @@ export interface CanvasAiUpdateOperation {
   sampler?: NaiSampler
   seed?: number | null
   count?: number
+  omitReferenceBindingFields?: boolean
   qualityTags?: boolean
   qualityMode?: CanvasAiQualityMode
   ucPreset?: UcPreset

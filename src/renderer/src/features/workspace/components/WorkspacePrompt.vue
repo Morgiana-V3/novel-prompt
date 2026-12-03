@@ -112,6 +112,7 @@ defineExpose({ copyPrompt: () => copy(sectionText(active.value.draft)) })
       <PreciseReferences
         show-heading
         :images="active.params.preciseReferences ?? []"
+        :characters="active.draft.characters"
         :count="active.params.count"
         :conflict="!!active.params.vibeReferences?.length"
         :model="model"

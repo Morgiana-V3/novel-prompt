@@ -4,6 +4,7 @@ import { estimateGeneration, estimateLabel, anlasOutcomeText } from '@shared/gen
 import Img2ImgReference from './components/Img2ImgReference.vue'
 import PreciseReferences from './components/PreciseReferences.vue'
 import {
+  copyPreciseReferences,
   referenceDraft,
   setCreationImg2Img,
   setCreationReferences,
@@ -77,7 +78,7 @@ const referenceCount = computed(
 )
 const referenceParams = computed(() => ({
   ...(referenceDraft.images.length
-    ? { preciseReferences: referenceDraft.images.map((image) => ({ ...image })) }
+    ? { preciseReferences: copyPreciseReferences(referenceDraft.images) }
     : {}),
   ...(referenceDraft.vibes.length
     ? { vibeReferences: referenceDraft.vibes.map((vibe) => ({ ...vibe })) }
@@ -864,6 +865,7 @@ function openImageToImage(image: NaiImage | File) {
                   v-else
                   :key="creationTabs.activeId"
                   :images="referenceDraft.images"
+                  :characters="promptState.characters"
                   :conflict="!!referenceDraft.vibes.length"
                   :model="version"
                   :current="current"

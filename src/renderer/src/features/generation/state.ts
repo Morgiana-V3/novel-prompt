@@ -1,4 +1,5 @@
 import { validVibes, type VibeReference } from '@shared/generation/vibes'
+import { copyBindingOverrides } from '@shared/generation/reference-overrides'
 import { validReferences, type PreciseReference } from '@shared/generation/references'
 import { validImg2Img, type Img2ImgBase, type NaiGenParams } from '@shared/generation/types'
 import type { NaiImage } from '@shared/images/types'
@@ -79,8 +80,19 @@ export function setCreationVibes(vibes: VibeReference[] = []) {
   referenceDraft.vibes = vibes.map((vibe) => ({ ...vibe }))
   localStorage.setItem('np-creation-vibes', JSON.stringify(referenceDraft.vibes))
 }
+// 参考卡和角色 ID 列表都来自 Vue 响应式草稿，IPC 需要独立的普通数组。
+export function copyPreciseReferences(images: PreciseReference[]): PreciseReference[] {
+  return images.map((image) => ({
+    ...image,
+    ...(image.bindingOverrides && {
+      bindingOverrides: copyBindingOverrides(image.bindingOverrides),
+    }),
+    ...(image.targetCharacterIds && { targetCharacterIds: [...image.targetCharacterIds] }),
+  }))
+}
+
 export function setCreationReferences(images: PreciseReference[] = []) {
-  referenceDraft.images = images.map((image) => ({ ...image }))
+  referenceDraft.images = copyPreciseReferences(images)
   localStorage.setItem('np-creation-references', JSON.stringify(referenceDraft.images))
 }
 export function setCreationImg2Img(img2img: Img2ImgBase | null = null) {

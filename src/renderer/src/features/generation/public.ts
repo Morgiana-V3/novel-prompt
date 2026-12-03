@@ -9,6 +9,7 @@ export const generationParams = shallowReadonly(mutableGenerationParams)
 export {
   DEFAULT_GEN,
   referenceDraft,
+  copyPreciseReferences,
   setCreationReferences,
   setCreationVibes,
   setCreationImg2Img,

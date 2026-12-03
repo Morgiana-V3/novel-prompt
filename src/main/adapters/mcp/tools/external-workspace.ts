@@ -1,3 +1,4 @@
+import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
 import { regionIds, regionNotes } from '../../../../shared/workspace/regions'
 import { latestPageExecution } from '../../../../shared/workspace/events'
 import { randomUUID } from 'node:crypto'
@@ -46,6 +47,7 @@ const draft = {
       items: {
         type: 'object',
         properties: {
+          id: CHARACTER_ID_SCHEMA,
           prompt: { type: 'string' },
           negative: { type: 'string' },
           position: { type: 'string' },

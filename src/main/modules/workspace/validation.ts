@@ -1,4 +1,7 @@
-import { V5_INPAINT_REFERENCE_NOTICE } from '../../../shared/generation/references'
+import {
+  validCharacterId,
+  V5_INPAINT_REFERENCE_NOTICE,
+} from '../../../shared/generation/references'
 import { regionIds, selectRegions } from '../../../shared/workspace/regions'
 import { generationReferences, type ChatAttachment } from '../../../shared/workspace/attachments'
 import { isUcPreset, isNaiSampler, isNaiNoiseSchedule } from '../../../shared/generation/types'
@@ -22,6 +25,9 @@ export function checkDraft(draft: InpaintDraft, model: NaiVersion = 'v5') {
     typeof draft.negative !== 'string' ||
     !Array.isArray(draft.characters) ||
     draft.characters.length > MAX_CHARACTERS[model] ||
+    draft.characters.some(
+      (character) => character.id !== undefined && !validCharacterId(character.id),
+    ) ||
     [
       draft.base,
       draft.negative,

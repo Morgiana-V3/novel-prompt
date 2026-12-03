@@ -46,6 +46,7 @@ export function isNaiNoiseSchedule(value: unknown): value is NaiNoiseSchedule {
 
 export interface NaiGenParams {
   preciseReferences?: PreciseReference[]
+  omitReferenceBindingFields?: boolean
   vibeReferences?: VibeReference[]
   width: number
   height: number

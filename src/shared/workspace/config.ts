@@ -1,5 +1,10 @@
 import { checkVibes, VIBE_SCHEMA } from '../generation/vibes'
-import { checkReferences, REFERENCE_SCHEMA } from '../generation/references'
+import {
+  CHARACTER_ID_SCHEMA,
+  validCharacterId,
+  checkReferences,
+  REFERENCE_SCHEMA,
+} from '../generation/references'
 import { isUcPreset, isNaiSampler, isNaiNoiseSchedule, UC_PRESET_NAMES } from '../generation/types'
 import type { NaiGenParams, NaiVersion } from '../generation/types'
 import { MAX_CHARACTERS } from '../generation/presets'
@@ -50,8 +55,9 @@ export function patchWorkspaceConfig(
           (character) =>
             !object(character) ||
             Object.keys(character).some(
-              (text) => !['prompt', 'negative', 'position'].includes(text),
+              (text) => !['id', 'prompt', 'negative', 'position'].includes(text),
             ) ||
+            (character.id !== undefined && !validCharacterId(character.id)) ||
             typeof character.prompt !== 'string' ||
             typeof character.negative !== 'string' ||
             character.prompt.length > 60000 ||
@@ -95,6 +101,9 @@ export function patchWorkspaceConfig(
         if (!['standard', 'light'].includes(String(value))) {
           throw new Error('质量词档位无效')
         }
+        continue
+      }
+      if (field === 'omitReferenceBindingFields' && typeof value === 'boolean') {
         continue
       }
       if (field === 'qualityTags') {
@@ -175,6 +184,7 @@ export const WORKSPACE_CONFIG_SCHEMA = {
           items: {
             type: 'object',
             properties: {
+              id: CHARACTER_ID_SCHEMA,
               prompt: { type: 'string' },
               negative: { type: 'string' },
               position: { type: 'string' },
@@ -192,6 +202,7 @@ export const WORKSPACE_CONFIG_SCHEMA = {
         preciseReferences: REFERENCE_SCHEMA,
         vibeReferences: VIBE_SCHEMA,
         count: { type: 'integer', enum: [1, 2, 4] },
+        omitReferenceBindingFields: { type: 'boolean' },
         qualityTags: { type: 'boolean' },
         qualityMode: { type: 'string', enum: ['standard', 'light'] },
         ucPreset: { type: 'string', enum: UC_PRESET_NAMES },

@@ -393,6 +393,8 @@ function referenceSummary(params: NaiGenParams): string {
         ref.strength,
         ref.fidelity,
         ref.preferSameOutfit,
+        ...(ref.targetCharacterIds ?? []),
+        ...(ref.bindingOverrides ? [JSON.stringify(ref.bindingOverrides)] : []),
       ].join(' · '),
     )
     .join('\n')

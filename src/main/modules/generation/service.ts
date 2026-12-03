@@ -1,6 +1,10 @@
 import { checkVibes, vibeGenerationFee } from '../../../shared/generation/vibes'
 import { preparedVibes } from './vibes'
-import { checkReferences, V5_INPAINT_REFERENCE_NOTICE } from '../../../shared/generation/references'
+import {
+  checkReferences,
+  checkReferenceTargets,
+  V5_INPAINT_REFERENCE_NOTICE,
+} from '../../../shared/generation/references'
 import { NaiError } from '../../providers/novelai/request'
 import { prepareImg2ImgImage, prepareReferences } from './references'
 import { estimateGeneration, anlasOutcomeText } from '../../../shared/generation/pricing'
@@ -80,6 +84,7 @@ export async function generateImages(
   }
   const references = req.params.preciseReferences ?? []
   checkReferences(references, req.version)
+  checkReferenceTargets(references, req.characters)
   if (references.length && req.version === 'v5' && 'inpaint' in req) {
     throw new Error(V5_INPAINT_REFERENCE_NOTICE)
   }

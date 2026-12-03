@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { REFERENCE_LABELS, hasOutfitPreference } from '@shared/generation/references'
+import {
+  REFERENCE_LABELS,
+  hasOutfitPreference,
+  referenceTargetLabel,
+} from '@shared/generation/references'
 import { computed, ref } from 'vue'
 import type { NaiImage } from '@shared/images/types'
 import type { NaiVersion } from '@shared/generation/types'
@@ -94,6 +98,9 @@ const positionReference = computed(() => {
           />
           <div class="record-ref-meta">
             <strong>{{ REFERENCE_LABELS[reference.mode] }}</strong>
+            <span v-if="reference.targetCharacterIds?.length"
+              >关联角色 {{ referenceTargetLabel(reference, draft.characters) }}</span
+            >
             <span
               >强度 {{ reference.strength.toFixed(2)
               }}<template v-if="model === 'v4.5'">

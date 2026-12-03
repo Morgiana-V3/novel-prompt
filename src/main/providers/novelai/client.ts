@@ -1,4 +1,3 @@
-import { referenceCaption } from '../../../shared/generation/references'
 import type {
   NaiGenRequest,
   NaiImg2ImgRequest,
@@ -53,10 +52,6 @@ export async function generateOne(
   if (refs.length) {
     Object.assign(body.parameters as Record<string, unknown>, {
       director_reference_images: referenceImages,
-      director_reference_descriptions: refs.map((ref) => ({
-        caption: { base_caption: referenceCaption(ref, req.version), char_captions: [] },
-        legacy_uc: false,
-      })),
       director_reference_information_extracted: refs.map(() => 1),
       director_reference_strength_values: refs.map((ref) => ref.strength),
       director_reference_secondary_strength_values: refs.map((ref) =>

@@ -1,3 +1,4 @@
+import { copyBindingOverrides } from '@shared/generation/reference-overrides'
 import { canvasEditTargets } from '@shared/canvas-ai'
 import {
   describeOperation,
@@ -153,6 +154,7 @@ export function buildCanvasAiSnapshot(
         sampler: node.request.params.sampler,
         seed: node.request.params.seed,
         count: node.request.params.count,
+        omitReferenceBindingFields: node.request.params.omitReferenceBindingFields,
         qualityTags: node.request.params.qualityTags,
         qualityMode: node.request.params.qualityMode,
         ucPreset: node.request.params.ucPreset,
@@ -168,6 +170,8 @@ export function buildCanvasAiSnapshot(
         mode: entry.mode,
         strength: entry.strength,
         fidelity: entry.fidelity,
+        targetCharacterIds: entry.targetCharacterIds?.slice(),
+        bindingOverrides: copyBindingOverrides(entry.bindingOverrides),
       })),
       vibeReferences: (node.request.params.vibeReferences ?? []).map((entry) => ({
         imageName: entry.imageName,
@@ -222,6 +226,9 @@ function applyFields(
   }
   if (patch.count !== undefined) {
     node.request.params.count = patch.count
+  }
+  if (patch.omitReferenceBindingFields !== undefined) {
+    node.request.params.omitReferenceBindingFields = patch.omitReferenceBindingFields
   }
   if (patch.qualityTags !== undefined) {
     node.request.params.qualityTags = patch.qualityTags
@@ -437,6 +444,12 @@ export function applyCanvasAiEdit(
         }
         if (ref.fidelity !== undefined) {
           entry.fidelity = ref.fidelity
+        }
+        if (ref.bindingOverrides) {
+          entry.bindingOverrides = copyBindingOverrides(ref.bindingOverrides)
+        }
+        if (ref.targetCharacterIds !== undefined) {
+          entry.targetCharacterIds = ref.targetCharacterIds.slice()
         }
       }
       focusBoxes.push(image)

@@ -409,6 +409,12 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 
 生成页与工作台配置共用参考卡。nai:import-reference 接收本机图库名或用户选取的 PNG/JPEG/WebP 字节，返回图库协议可读的内容哈希文件名。副本存于 image-library/references，独立于临时图库清理。params.preciseReferences 保存用途、强度与本地引用。V4.5 使用 fidelity，V5 支持 costume 用途和角色类的可选 preferSameOutfit，强度上限为 5。V5 按最接近的宽高比尺寸中心裁切，V4.5 使用原有补黑画布。旧记录可缺省精确参考列表。工作台 params 补丁与 generate_image.precise_references 使用相同列表结构，免费资格、请求和执行记录共用生成服务。参考图副本留在本机，跨设备导入配方时需重新选取缺失图片。
 
+V5 的角色、角色与画风参考可在 `params.preciseReferences[].targetCharacterIds` 保存关联的出镜列表，对应本配方中唯一的 `characters[].id`（1–80 位字母、数字、下划线或连字符）。生图页、工作台和画布共用选择器，首次关联旧角色时分配 ID。一个人物在多格出现时可选多个出镜。发送时按主角色顺序复制最终的正面角色词和中心坐标到该图的 `director_reference_descriptions[].caption.char_captions`，沿用主提示的坐标与顺序开关。未关联时发送空数组。省略 targetCharacterIds 时沿用旧请求；显式传 [] 时保留与有目标时相同的 use_coords、use_order，用于仅改变参考内角色描述的对照。关联角色被删除、标识重复或正面词为空时须先修正关联才能生成。
+
+画布 MCP 的 `propose_edit` 在 `createOperations[].characters[].id` 和同卡 `preciseReferences[].targetCharacterIds` 接受同一组标识。采纳后可从画布上下文读回每条关联。V5 双组对照可在卡片参数或 MCP 建卡时设置 `omitReferenceBindingFields: true`，仅在有精确参考时省略主正面提示的两个开关、每图描述的两个开关与内层角色表。主角色表、中心与参考图片照常发送。
+
+V5 角色参考的 `bindingOverrides.targets[]` 按同一参考已关联的 `characterId` 保存独立可选的 `description`（允许空字符串）和 `center`（x、y 均在 0～1）。缺省字段实时沿用相应主角色词或中心。自定义中心默认开启本张参考的坐标。参考级 `bindingOverrides.useCoords`、`useOrder` 可覆盖自动值，只影响这一张参考；全省略模式优先。
+
 本应用每条工作台需求可附加最多 16 张 PNG、JPEG 或 WebP 图片。文件选择、拖入和粘贴共用内容寻址导入。草稿保存附件顺序和用途，发送时固化到需求及输入快照。内置 AI 沿现有视觉路由读取，外部 Agent 通过 get_workspace_context 的 attachments 和 read_image 读取。角色、画风、角色与画风及 V5 服装用途在采纳方案时合并到编辑器已有参考，撤销恢复原配置。
 
 全局图片用途弹窗的「用于图生图」通过 `nai:import-reference` 保存本机底图副本，将底图及重绘设置写入当前创作标签，并打开图生图面板。精修工作台的「增强」以当前底稿执行整图重绘。从生图预览打开「使用图片改画」时，工作台仍可通过 `pages:create` 或 `pages:import-dropped` 接收可选的配置来源，按选择读取原图记录或当前创作。

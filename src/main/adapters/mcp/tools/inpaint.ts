@@ -1,3 +1,4 @@
+import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
 import { NAI_SAMPLERS, isNaiSampler } from '../../../../shared/generation/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -218,6 +219,7 @@ async function draft(
         throw new Error('角色必须包含 prompt')
       }
       return {
+        ...(typeof character.id === 'string' && { id: character.id }),
         prompt: text(character.prompt, ''),
         negative: text(character.negative, ''),
         position: text(character.position, ''),
@@ -271,6 +273,7 @@ const DRAFT_PROPS = {
     items: {
       type: 'object',
       properties: {
+        id: CHARACTER_ID_SCHEMA,
         prompt: { type: 'string' },
         negative: { type: 'string' },
         position: { type: 'string' },

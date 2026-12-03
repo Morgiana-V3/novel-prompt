@@ -7,6 +7,7 @@ import { promptState } from '../prompts/public/draft'
 import {
   imageState,
   clearWorkspaceImage,
+  copyPreciseReferences,
   referenceDraft,
   type WorkspaceToolKind,
 } from '../generation/public'
@@ -343,7 +344,7 @@ async function create() {
     const config = img2imgConfig.value ?? undefined
     const params = initialParams()
     if (config === 'creation') {
-      params.preciseReferences = referenceDraft.images.map((image) => ({ ...image }))
+      params.preciseReferences = copyPreciseReferences(referenceDraft.images)
       params.vibeReferences = referenceDraft.vibes.map((vibe) => ({ ...vibe }))
     }
     const draft =

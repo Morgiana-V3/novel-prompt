@@ -1,16 +1,13 @@
-import {
-  UC_PRESETS,
-  joinPrompt,
-  parsePosition,
-  withQualityTags,
-} from '../../../shared/generation/presets'
+import { referenceCaption } from '../../../shared/generation/references'
+import { UC_PRESETS, joinPrompt, withQualityTags } from '../../../shared/generation/presets'
 import type {
   NaiGenRequest,
   NaiImg2ImgRequest,
   NaiInpaintRequest,
   NaiVersion,
 } from '../../../shared/generation/types'
-import type { AiCharacter } from '../../../shared/prompts/types'
+import { characterCaptions } from '../../../shared/generation/character-captions'
+export { characterCaptions } from '../../../shared/generation/character-captions'
 
 export const MODEL_ID: Record<NaiVersion, string> = {
   'v4.5': 'nai-diffusion-4-5-full',
@@ -19,27 +16,6 @@ export const MODEL_ID: Record<NaiVersion, string> = {
 
 /* ---------- 请求体 ---------- */
 
-export function characterCaptions(chars: AiCharacter[]) {
-  const list = chars.filter((character) => character.prompt?.trim())
-  const parsed = list.map((character) => parsePosition(character.position))
-  const useCoords = parsed.some(Boolean)
-  // 有任意角色指定了位置就启用坐标，没写位置的角色按顺序从左到右均匀排开
-  const centers = parsed.map(
-    (position, i) => position ?? { x: Math.round(((i + 1) / (list.length + 1)) * 10) / 10, y: 0.5 },
-  )
-  return {
-    useCoords,
-    positive: list.map((character, i) => ({
-      char_caption: character.prompt.trim(),
-      centers: [centers[i]],
-    })),
-    negative: list.map((character, i) => ({
-      char_caption: character.negative?.trim() ?? '',
-      centers: [centers[i]],
-    })),
-  }
-}
-
 export function buildBody(req: NaiGenRequest, seed: number): Record<string, unknown> {
   const parameters = req.params
   const input = parameters.qualityTags
@@ -47,11 +23,54 @@ export function buildBody(req: NaiGenRequest, seed: number): Record<string, unkn
     : req.base.trim()
   const negative = joinPrompt(req.negative, UC_PRESETS[req.version][parameters.ucPreset])
   const chars = characterCaptions(req.characters)
+  const omitBinding =
+    req.version === 'v5' &&
+    !!parameters.preciseReferences?.length &&
+    parameters.omitReferenceBindingFields === true
   return {
     input,
     model: MODEL_ID[req.version],
     action: 'generate',
     parameters: {
+      ...(parameters.preciseReferences?.length && {
+        director_reference_descriptions: parameters.preciseReferences.map((reference) => {
+          if (omitBinding) {
+            return {
+              caption: { base_caption: referenceCaption(reference, req.version) },
+              legacy_uc: false,
+            }
+          }
+          const targets = reference.targetCharacterIds
+          const hasTargetList = req.version === 'v5' && targets !== undefined
+          const overrides = reference.bindingOverrides
+          const customTargets = overrides?.targets ?? []
+          const useCoords =
+            overrides?.useCoords ??
+            (chars.useCoords || customTargets.some((target) => target.center !== undefined))
+          return {
+            caption: {
+              base_caption: referenceCaption(reference, req.version),
+              char_captions: hasTargetList
+                ? chars.positive.flatMap((caption, index) => {
+                    const id = chars.list[index].id
+                    if (!id || !targets.includes(id)) {
+                      return []
+                    }
+                    const custom = customTargets.find((target) => target.characterId === id)
+                    return [
+                      {
+                        char_caption: custom?.description ?? caption.char_caption,
+                        centers: custom?.center ? [custom.center] : caption.centers,
+                      },
+                    ]
+                  })
+                : [],
+            },
+            ...(hasTargetList && { use_coords: useCoords, use_order: overrides?.useOrder ?? true }),
+            legacy_uc: false,
+          }
+        }),
+      }),
       params_version: 3,
       width: parameters.width,
       height: parameters.height,
@@ -73,8 +92,7 @@ export function buildBody(req: NaiGenRequest, seed: number): Record<string, unkn
       legacy_v3_extend: false,
       v4_prompt: {
         caption: { base_caption: input, char_captions: chars.positive },
-        use_coords: chars.useCoords,
-        use_order: true,
+        ...(!omitBinding && { use_coords: chars.useCoords, use_order: true }),
       },
       v4_negative_prompt: {
         caption: { base_caption: negative, char_captions: chars.negative },

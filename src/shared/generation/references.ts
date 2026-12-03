@@ -1,3 +1,10 @@
+import type { AiCharacter } from '../prompts/types'
+
+import {
+  BINDING_OVERRIDES_SCHEMA,
+  validBindingOverrides,
+  type ReferenceBindingOverrides,
+} from './reference-overrides'
 export const REFERENCE_MODES = ['character', 'style', 'character&style', 'costume'] as const
 export const REFERENCE_LABELS = {
   character: '角色',
@@ -13,7 +20,37 @@ export interface PreciseReference {
   mode: (typeof REFERENCE_MODES)[number]
   strength: number
   fidelity?: number
+  targetCharacterIds?: string[]
+  bindingOverrides?: ReferenceBindingOverrides
   preferSameOutfit?: boolean
+}
+
+export const CHARACTER_ID_SCHEMA = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,80}$' }
+export function validCharacterId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value)
+}
+
+export function referenceTargetLabel(reference: PreciseReference, characters: AiCharacter[]) {
+  return (reference.targetCharacterIds ?? [])
+    .map((id) => {
+      const index = characters.findIndex((character) => character.id === id)
+      return index >= 0 ? String(index + 1) : '已移除'
+    })
+    .join('、')
+}
+
+export function checkReferenceTargets(
+  references: Pick<PreciseReference, 'targetCharacterIds'>[],
+  characters: AiCharacter[],
+) {
+  for (const reference of references) {
+    for (const id of reference.targetCharacterIds ?? []) {
+      const matches = characters.filter((character) => character.id === id)
+      if (matches.length !== 1 || !matches[0].prompt.trim()) {
+        throw new Error('精确参考的关联角色缺失、重复或提示词为空，请重新选择关联角色')
+      }
+    }
+  }
 }
 
 export function referenceModes(model: string) {
@@ -57,6 +94,14 @@ export function validReferences(value: unknown, version?: string): value is Prec
         (ref.fidelity === undefined
           ? version !== 'v4.5'
           : Number.isFinite(ref.fidelity) && ref.fidelity >= 0 && ref.fidelity <= 1) &&
+        (ref.targetCharacterIds === undefined ||
+          (version !== 'v4.5' &&
+            hasOutfitPreference(ref.mode) &&
+            Array.isArray(ref.targetCharacterIds) &&
+            ref.targetCharacterIds.length <= 22 &&
+            ref.targetCharacterIds.every(validCharacterId) &&
+            new Set(ref.targetCharacterIds).size === ref.targetCharacterIds.length)) &&
+        validBindingOverrides(ref.bindingOverrides, ref.targetCharacterIds) &&
         (ref.preferSameOutfit === undefined ||
           (version !== 'v4.5' &&
             hasOutfitPreference(ref.mode) &&
@@ -102,6 +147,15 @@ export const REFERENCE_SCHEMA = {
       mode: { type: 'string', enum: REFERENCE_MODES },
       strength: { type: 'number', minimum: 0, maximum: 5, description: 'V4.5 最大 1，V5 最大 5' },
       fidelity: { type: 'number', minimum: 0, maximum: 1, description: 'V4.5 必填，V5 无需提供' },
+      bindingOverrides: BINDING_OVERRIDES_SCHEMA,
+      targetCharacterIds: {
+        type: 'array',
+        maxItems: 22,
+        uniqueItems: true,
+        items: CHARACTER_ID_SCHEMA,
+        description:
+          'V5 角色或角色与画风参考关联的 characters[].id，可选多次出镜。显式空列表保留参考描述的坐标和顺序开关，供同种子空白对照',
+      },
       preferSameOutfit: {
         type: 'boolean',
         description: '仅 V5 角色或角色与画风使用；角色默认关闭，角色与画风默认开启',

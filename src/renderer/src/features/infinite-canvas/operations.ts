@@ -65,6 +65,10 @@ export function setCanvasReferenceMode(
   if (reference.mode === mode) {
     return
   }
+  if (!hasOutfitPreference(mode)) {
+    delete reference.bindingOverrides
+    delete reference.targetCharacterIds
+  }
   reference.mode = mode
   reference.preferSameOutfit =
     version === 'v5' && hasOutfitPreference(mode) ? mode === 'character&style' : undefined

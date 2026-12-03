@@ -2,9 +2,17 @@ import type { CanvasAiCreateOperation, CanvasAiEdit, CanvasAiUpdateOperation } f
 import { assertCanvasReferenceKinds } from './canvas-ai'
 import { defaultCanvasVersion } from './canvas-project'
 import { MAX_CHARACTERS, isGridPosition, parsePosition } from './generation/presets'
-import { MAX_REFERENCES, REFERENCE_MODES } from './generation/references'
+import {
+  CHARACTER_ID_SCHEMA,
+  MAX_REFERENCES,
+  REFERENCE_MODES,
+  REFERENCE_SCHEMA,
+  checkReferenceTargets,
+  hasOutfitPreference,
+} from './generation/references'
 import { NAI_SAMPLERS, NAI_VERSIONS, UC_PRESET_NAMES } from './generation/types'
 import { MAX_VIBES } from './generation/vibes'
+import { validBindingOverrides } from './generation/reference-overrides'
 import { validateArguments, type Schema } from './contracts/json-schema'
 
 const id = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
@@ -31,9 +39,15 @@ const fields = {
   base: text,
   negative: text,
   characters: list(
-    object({ prompt: text, negative: text, position: { type: 'string', maxLength: 100 } }, [
-      'prompt',
-    ]),
+    object(
+      {
+        id: CHARACTER_ID_SCHEMA,
+        prompt: text,
+        negative: text,
+        position: { type: 'string', maxLength: 100 },
+      },
+      ['prompt'],
+    ),
     MAX_CHARACTERS.v5,
   ),
   version: { type: 'string', enum: NAI_VERSIONS },
@@ -44,6 +58,7 @@ const fields = {
   sampler: { type: 'string', enum: NAI_SAMPLERS },
   seed: { type: ['integer', 'null'], minimum: 0, maximum: 4294967295 },
   count: { type: 'integer', enum: [1, 2, 4] },
+  omitReferenceBindingFields: { type: 'boolean' },
   qualityTags: { type: 'boolean' },
   qualityMode: { type: 'string', enum: ['standard', 'light'] },
   ucPreset: { type: 'string', enum: UC_PRESET_NAMES },
@@ -59,7 +74,17 @@ const create = object(
     afterTempId: tempId,
     sourceImageId: id,
     preciseReferences: list(
-      object({ imageId: id, mode, strength: amount, fidelity: fraction }, ['imageId']),
+      object(
+        {
+          imageId: id,
+          mode,
+          strength: amount,
+          fidelity: fraction,
+          bindingOverrides: REFERENCE_SCHEMA.items.properties.bindingOverrides,
+          targetCharacterIds: REFERENCE_SCHEMA.items.properties.targetCharacterIds,
+        },
+        ['imageId'],
+      ),
       MAX_REFERENCES,
     ),
     vibeReferences: list(
@@ -145,6 +170,20 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
   for (const spec of edit.createOperations ?? []) {
     const version = spec.version ?? defaultCanvasVersion(spec.kind)
     checkParameters({ ...spec, version })
+    for (const ref of spec.preciseReferences ?? []) {
+      if (!validBindingOverrides(ref.bindingOverrides, ref.targetCharacterIds)) {
+        throw new Error('参考覆盖的角色、描述或坐标无效')
+      }
+      if (
+        ref.targetCharacterIds !== undefined &&
+        (version !== 'v5' ||
+          !hasOutfitPreference(ref.mode ?? 'character') ||
+          new Set(ref.targetCharacterIds).size !== ref.targetCharacterIds.length)
+      ) {
+        throw new Error('仅 V5 角色类精确参考支持不重复的关联角色')
+      }
+    }
+    checkReferenceTargets(spec.preciseReferences ?? [], spec.characters ?? [])
     if (
       version === 'v4.5' &&
       spec.preciseReferences?.some((ref) => ref.mode === 'costume' || (ref.strength ?? 0) > 1)

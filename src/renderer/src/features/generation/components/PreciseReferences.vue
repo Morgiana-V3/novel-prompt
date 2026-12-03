@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { AiCharacter } from '@shared/prompts/types'
 import type { NaiImage } from '@shared/images/types'
 import type { NaiVersion } from '@shared/generation/types'
 import {
@@ -7,11 +8,13 @@ import {
   REFERENCE_FEE,
   REFERENCE_LABELS,
   referenceModes,
+  referenceTargetLabel,
   hasOutfitPreference,
   validReferences,
   type PreciseReference,
 } from '@shared/generation/references'
 import ReferenceGalleryDialog from './ReferenceGalleryDialog.vue'
+import ReferenceBindingEditor from './ReferenceBindingEditor.vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import ThemeSelect from '../../../shared/ui/ThemeSelect.vue'
 import { cleanErr } from '../../../shared/lib/format'
@@ -20,6 +23,7 @@ import { vFadeImg } from '../../../shared/lib/fade-image'
 
 const props = defineProps<{
   images: PreciseReference[]
+  characters: AiCharacter[]
   model: NaiVersion
   disabled?: boolean
   current?: NaiImage | null
@@ -35,6 +39,12 @@ const levelHints = {
   fidelity: '调高会更严格地还原参考细节，调低更容易用提示词改变这些细节。',
 }
 const outfitHint = '开启后优先沿用参考图的服装，关闭后更容易更换造型。'
+const modeHints: Record<PreciseReference['mode'], string> = {
+  character: '参考人物外观，例如发型和面部特征。',
+  style: '参考配色和绘画风格。要同时参考人物外观，可选择「角色与画风」。',
+  'character&style': '同时参考人物外观和绘画风格。',
+  costume: '参考图中人物的服装，可用于给画面中的人物换装。',
+}
 const modeOptions = computed(() =>
   referenceModes(props.model).map((value) => ({ value, label: REFERENCE_LABELS[value] })),
 )
@@ -45,7 +55,36 @@ function maximum(field: 'strength' | 'fidelity') {
   return field === 'strength' && props.model === 'v5' ? 5 : 1
 }
 function setMode(index: number, mode: PreciseReference['mode']) {
-  update(index, { mode, preferSameOutfit: undefined })
+  update(index, {
+    mode,
+    preferSameOutfit: undefined,
+    targetCharacterIds: hasOutfitPreference(mode)
+      ? props.images[index].targetCharacterIds
+      : undefined,
+  })
+}
+function toggleCharacter(index: number, character: AiCharacter) {
+  if (props.disabled || !character.prompt.trim()) {
+    return
+  }
+  character.id ??= crypto.randomUUID()
+  const ids = props.images[index].targetCharacterIds ?? []
+  const next = ids.includes(character.id)
+    ? ids.filter((id) => id !== character.id)
+    : [...ids, character.id]
+  update(index, { targetCharacterIds: next.length ? next : undefined })
+}
+function unavailableTargets(image: PreciseReference) {
+  return (image.targetCharacterIds ?? []).filter((id) => {
+    const matches = props.characters.filter((character) => character.id === id)
+    return matches.length !== 1 || !matches[0].prompt.trim()
+  })
+}
+function clearUnavailable(index: number) {
+  const image = props.images[index]
+  const missing = unavailableTargets(image)
+  const kept = image.targetCharacterIds?.filter((id) => !missing.includes(id))
+  update(index, { targetCharacterIds: kept?.length ? kept : undefined })
 }
 function adaptToV45(index: number) {
   const image = props.images[index]
@@ -53,6 +92,7 @@ function adaptToV45(index: number) {
     mode: image.mode === 'costume' ? 'character' : image.mode,
     strength: Math.min(image.strength, 1),
     fidelity: image.fidelity ?? 1,
+    targetCharacterIds: undefined,
     preferSameOutfit: undefined,
   })
 }
@@ -121,9 +161,26 @@ async function pickFile(event: Event) {
   }
 }
 function update(index: number, patch: Partial<PreciseReference>) {
+  const next = { ...props.images[index], ...patch }
+  if (next.bindingOverrides && 'targetCharacterIds' in patch) {
+    if (!next.targetCharacterIds?.length) {
+      delete next.bindingOverrides
+    } else if (next.bindingOverrides.targets) {
+      const targets = next.bindingOverrides.targets.filter((item) =>
+        next.targetCharacterIds?.includes(item.characterId),
+      )
+      next.bindingOverrides = { ...next.bindingOverrides, targets }
+      if (!targets.length) {
+        delete next.bindingOverrides.targets
+      }
+      if (!Object.keys(next.bindingOverrides).length) {
+        delete next.bindingOverrides
+      }
+    }
+  }
   emit(
     'change',
-    props.images.map((image, i) => (i === index ? { ...image, ...patch } : image)),
+    props.images.map((image, i) => (i === index ? next : image)),
   )
 }
 </script>
@@ -245,6 +302,7 @@ function update(index: number, patch: Partial<PreciseReference>) {
         <div class="reference-role">
           <ThemeSelect
             compact
+            :title="modeHints[image.mode]"
             :model-value="image.mode"
             :options="modeOptions"
             :disabled="disabled"
@@ -306,15 +364,75 @@ function update(index: number, patch: Partial<PreciseReference>) {
             />
             <span :title="outfitHint">偏好相同服装</span>
           </label>
-          <button
-            v-if="model === 'v4.5' && !validReferences([image], model)"
-            class="btn small"
-            :disabled="disabled"
-            @click="adaptToV45(index)"
-          >
-            适配 V4.5 参数{{ image.mode === 'costume' ? '（改为角色）' : '' }}
-          </button>
         </div>
+        <details
+          v-if="model === 'v5' && hasOutfitPreference(image.mode)"
+          class="reference-targets"
+        >
+          <summary
+            class="target-summary"
+            title="勾选后，App 会把所选角色的描述和位置写入这张参考图的请求。可选多个角色；多张人物参考仍可能融合。"
+          >
+            <Icon
+              name="link"
+              :size="15"
+            />
+            <strong>关联角色</strong>
+            <span class="target-status">{{
+              referenceTargetLabel(image, characters) || '未关联'
+            }}</span>
+            <Icon
+              class="target-chevron"
+              name="chevron"
+              :size="13"
+            />
+          </summary>
+          <small v-if="!characters.some((character) => character.prompt.trim())"
+            >请先填写角色提示词</small
+          >
+          <label
+            v-for="(character, characterIndex) in characters"
+            :key="character.id ?? characterIndex"
+            class="target-choice"
+            :title="
+              character.prompt.trim()
+                ? '勾选以关联这次出镜。取消勾选会同时清除它在本张参考图中的自定义设置。'
+                : '先填写这位角色的提示词，再关联参考图。'
+            "
+          >
+            <input
+              type="checkbox"
+              :checked="!!character.id && image.targetCharacterIds?.includes(character.id)"
+              :disabled="disabled || !character.prompt.trim()"
+              @change="toggleCharacter(index, character)"
+            />
+            <strong>角色 {{ characterIndex + 1 }}</strong>
+            <span :title="character.prompt">{{ character.prompt || '提示词为空' }}</span>
+          </label>
+          <ReferenceBindingEditor
+            v-if="image.targetCharacterIds?.length"
+            :image="image"
+            :characters="characters"
+            :disabled="disabled"
+            @change="update(index, { bindingOverrides: $event })"
+          />
+        </details>
+        <button
+          v-if="unavailableTargets(image).length"
+          class="btn small"
+          :disabled="disabled"
+          @click="clearUnavailable(index)"
+        >
+          清除失效关联（{{ unavailableTargets(image).length }}）
+        </button>
+        <button
+          v-if="model === 'v4.5' && !validReferences([image], model)"
+          class="btn small"
+          :disabled="disabled"
+          @click="adaptToV45(index)"
+        >
+          适配 V4.5 参数{{ image.mode === 'costume' ? '（改为角色）' : '' }}
+        </button>
       </article>
     </TransitionGroup>
     <span
@@ -394,17 +512,18 @@ function update(index: number, patch: Partial<PreciseReference>) {
 
 .reference-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 236px), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 258px), 1fr));
+  align-items: start;
+  gap: 10px;
 }
 
 .reference-card {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  gap: 6px 10px;
-  padding: 9px;
-  background: var(--panel);
+  align-content: start;
+  gap: 5px 12px;
+  padding: 12px;
+  background: var(--bg);
   border: 1px solid var(--line2);
   border-radius: 12px;
   transition:
@@ -415,14 +534,13 @@ function update(index: number, patch: Partial<PreciseReference>) {
 
 .reference-card:hover {
   border-color: var(--pink-line);
-  background: var(--bg);
 }
 
 .reference-preview {
-  grid-row: span 2;
+  grid-row: 1 / 3;
   width: 64px;
   height: 80px;
-  align-self: center;
+  align-self: start;
   object-fit: contain;
   background: var(--hover);
   border-radius: 8px;
@@ -460,13 +578,13 @@ function update(index: number, patch: Partial<PreciseReference>) {
 
 .reference-levels {
   display: grid;
-  align-content: center;
-  gap: 2px;
+  align-content: start;
+  gap: 4px;
 }
 
 .reference-levels label {
   display: grid;
-  grid-template-columns: 4em minmax(24px, 1fr) 2.8em;
+  grid-template-columns: auto minmax(24px, 1fr) 2.8em;
   align-items: center;
   gap: 6px;
   color: var(--text2);
@@ -482,6 +600,82 @@ function update(index: number, patch: Partial<PreciseReference>) {
 .outfit-preference input {
   margin: 0;
   accent-color: var(--pink);
+}
+
+.reference-card > .btn,
+.reference-targets {
+  grid-column: 1 / -1;
+}
+
+.reference-targets {
+  min-width: 0;
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--text2);
+  font-size: 12px;
+}
+
+.target-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding-top: 4px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.target-summary:hover,
+.target-choice:hover {
+  color: var(--text);
+}
+
+.target-status {
+  margin-inline-start: auto;
+  padding: 2px 7px;
+  background: var(--hover);
+  border-radius: 6px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.target-chevron {
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.reference-targets[open] > summary .target-chevron {
+  transform: rotate(90deg);
+}
+
+.target-choice {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.target-choice:has(input:checked) {
+  background: var(--pink-soft);
+}
+
+.target-choice input {
+  margin: 0;
+}
+
+.target-choice strong {
+  font-weight: 600;
+}
+
+.target-choice span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .reference-levels label > span {

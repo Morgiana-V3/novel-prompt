@@ -1,3 +1,4 @@
+import { CHARACTER_ID_SCHEMA } from '../../../shared/generation/references'
 import { isUcPreset } from '../../../shared/generation/types'
 import type { NaiVersion, UcPreset } from '../../../shared/generation/types'
 import { NAI_VERSIONS, UC_PRESET_NAMES } from '../../../shared/generation/types'
@@ -38,6 +39,7 @@ export function characters(value: unknown): AiCharacter[] {
   return value
     .filter((character) => character && typeof character === 'object')
     .map((character) => ({
+      ...(character.id !== undefined && { id: character.id }),
       prompt: str(character.prompt),
       negative: str(character.negative),
       position: str(character.position),
@@ -80,6 +82,7 @@ export const CHARACTERS_SCHEMA = {
   items: {
     type: 'object',
     properties: {
+      id: CHARACTER_ID_SCHEMA,
       prompt: {
         type: 'string',
         description:

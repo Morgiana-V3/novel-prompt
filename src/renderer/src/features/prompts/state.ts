@@ -1,18 +1,16 @@
 import type { UcPreset } from '@shared/generation/types'
-import type { AiPreviewResult } from '@shared/prompts/types'
+import type { AiCharacter, AiPreviewResult } from '@shared/prompts/types'
 import { reactive } from 'vue'
 
 /** 输入框里的角色提示词（字段都是字符串，便于 v-model） */
-export interface CharDraft {
-  prompt: string
+export interface CharDraft extends AiCharacter {
   negative: string
   position: string
 }
 
-export const toDrafts = (
-  list: { prompt: string; negative?: string; position?: string }[],
-): CharDraft[] =>
+export const toDrafts = (list: AiCharacter[]): CharDraft[] =>
   list.map((character) => ({
+    ...character,
     prompt: character.prompt ?? '',
     negative: character.negative ?? '',
     position: character.position ?? '',

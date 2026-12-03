@@ -28,7 +28,7 @@ const clone = (draft: InpaintDraft): InpaintDraft => ({
   base: draft.base,
   negative: draft.negative,
   characters: draft.characters.map((c) => ({
-    prompt: c.prompt,
+    ...c,
     negative: c.negative ?? '',
     position: c.position ?? '',
   })),

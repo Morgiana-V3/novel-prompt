@@ -456,6 +456,7 @@ async function addVibe(image: GalleryCanvasImage) {
       </p>
       <PreciseReferences
         :images="precise"
+        :characters="card.request.characters"
         :model="card.request.version"
         :count="card.request.params.count"
         :current="source"

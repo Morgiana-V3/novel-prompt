@@ -116,6 +116,17 @@ function setMargin(side: keyof typeof margins, event: Event) {
           </div>
         </div>
       </div>
+      <label
+        v-if="card.request.version === 'v5' && params.preciseReferences?.length"
+        title="用于对照实验。勾选会省略每张参考图里的角色描述列表，并省略参考图和主提示的坐标、顺序开关。主提示里的角色描述和坐标仍会发送。"
+      >
+        <input
+          v-model="params.omitReferenceBindingFields"
+          type="checkbox"
+          :disabled="disabled"
+        />
+        省略角色绑定字段（保留角色提示词和精确参考图）
+      </label>
       <button
         v-if="card.request.version === 'v5' && params.vibeReferences?.length"
         class="base-summary"

@@ -1,3 +1,4 @@
+import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
 import { nativeImage } from 'electron'
 import { statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
@@ -98,6 +99,7 @@ const DRAFT = {
       items: {
         type: 'object',
         properties: {
+          id: CHARACTER_ID_SCHEMA,
           prompt: { type: 'string' },
           negative: { type: 'string' },
           position: { type: 'string' },

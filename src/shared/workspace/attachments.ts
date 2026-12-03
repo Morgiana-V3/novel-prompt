@@ -1,5 +1,6 @@
 import {
   MAX_REFERENCES,
+  hasOutfitPreference,
   checkReferences,
   REFERENCE_FEE,
   REFERENCE_LABELS,
@@ -63,6 +64,10 @@ export function generationReferences(
     if (existing) {
       if (existing.mode !== purpose) {
         delete existing.preferSameOutfit
+      }
+      if (!hasOutfitPreference(purpose)) {
+        delete existing.bindingOverrides
+        delete existing.targetCharacterIds
       }
       existing.mode = purpose
     } else {

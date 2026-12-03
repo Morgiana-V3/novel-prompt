@@ -62,6 +62,24 @@ export function assertMcpCatalog(tools) {
     documentedNames('MCP 工具名称清单'),
     'Live MCP catalog',
   )
+  const generate = tools.find((tool) => tool.name === 'generate_image').inputSchema.properties
+  assert.equal(generate.characters.items.properties.id.type, 'string')
+  assert.deepEqual(
+    generate.precise_references.items.properties.targetCharacterIds.items,
+    generate.characters.items.properties.id,
+  )
+  const canvas = tools.find((tool) => tool.name === 'ui_infinite_canvas').inputSchema.properties
+  const create = canvas.edit.properties.createOperations.items.properties
+  assert.deepEqual(
+    create.preciseReferences.items.properties.bindingOverrides,
+    generate.precise_references.items.properties.bindingOverrides,
+  )
+  assert.equal(create.omitReferenceBindingFields.type, 'boolean')
+  assert.deepEqual(create.characters.items.properties.id, generate.characters.items.properties.id)
+  assert.deepEqual(
+    create.preciseReferences.items.properties.targetCharacterIds,
+    generate.precise_references.items.properties.targetCharacterIds,
+  )
   console.log(`PASS running-host MCP catalog (${tools.length} tools)`)
 }
 
