@@ -106,17 +106,12 @@ export async function encodeVibe(
  * 放大 2 倍。接口返回格式在不同客户端里记录为 ZIP、PNG 或 JSON（images[].image 为 base64），
  * 三种都兼容，避免服务端调整返回格式时直接失败。
  */
-export async function upscaleOne(
-  imageBase64: string,
-  apiToken: string,
-  signal?: AbortSignal,
-): Promise<Buffer> {
+export async function upscaleOne(imageBase64: string, apiToken: string): Promise<Buffer> {
   const res = await request(
     '/ai/upscale',
     { method: 'POST', body: JSON.stringify(buildUpscaleBody(imageBase64)) },
     '*/*',
     apiToken,
-    signal,
   )
   return readImageResponse(res, true)
 }

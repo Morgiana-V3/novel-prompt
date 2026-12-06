@@ -6,6 +6,7 @@ import { vSegIndicator } from '../../shared/lib/seg-indicator'
 import Icon from '../../shared/ui/Icon.vue'
 import type { IconName } from '../../shared/ui/icons'
 import type { OperationDialogTab } from './CanvasOperationDialog.vue'
+import type { EditCanvasRange } from './canvas-history'
 import { DRAG_ASSET_MIME, writeCanvasDrag } from './canvas-drag'
 import CanvasThumbnail from './CanvasThumbnail.vue'
 import { reportError, toast } from '../../shared/lib/notifications'
@@ -139,6 +140,8 @@ const props = defineProps<{
   anchor: ScreenRect
   viewportSize: ViewportExtent
   session: CanvasSession
+  removalLockReason?: string
+  editRange: EditCanvasRange
   title: string
   historyPreview: (asset: CanvasGalleryAsset) => CanvasPreview | undefined
   imagePreview: (asset: CanvasAsset) => CanvasPreview | undefined
@@ -265,13 +268,6 @@ const placement = useCanvasOverlayPlacement(
   barRef,
   panelRef,
 )
-
-const isLocked = computed(() => {
-  const id = props.target.kind === 'image' ? props.target.image.id : props.target.node.id
-  return props.session.operations.some(
-    (node) => runningCards.has(node) && (node.id === id || node.sourceId === id),
-  )
-})
 
 const busy = computed(() => (operation.value ? runningCards.has(operation.value) : false))
 const sourceAsset = computed(() => {
@@ -661,9 +657,9 @@ defineExpose({
         <button
           class="ctx-btn ctx-icon-only ctx-danger"
           type="button"
-          title="从画布移除 (Delete)"
-          aria-label="从画布移除"
-          :disabled="isLocked"
+          :title="removalLockReason || '从画布移除 (Delete)'"
+          :aria-label="removalLockReason || '从画布移除'"
+          :disabled="!!removalLockReason"
           @click="emit('remove')"
         >
           <Icon
@@ -843,9 +839,9 @@ defineExpose({
         <button
           class="ctx-btn ctx-icon-only ctx-danger"
           type="button"
-          title="从画布移除 (Delete)"
-          aria-label="从画布移除"
-          :disabled="isLocked"
+          :title="removalLockReason || '从画布移除 (Delete)'"
+          :aria-label="removalLockReason || '从画布移除'"
+          :disabled="!!removalLockReason"
           @click="emit('remove')"
         >
           <Icon
@@ -1144,13 +1140,14 @@ defineExpose({
                     <span class="tp-range-value">{{ operation.strength.toFixed(2) }}</span>
                   </div>
                   <input
-                    v-model.number="operation.strength"
+                    :value="operation.strength"
                     class="range"
                     aria-label="修改强度"
                     type="range"
                     min="0.2"
                     max="0.8"
                     step="0.05"
+                    @input="editRange($event, operation, 'strength')"
                   />
                 </div>
                 <div class="tp-range">
@@ -1159,13 +1156,14 @@ defineExpose({
                     <span class="tp-range-value">{{ operation.noise.toFixed(2) }}</span>
                   </div>
                   <input
-                    v-model.number="operation.noise"
+                    :value="operation.noise"
                     class="range"
                     aria-label="噪声"
                     type="range"
                     min="0"
                     max="0.5"
                     step="0.05"
+                    @input="editRange($event, operation, 'noise')"
                   />
                 </div>
               </template>

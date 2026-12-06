@@ -139,17 +139,26 @@ function key(event2: KeyboardEvent) {
     trigger.value?.focus()
   }
 }
-let timer: ReturnType<typeof setInterval>
-onMounted(() => {
-  timer = setInterval(() => {
+watch(
+  () => opened.value && active.value.length > 0,
+  (showElapsed, _previous, onCleanup) => {
+    if (!showElapsed) {
+      return
+    }
     now.value = Date.now()
-  }, 1000)
+    const timer = setInterval(() => {
+      now.value = Date.now()
+    }, 1000)
+    onCleanup(() => clearInterval(timer))
+  },
+  { flush: 'sync' },
+)
+onMounted(() => {
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', key, true)
 })
 onBeforeUnmount(() => {
   clearTimeout(settleTimer)
-  clearInterval(timer)
   document.removeEventListener('pointerdown', outside)
   document.removeEventListener('keydown', key, true)
 })

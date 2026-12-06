@@ -14,6 +14,7 @@ import { toast } from '../../../shared/lib/notifications'
 import { detachLeaving } from '../../../shared/lib/list-motion'
 import { vFadeImg } from '../../../shared/lib/fade-image'
 import Icon from '../../../shared/ui/Icon.vue'
+import ConfirmDialog from '../../../shared/ui/ConfirmDialog.vue'
 import ReferenceGalleryDialog from './ReferenceGalleryDialog.vue'
 
 const props = defineProps<{
@@ -30,6 +31,7 @@ const informationHint = '调高可提取更多纹理细节，调低则主要保�
 const fileInput = ref<HTMLInputElement>()
 const gallery = ref(false)
 const busy = ref(false)
+const resetCandidate = ref<VibeReference>()
 const error = ref('')
 const statusCache = ref<Record<string, VibeCacheStatus>>({})
 let epoch = 0
@@ -152,6 +154,31 @@ async function encode(index: number) {
   } catch (cause) {
     error.value = cleanErr(cause)
     toast(error.value)
+  } finally {
+    await refresh()
+    busy.value = false
+  }
+}
+
+async function confirmReset() {
+  const entry = resetCandidate.value
+  resetCandidate.value = undefined
+  if (
+    !entry ||
+    busy.value ||
+    props.disabled ||
+    props.conflict ||
+    props.version !== 'v4.5' ||
+    !props.entries.some((current) => cacheKey(current) === cacheKey(entry))
+  ) {
+    return
+  }
+  busy.value = true
+  error.value = ''
+  try {
+    await window.api.naiVibeReset({ ...entry })
+  } catch (cause) {
+    error.value = cleanErr(cause)
   } finally {
     await refresh()
     busy.value = false
@@ -282,12 +309,15 @@ async function encode(index: number) {
               :size="11"
             />已编码
           </span>
-          <span
+          <button
             v-else-if="statusOf(entry) === 'uncertain'"
-            class="pill alias"
+            class="btn small vibe-encode-btn"
+            title="上次编码结果待核对，请先查看 Anlas 余额和编码记录"
+            :disabled="busy || disabled || conflict || version !== 'v4.5'"
+            @click="resetCandidate = { ...entry }"
           >
-            <i></i>待核对
-          </span>
+            核对后重置状态
+          </button>
           <button
             v-else-if="statusOf(entry) === 'missing'"
             class="btn small vibe-encode-btn"
@@ -360,6 +390,14 @@ async function encode(index: number) {
         </div>
       </article>
     </TransitionGroup>
+    <ConfirmDialog
+      v-if="resetCandidate"
+      title="重置这张参考图的编码状态？"
+      message="上次编码的扣费结果未知。请先核对 Anlas 余额和编码记录。重置只会解锁当前信息提取量；之后手动点击「编码」可能再次扣费。"
+      confirm-label="已核对，重置状态"
+      @confirm="confirmReset"
+      @cancel="resetCandidate = undefined"
+    />
     <p
       v-if="fee"
       class="vibe-fee"

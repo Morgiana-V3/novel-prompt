@@ -4,6 +4,7 @@ import type { NaiImage } from '@shared/images/types'
 import { backdropCloser } from '../../../shared/lib/dialog-motion'
 import { cleanErr } from '../../../shared/lib/format'
 import { vFadeImg } from '../../../shared/lib/fade-image'
+import { thumbnailUrl } from '../../../shared/lib/virtual-images'
 import { vSegIndicator } from '../../../shared/lib/seg-indicator'
 import Icon from '../../../shared/ui/Icon.vue'
 
@@ -163,7 +164,7 @@ onBeforeUnmount(() => dialog.value?.close())
             >
               <img
                 v-fade-img
-                :src="image.url"
+                :src="thumbnailUrl(image.url, 160)"
                 alt=""
                 loading="lazy"
               /><span v-if="selected?.name === image.name"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { topShortcutOverlay } from '../../../shared/lib/overlay-guard'
 import { vSegIndicator } from '../../../shared/lib/seg-indicator'
 import { useMaskRaster } from '../use-mask-raster'
 import { useSourceImage } from '../use-source-image'
@@ -20,7 +21,7 @@ import { backupRegion, useMaskHistory } from '../history'
 
 import { promptState } from '../../prompts/public/draft'
 import { settingsState } from '../../settings/state'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { NaiGenParams, NaiGenResult, NaiVersion } from '@shared/generation/types'
 import type { NaiImage } from '@shared/images/types'
 import type { InpaintDraft } from '@shared/prompts/types'
@@ -63,10 +64,8 @@ let sourceReady: Promise<void> | undefined
 const running = ref(false)
 const error = ref('')
 const status = ref('')
-const { lastRemoval, remember, restoreRemoval } = useMaskHistory(
-  status,
-  () => !!active.value || running.value || analyzing.value,
-)
+const history = useMaskHistory(status)
+const { latest: lastEdit, canRedo } = history
 const promptNote = ref('')
 const width = ref(0)
 const height = ref(0)
@@ -166,6 +165,7 @@ const makeRegion = (): Region => ({
 const regionLabel = (region: Region) => (region.annotated ? `区域 ${region.label}` : '未批注选区')
 const regions = ref<Region[]>([makeRegion()])
 const selectedId = ref(regions.value[0].id)
+watch(selectedId, history.reset, { flush: 'sync' })
 const selected = computed(
   () => regions.value.find((region) => region.id === selectedId.value) ?? regions.value[0],
 )
@@ -218,12 +218,12 @@ const {
   isAlive: () => alive,
   isOpened: () => opened.value,
   beforeAnalyze: () => {
-    lastRemoval.value = null
+    history.reset()
     commentAt.value = null
     contextAt.value = null
   },
   beforeAdopt: () => {
-    lastRemoval.value = null
+    history.reset()
   },
   showSuggestions: () => {
     panel.value = 'suggestions'
@@ -269,6 +269,7 @@ const batchReady = computed(() =>
 let resultDraft: InpaintDraft | null = null
 const cloneDraft = (draft2: InpaintDraft): InpaintDraft => JSON.parse(JSON.stringify(draft2))
 function invalidateRegion(region: Region) {
+  history.reset()
   region.plan = null
   region.checked = []
   region.accepted = null
@@ -318,7 +319,7 @@ function editMask(region: Region) {
   editingMaskId.value = region.id
 }
 function restoreRegion(region: Region, saved: RegionBackup) {
-  Object.assign(region, saved)
+  Object.assign(region, saved, { strokes: [...saved.strokes], checked: [...saved.checked] })
   invalidateLayer(region.id)
   chooseRegion(region)
 }
@@ -328,20 +329,25 @@ function removeRegion() {
   }
   const removed = selected.value
   const index = regions.value.indexOf(removed)
-  const saved = backupRegion(removed)
-  invalidateLayer(selectedId.value)
-  regions.value = regions.value.filter((region) => region.id !== selectedId.value)
-  if (!regions.value.length) {
-    regions.value.push(makeRegion())
-  }
-  chooseRegion(regions.value[0])
-  remember(`已删除${removed.annotated ? `区域 ${removed.label}` : '选区'}`, () => {
-    // 删除后补上的空白工作区没有内容，恢复时去掉，避免留下多余的空区域
-    regions.value = regions.value.filter(
-      (region) => region.hasPixels || region.annotated || region.strokes.length,
-    )
-    regions.value.splice(Math.min(index, regions.value.length), 0, removed)
-    restoreRegion(removed, saved)
+  const replacement = regions.value.length === 1 ? makeRegion() : null
+  history.apply({
+    label: `已删除${removed.annotated ? `区域 ${removed.label}` : '选区'}`,
+    redo() {
+      invalidateLayer(removed.id)
+      regions.value.splice(index, 1)
+      if (replacement) {
+        regions.value.push(replacement)
+      }
+      chooseRegion(regions.value[0])
+    },
+    undo() {
+      if (replacement) {
+        invalidateLayer(replacement.id)
+        regions.value.splice(0, 1)
+      }
+      regions.value.splice(index, 0, removed)
+      chooseRegion(removed)
+    },
   })
 }
 function regionMarker(region: Region) {
@@ -408,7 +414,7 @@ function openComment() {
   if (!editable.value || !selected.value.hasPixels) {
     return
   }
-  lastRemoval.value = null
+  history.reset()
   let region = selected.value
   if (!region.annotated) {
     if (annotations.value.length >= 8) {
@@ -487,21 +493,37 @@ function deleteAnnotation(region: Region) {
   if (running.value || analyzing.value) {
     return
   }
+  if (region.id !== selectedId.value) {
+    chooseRegion(region)
+  }
   const saved = backupRegion(region)
-  const label = region.label
-  remember(`已删除区域 ${label} 的批注`, () => restoreRegion(region, saved))
-  region.annotated = false
-  region.instruction = ''
-  region.target = null
-  invalidateRegion(region)
-  commentAt.value = null
-  contextAt.value = null
-  commentId.value = null
-  editingMaskId.value = null
+  history.apply({
+    label: `已删除区域 ${region.label} 的批注`,
+    undo: () => restoreRegion(region, saved),
+    redo() {
+      region.annotated = false
+      region.instruction = ''
+      region.target = null
+      invalidateRegion(region)
+      commentAt.value = null
+      contextAt.value = null
+      commentId.value = null
+      editingMaskId.value = null
+    },
+  })
 }
 
 const confirmingClose = ref(false)
-const { active, point, down, move, up, undo, cancelDraw, clearMask, userClearMask, canUndo } =
+watch(
+  confirmingClose,
+  (confirming) => {
+    if (confirming) {
+      dialog.value?.querySelector<HTMLButtonElement>('.ip-close-confirm button')?.focus()
+    }
+  },
+  { flush: 'post' },
+)
+const { active, point, down, move, up, undo, redo, cancelDraw, clearMask, userClearMask, canUndo } =
   useMaskInteraction({
     mask,
     width,
@@ -512,22 +534,20 @@ const { active, point, down, move, up, undo, cancelDraw, clearMask, userClearMas
     editingMaskId,
     tool,
     brush,
-    strokes,
-    lastRemoval,
+    history,
     confirmingClose,
     startFreshRegion,
     invalidateRegion,
     renderMask,
     measureMask,
-    restoreRemoval,
-    remember,
+
     restoreRegion,
   })
 
 const previousFocus = document.activeElement as HTMLElement | null
 let unsubscribe: (() => void) | undefined
 let alive = true
-const { persistEditor, restoreEditor, cancelPendingSave } = useEditorPersistence({
+const { persistEditor, cancelPendingSave } = useEditorPersistence({
   settings,
   draft,
   width,
@@ -569,11 +589,15 @@ const { loadSource, sourceHadPreciseReferences } = useSourceImage({
   promptNote,
   initialEditor: () => props.initialEditor,
   isAlive: () => alive,
-  resetEditor: async (readPrompt) => {
+  resetEditor: async (readPrompt, isCurrent) => {
+    const saved = readPrompt ? props.initialEditor : undefined
     result.value = null
     viewing.value = 'source'
     zoom.value = 100
-    if (!readPrompt && resultDraft) {
+    if (saved) {
+      Object.assign(draft, cloneDraft(saved.draft))
+      Object.assign(settings, saved.params, { strength: saved.strength })
+    } else if (!readPrompt && resultDraft) {
       draft.base = resultDraft.base
       draft.negative = resultDraft.negative
       draft.characters = toDrafts(resultDraft.characters)
@@ -583,7 +607,7 @@ const { loadSource, sourceHadPreciseReferences } = useSourceImage({
     regionNumber = 0
     regions.value = [makeRegion()]
     selectedId.value = regions.value[0].id
-    lastRemoval.value = null
+    history.reset()
     confirmingClose.value = false
     resetAnalysis()
     contextAt.value = null
@@ -591,11 +615,53 @@ const { loadSource, sourceHadPreciseReferences } = useSourceImage({
     editingMaskId.value = null
     commentId.value = null
     await nextTick()
+    if (!isCurrent()) {
+      return
+    }
     viewport.value?.reset()
     clearMask()
-    if (readPrompt && props.initialEditor) {
-      await restoreEditor(props.initialEditor)
+    if (!saved) {
+      return
     }
+    const restored: Region[] = []
+    for (const item of saved.regions) {
+      const image = new Image()
+      image.src = `data:image/png;base64,${item.mask}`
+      await image.decode()
+      if (!isCurrent()) {
+        return
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = width.value
+      canvas.height = height.value
+      const context = canvas.getContext('2d')!
+      context.drawImage(image, 0, 0)
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+      for (let index = 0; index < pixels.data.length; index += 4) {
+        const alpha = pixels.data[index]
+        pixels.data.set([255, 107, 154, alpha], index)
+      }
+      context.putImageData(pixels, 0, 0)
+      usedLabels.add(item.label)
+      restored.push({
+        ...item,
+        number: item.annotated ? ++regionNumber : 0,
+        baseMask: markRaw(canvas),
+        strokes: [],
+        hasPixels: true,
+        plan: null,
+        checked: [],
+      })
+    }
+    if (restored.length) {
+      regions.value = restored
+      selectedId.value =
+        restored.find((region) => region.id === props.initialRegionId)?.id ?? restored[0].id
+    }
+    promptNote.value = ''
+    renderMask()
+    measureMask()
+    panel.value = 'regions'
   },
 })
 
@@ -619,7 +685,7 @@ async function generate(batch = false, actionId?: string) {
     return
   }
   error.value = ''
-  lastRemoval.value = null
+  history.reset()
   status.value = '检查重绘参数…'
   running.value = true
   contextAt.value = null
@@ -689,29 +755,38 @@ async function close() {
   opened.value = false
 }
 function key(event2: KeyboardEvent) {
-  if (frontendBusy.value) {
+  if (!opened.value || frontendBusy.value || event2.defaultPrevented || event2.isComposing) {
     return
   }
-  if (!opened.value) {
+  const overlay = topShortcutOverlay()
+  const confirm = dialog.value?.querySelector<HTMLElement>('.ip-close-confirm')
+  if (!dialog.value || (overlay !== dialog.value && overlay !== confirm)) {
     return
   }
   // 连按 Esc 关浮层时不能顺手把整个编辑器关掉：确认条出现后 Esc 只取消确认，需点「仍然关闭」
   if (event2.key === 'Escape') {
-    if (contextAt.value) {
+    event2.preventDefault()
+    event2.stopImmediatePropagation()
+    if (event2.repeat) {
+      return
+    }
+    if (confirmingClose.value) {
+      confirmingClose.value = false
+      dialog.value.focus()
+    } else if (contextAt.value) {
       contextAt.value = null
       dialog.value?.focus()
     } else if (commentAt.value) {
       finishComment()
-    } else if (confirmingClose.value) {
-      confirmingClose.value = false
     } else {
       close().catch(reportError)
     }
     return
   }
   if (event2.key === 'Tab' && dialog.value) {
+    const scope = confirm ?? dialog.value
     const controls = [
-      ...dialog.value.querySelectorAll<HTMLElement>(
+      ...scope.querySelectorAll<HTMLElement>(
         'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary',
       ),
     ].filter((el) => el.getClientRects().length && !el.closest('fieldset:disabled'))
@@ -725,27 +800,52 @@ function key(event2: KeyboardEvent) {
       event2.shiftKey &&
       (document.activeElement === first ||
         document.activeElement === dialog.value ||
-        !dialog.value.contains(document.activeElement))
+        !scope.contains(document.activeElement))
     ) {
       event2.preventDefault()
       last.focus()
     } else if (
       !event2.shiftKey &&
-      (document.activeElement === last || !dialog.value.contains(document.activeElement))
+      (document.activeElement === last || !scope.contains(document.activeElement))
     ) {
       event2.preventDefault()
       first.focus()
     }
   }
+  const target = event2.target
   if (
-    (event2.ctrlKey || event2.metaKey) &&
-    event2.key.toLowerCase() === 'z' &&
-    !/^(INPUT|TEXTAREA|SELECT)$/.test((event2.target as HTMLElement)?.tagName)
+    confirmingClose.value ||
+    contextAt.value ||
+    commentAt.value ||
+    !(event2.ctrlKey || event2.metaKey) ||
+    event2.altKey ||
+    (target instanceof HTMLElement &&
+      (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]')))
   ) {
+    return
+  }
+  const keyName = event2.key.toLowerCase()
+  const isUndo = keyName === 'z' && !event2.shiftKey
+  const isRedo = (keyName === 'z' && event2.shiftKey) || (keyName === 'y' && !event2.shiftKey)
+  if (isUndo || isRedo) {
     event2.preventDefault()
-    undo()
+    event2.stopImmediatePropagation()
+    if (isRedo) {
+      redo()
+    } else {
+      undo()
+    }
   }
 }
+function selectSource(image: NaiImage, readPrompt = true) {
+  history.reset()
+  cancelPendingSave()
+  sourceReady = loadSource(image, readPrompt)
+}
+watch(
+  () => props.image.name,
+  () => selectSource(props.image),
+)
 onMounted(() => {
   unsubscribe = window.api.onNaiStep('inpaint', (text) => {
     if (running.value) {
@@ -754,7 +854,7 @@ onMounted(() => {
   })
   window.addEventListener('keydown', key)
   dialog.value?.focus({ preventScroll: true })
-  sourceReady = loadSource(props.image)
+  selectSource(props.image)
 })
 const frontendRegion = createRegionCommands({
   frontendBusy,
@@ -889,6 +989,7 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
           role="dialog"
           aria-modal="true"
           aria-labelledby="ip-title"
+          @keydown="key"
         >
           <div class="ip-head">
             <span class="group-badge pink"
@@ -957,6 +1058,18 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                 >
                   <Icon
                     name="undo"
+                    :size="15"
+                  />
+                </button>
+                <button
+                  class="icon-btn sm"
+                  title="重做（Ctrl+Shift+Z / Ctrl+Y）"
+                  aria-label="重做"
+                  :disabled="!editable || !canRedo"
+                  @click="redo"
+                >
+                  <Icon
+                    name="redo"
                     :size="15"
                   />
                 </button>
@@ -1090,16 +1203,16 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
               <div class="ip-canvas-foot">
                 <span><i></i>{{ regionLabel(selected) }} · 已选 {{ coverage.toFixed(1) }}%</span>
                 <button
-                  v-if="lastRemoval"
+                  v-if="lastEdit?.label"
                   class="btn small"
-                  :disabled="running || analyzing"
-                  :title="lastRemoval.label"
-                  @click="restoreRemoval"
+                  :disabled="!editable"
+                  :title="lastEdit.label"
+                  @click="undo"
                 >
                   <Icon
                     name="undo"
                     :size="13"
-                  />撤销{{ lastRemoval.label.replace(/^已/, '') }}
+                  />撤销{{ lastEdit.label.replace(/^已/, '') }}
                 </button>
                 <button
                   v-if="editingMaskId"
@@ -1112,7 +1225,7 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                   v-if="result"
                   class="btn small primary"
                   :disabled="running || loading"
-                  @click="loadSource(result, false)"
+                  @click="selectSource(result, false)"
                 >
                   <Icon
                     name="check"
@@ -1121,7 +1234,10 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                 </button>
               </div>
             </div>
-            <div class="ip-settings scroll">
+            <div
+              class="ip-settings scroll"
+              @input="history.discardRedo"
+            >
               <div
                 v-seg-indicator
                 class="seg ip-tabs"

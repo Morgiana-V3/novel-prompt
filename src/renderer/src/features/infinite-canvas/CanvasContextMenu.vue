@@ -5,6 +5,7 @@ import type { CanvasPoint } from './session'
 
 export interface CanvasMenuItem {
   label: string
+  title?: string
   shortcut?: string
   disabled?: boolean
   danger?: boolean
@@ -148,6 +149,8 @@ onBeforeUnmount(() => {
           role="menuitem"
           type="button"
           :disabled="item.disabled"
+          :title="item.title"
+          :aria-label="item.title ? item.label + '：' + item.title : undefined"
           :class="{ danger: item.danger }"
           :aria-haspopup="item.children ? 'menu' : undefined"
           @pointerenter="showChildren(item, $event)"

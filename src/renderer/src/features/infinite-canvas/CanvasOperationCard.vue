@@ -19,12 +19,15 @@ import {
   type CanvasAsset,
 } from './session'
 import type { CanvasPreview } from './use-canvas-previews'
+import type { WorkflowConnection } from './canvas-wire-layout'
 
 const props = defineProps<{
   node: CanvasOperation
   session: CanvasSession
   sourcePreview?: CanvasPreview
   imagePreview?: (asset: CanvasAsset) => CanvasPreview | undefined
+  referenceBadges?: WorkflowConnection[]
+  badgePreview?: (asset: CanvasAsset) => CanvasPreview | undefined
   selected: boolean
   preview?: boolean
   wireHovered?: boolean
@@ -37,6 +40,8 @@ const emit = defineEmits<{
   nudge: [event: KeyboardEvent]
   select: []
   openPrimary: []
+  locateReference: [image: WorkflowConnection['image']]
+  disconnectReference: [edge: WorkflowConnection]
 }>()
 
 const busy = computed(() => runningCards.has(props.node))
@@ -117,6 +122,21 @@ const outpaintInsetStyle = computed(() => {
 
 function handlePointerDown(event: PointerEvent) {
   emit('drag', event)
+}
+
+function referenceHint(edge: WorkflowConnection) {
+  const action = busy.value ? '点击定位原图 · 运行中' : '点击定位原图 · Alt+点击断开'
+  return `${edge.label} · 图#${edge.image.id}（${action}）`
+}
+
+function activateReference(event: MouseEvent, edge: WorkflowConnection) {
+  if (event.altKey) {
+    if (!busy.value) {
+      emit('disconnectReference', edge)
+    }
+  } else {
+    emit('locateReference', edge.image)
+  }
 }
 </script>
 
@@ -296,6 +316,28 @@ function handlePointerDown(event: PointerEvent) {
           {{ summaryTag }}
         </span>
       </footer>
+    </div>
+    <div
+      v-if="referenceBadges?.length"
+      class="op-reference-badges"
+      role="group"
+      aria-label="公共参考图"
+    >
+      <button
+        v-for="edge in referenceBadges"
+        :key="edge.id"
+        type="button"
+        class="op-reference-badge"
+        :class="{ 'is-vibe': edge.role === 'vibe' }"
+        :data-wire-preview="edge.id"
+        :aria-label="referenceHint(edge)"
+        :title="referenceHint(edge)"
+        @pointerdown.stop
+        @dblclick.stop
+        @click.stop="activateReference($event, edge)"
+      >
+        <CanvasThumbnail :preview="badgePreview?.(edge.image.asset)" />
+      </button>
     </div>
     <span
       v-if="busy"
@@ -625,5 +667,35 @@ function handlePointerDown(event: PointerEvent) {
   border-color: color-mix(in srgb, var(--bad) 30%, transparent);
   background: var(--bad-soft);
   color: var(--bad);
+}
+
+.op-reference-badges {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: 100%;
+}
+
+.op-reference-badge {
+  width: 24px;
+  height: 24px;
+  padding: 1px;
+  overflow: hidden;
+  border: 1.5px solid var(--nl);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.op-reference-badge.is-vibe {
+  border-color: var(--alias);
+}
+
+.op-reference-badge :deep(.canvas-thumbnail) {
+  border-radius: 3px;
+  object-fit: cover;
 }
 </style>

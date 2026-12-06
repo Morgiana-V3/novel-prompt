@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, useId, watch } from 'vue'
 import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '@shared/canvas-project'
-import { canvasHistory } from './canvas-history'
+import { canvasHistory, type EditCanvasRange } from './canvas-history'
 import type { CanvasAiAttachment, CanvasAiEdit, CanvasAiNodeReference } from '@shared/canvas-ai'
 import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
 import type { CanvasAiChatState } from './canvas-ai-chat'
@@ -19,7 +19,16 @@ import CanvasContextMenu, { type CanvasMenuItem } from './CanvasContextMenu.vue'
 import CanvasNodeToolbar, { type SelectedCanvasTarget } from './CanvasNodeToolbar.vue'
 import CanvasPortNode from './CanvasPortNode.vue'
 import CanvasWireTargetDialog from './CanvasWireTargetDialog.vue'
-import { edgePoint, nearestPort, type PortSide } from './canvas-ports'
+import { buildCurve, edgePoint, nearestPort, type PortSide } from './canvas-ports'
+import {
+  appendJumpStub,
+  jumpPortStyle,
+  LONG_WIRE_PX,
+  publicReferenceBadges,
+  visiblePort,
+  type JumpPort,
+  type WorkflowConnection,
+} from './canvas-wire-layout'
 import CanvasOverview from './CanvasOverview.vue'
 import CanvasOperationCard from './CanvasOperationCard.vue'
 import CanvasOperationDialog, { type OperationDialogTab } from './CanvasOperationDialog.vue'
@@ -42,9 +51,11 @@ import { referenceSourceLookup } from './canvas-reference-bindings'
 import { freePosition } from './layout'
 import {
   CANVAS_PALETTE_TOOLS,
+  canvasNodeRemovalLockReason,
   cardErrors,
   runningCards,
   connectImageToOperation,
+  disconnectImageFromOperation,
   imageAspectRatio,
   isGenerateKind,
   newOperation,
@@ -68,23 +79,17 @@ import {
   type CanvasSession,
   type CanvasTool,
 } from './session'
+import { materialViewFor } from './canvas-material-cache'
 import { useCanvasFavorites, type FavoriteMaterial } from './use-canvas-favorites'
 import { useCanvasGallery } from './use-canvas-gallery'
-import { canvasImageUrl, useCanvasPreviews, type CanvasPreview } from './use-canvas-previews'
+import {
+  canvasImageUrl,
+  fitsCanvasThumbnail,
+  useCanvasPreviews,
+  type CanvasPreview,
+} from './use-canvas-previews'
 import { useCanvasViewport } from './use-canvas-viewport'
 import { trackCanvasInsertion } from './use-canvas-projects'
-
-interface WorkflowConnection {
-  from: CanvasBox
-  to: CanvasBox
-  id: string
-  active: boolean
-  tone: 'pink' | 'blue' | 'amber' | 'neutral'
-  label?: string
-  imageId?: number
-  operationId?: number
-  role?: CanvasWireRole
-}
 
 interface PendingWireDrag {
   pointerId: number
@@ -114,13 +119,32 @@ const toolbarRef = ref<InstanceType<typeof CanvasNodeToolbar>>()
 const aiDrawerRef = ref<InstanceType<typeof CanvasAiDrawer>>()
 const galleryId = useId()
 const galleryTitleId = useId()
-const materialSource = ref<'gallery' | 'favorites'>('gallery')
+const materialView = materialViewFor(props.session)
+const materialSource = toRef(materialView, 'source')
+const galleryBody = ref<HTMLElement>()
+const favoritesBody = ref<HTMLElement>()
+watch(
+  [galleryOpen, materialSource],
+  ([open, source]) => {
+    if (open) {
+      materialView.opened = true
+      materialView.visited[source] = true
+    }
+  },
+  { immediate: true },
+)
 
 const aiOpen = defineModel<boolean>('aiOpen', { required: true })
 const dialogNode = ref<CanvasOperation | null>(null)
 const dialogTab = ref<OperationDialogTab>('prompt')
 const wireDrag = ref<PendingWireDrag | null>(null)
 const activeWireEditor = ref<ActiveWireEditor | null>(null)
+const wireGradientPrefix = useId()
+const hoveredWireId = ref<string>()
+const focusedWireId = ref<string>()
+const hoveredPortNode = ref<number>()
+const showWireLabels = ref(false)
+const altPressed = ref(false)
 const wireEditorPanel = ref<InstanceType<typeof CanvasWirePopover>>()
 const wireOrigin = ref<CanvasImage | CanvasOperation>()
 const overviewOpen = ref(false)
@@ -128,6 +152,11 @@ const locatedId = ref<number>()
 let locateTimer: ReturnType<typeof setTimeout> | undefined
 
 const compactLayout = window.matchMedia('(max-width: 1040px)')
+const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+const prefersReducedMotion = ref(reducedMotionQuery.matches)
+function syncReducedMotion() {
+  prefersReducedMotion.value = reducedMotionQuery.matches
+}
 function resolveCompactPanels() {
   if (compactLayout.matches && aiOpen.value && galleryOpen.value) {
     galleryOpen.value = false
@@ -137,9 +166,11 @@ watch(aiOpen, resolveCompactPanels)
 onMounted(() => {
   resolveCompactPanels()
   compactLayout.addEventListener('change', resolveCompactPanels)
+  reducedMotionQuery.addEventListener('change', syncReducedMotion)
 })
 onBeforeUnmount(() => {
   compactLayout.removeEventListener('change', resolveCompactPanels)
+  reducedMotionQuery.removeEventListener('change', syncReducedMotion)
   clearTimeout(locateTimer)
 })
 
@@ -173,11 +204,60 @@ const {
   cancelGesture,
 } = useCanvasViewport(() => props.session)
 const history = canvasHistory(props.session)
-const editingGroup = computed(
-  () => !!(gestureType.value || dialogNode.value || activeWireEditor.value),
-)
+const editingGroup = computed(() => !!(gestureType.value || dialogNode.value))
 watch(editingGroup, (grouped) => history.setGroup(grouped), { flush: 'sync' })
-onBeforeUnmount(() => history.setGroup(false))
+watch(() => props.session.selectedId, history.endCoalescing, { flush: 'sync' })
+
+function rangeInput(event: Event) {
+  const input = event.target
+  return input instanceof HTMLInputElement && input.type === 'range' ? input : undefined
+}
+let rangeDrag: { input: HTMLInputElement; pointerId: number } | undefined
+function beginRangeDrag(event: PointerEvent) {
+  const input = rangeInput(event)
+  if (input && event.isPrimary && event.button === 0) {
+    history.endCoalescing()
+    rangeDrag = { input, pointerId: event.pointerId }
+  }
+}
+function finishRangeDrag(event: Event) {
+  if (!rangeDrag || (event instanceof PointerEvent && event.pointerId !== rangeDrag.pointerId)) {
+    return
+  }
+  if (event.type === 'change' && event.target !== rangeDrag.input) {
+    return
+  }
+  rangeDrag = undefined
+  history.endCoalescing()
+}
+function blurRange(event: FocusEvent) {
+  if (rangeInput(event) && (!rangeDrag || event.target === rangeDrag.input)) {
+    rangeDrag = undefined
+    history.endCoalescing()
+  }
+}
+const editRange: EditCanvasRange = (event, target, field) => {
+  const input = event.currentTarget as HTMLInputElement
+  history.coalesce(
+    input,
+    () => {
+      target[field] = input.valueAsNumber
+    },
+    input === rangeDrag?.input ? Infinity : undefined,
+  )
+}
+onMounted(() => {
+  window.addEventListener('pointerup', finishRangeDrag, true)
+  window.addEventListener('pointercancel', finishRangeDrag, true)
+  window.addEventListener('blur', finishRangeDrag)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerup', finishRangeDrag, true)
+  window.removeEventListener('pointercancel', finishRangeDrag, true)
+  window.removeEventListener('blur', finishRangeDrag)
+  history.endCoalescing()
+  history.setGroup(false)
+})
 const historyBusy = computed(
   () => editingGroup.value || props.session.operations.some((node) => runningCards.has(node)),
 )
@@ -188,6 +268,7 @@ function travelHistory(forward: boolean) {
     return false
   }
   toolbarRef.value?.closeTool()
+  activeWireEditor.value = null
   focusViewport()
   return true
 }
@@ -196,6 +277,8 @@ const {
   loading,
   error,
   refreshGallery,
+  versionedAsset,
+  galleryRevision,
   displayedAssets,
   hasMore: galleryHasMore,
   totalCount: galleryTotalCount,
@@ -225,21 +308,16 @@ const {
 )
 
 const sourceLoading = computed(() =>
-  browsingGallery.value ? loading.value : loadingFavorites.value,
+  materialSource.value === 'gallery' ? loading.value : loadingFavorites.value,
 )
-const sourceError = computed(() => (browsingGallery.value ? error.value : favoritesError.value))
+const sourceError = computed(() =>
+  materialSource.value === 'gallery' ? error.value : favoritesError.value,
+)
 const sourceHasItems = computed(() =>
-  browsingGallery.value ? !!displayedAssets.value.length : !!displayedFavorites.value.length,
+  materialSource.value === 'gallery'
+    ? !!displayedAssets.value.length
+    : !!displayedFavorites.value.length,
 )
-const sourceHasMore = computed(() =>
-  browsingGallery.value ? galleryHasMore.value : favoritesHasMore.value,
-)
-const sourceCountText = computed(() =>
-  browsingGallery.value
-    ? `已加载 ${displayedAssets.value.length} / ${galleryTotalCount.value} 张`
-    : `已加载 ${displayedFavorites.value.length} / ${favoritesTotalCount.value} 项`,
-)
-
 const visibleOperations = computed(() =>
   props.session.operations.flatMap((node) => {
     const bounds = getImageBounds(node)
@@ -252,25 +330,17 @@ const visibleOperations = computed(() =>
   }),
 )
 
-const galleryScrollTop = ref(0)
-
-watch(collection, () => {
-  galleryScrollTop.value = 0
-})
-
+const galleryRowHeight = ref(88)
+const galleryBodyHeight = ref(600)
 const visibleGalleryAssets = computed(() => {
   if (!browsingGallery.value) {
     return []
   }
-  const startRow = Math.max(0, Math.floor(galleryScrollTop.value / 88) - 4)
-  const startIndex = startRow * 3
-  return displayedAssets.value.slice(startIndex, startIndex + 96)
+  const firstRow = Math.max(0, Math.floor(materialView.scroll.gallery / galleryRowHeight.value) - 2)
+  const rows = Math.ceil(galleryBodyHeight.value / galleryRowHeight.value) + 5
+  return displayedAssets.value.slice(firstRow * 3, (firstRow + rows) * 3)
 })
 
-const { previewFor } = useCanvasPreviews(() => [
-  ...(toolbarRef.value?.historyAssets ?? []),
-  ...visibleGalleryAssets.value,
-])
 const zoomPercent = computed(() => `${Math.round(zoom.value * 100)}%`)
 const zoomRange = `${MIN_CANVAS_ZOOM * 100}%～${MAX_CANVAS_ZOOM * 100}%`
 
@@ -283,6 +353,9 @@ const canvasCountLabel = computed(() => {
   return `${imageCount} 图 · ${operationCount} 盒`
 })
 
+const removalLockReason = computed(() =>
+  canvasNodeRemovalLockReason(props.session, props.session.selectedId),
+)
 const selectedTarget = computed<SelectedCanvasTarget | null>(() => {
   const selectedId = props.session.selectedId
   if (selectedId === null) {
@@ -320,6 +393,15 @@ const activeWireNode = computed(() =>
     : null,
 )
 
+watch(
+  () => activeWireNode.value && runningCards.has(activeWireNode.value),
+  (running) => {
+    if (running) {
+      closeWireEditor()
+    }
+  },
+)
+
 const pointerPosition = ref<CanvasPoint>()
 const visiblePorts = computed(() => [
   ...visibleImages.value.map(({ image, bounds }) => ({ id: image.id, box: image, bounds })),
@@ -345,58 +427,31 @@ function facingSide(from: CanvasBox, to: CanvasBox): PortSide {
   return to.x + to.width / 2 >= from.x + from.width / 2 ? 'right' : 'left'
 }
 
-function buildCurve(
-  start: CanvasPoint,
-  startSide: PortSide,
-  end: CanvasPoint,
-  endSide: PortSide,
-  bow = 0,
-) {
-  const { x: startX, y: startY } = start
-  const { x: endX, y: endY } = end
-  const dx = Math.abs(endX - startX)
-  const dy = Math.abs(endY - startY)
-  const controlOffset = Math.max(48, Math.min(168, dx * 0.45 + dy * 0.14))
-  const c1x = startSide === 'right' ? startX + controlOffset : startX - controlOffset
-  const c2x = endSide === 'left' ? endX - controlOffset : endX + controlOffset
-  const path = `M ${startX} ${startY} C ${c1x} ${startY + bow}, ${c2x} ${endY + bow}, ${endX} ${endY}`
-  return {
-    path,
-    midX: (startX + 3 * c1x + 3 * c2x + endX) / 8,
-    midY: (startY + endY) / 2 + 0.75 * bow,
-  }
-}
-
 function connectBoxes(fromBox: CanvasBox, toBox: CanvasBox, bow = 0) {
   const side = facingSide(fromBox, toBox)
-  const endSide = side === 'left' ? 'right' : 'left'
+  const endSide: PortSide = side === 'left' ? 'right' : 'left'
   const fromBounds = getImageBounds(fromBox)
   const toBounds = getImageBounds(toBox)
-  return buildCurve(edgePoint(fromBounds, side), side, edgePoint(toBounds, endSide), endSide, bow)
+  return {
+    ...buildCurve(edgePoint(fromBounds, side), side, edgePoint(toBounds, endSide), endSide, bow),
+    side,
+    endSide,
+  }
 }
 
 const workflowConnections = computed(() => {
   const imagesById = new Map(props.session.images.map((image) => [image.id, image]))
   const referenceSource = referenceSourceLookup(props.session.images)
   const opsById = new Map(props.session.operations.map((node) => [node.id, node]))
-  const selectedId = props.session.selectedId
   const pairs = new Map<string, WorkflowConnection[]>()
   function addConnection(
     node: CanvasOperation,
     image: CanvasImage,
-    output: boolean,
-    edge: Pick<WorkflowConnection, 'id' | 'tone' | 'label' | 'role'>,
+    edge: Pick<WorkflowConnection, 'id' | 'label' | 'role'>,
   ) {
     const key = `${node.id}:${image.id}`
     const pair = pairs.get(key) ?? []
-    pair.push({
-      ...edge,
-      from: output ? node : image,
-      to: output ? image : node,
-      imageId: image.id,
-      operationId: node.id,
-      active: selectedId === image.id || selectedId === node.id,
-    })
+    pair.push({ ...edge, node, image })
     pairs.set(key, pair)
   }
 
@@ -406,9 +461,8 @@ const workflowConnections = computed(() => {
       if (source) {
         const isImg2Img = isGenerateKind(node.kind)
         const role: CanvasWireRole = isImg2Img ? 'img2img' : 'source'
-        addConnection(node, source, false, {
+        addConnection(node, source, {
           id: `src-${source.id}-${node.id}`,
-          tone: isImg2Img ? 'pink' : 'neutral',
           label: isImg2Img ? `图生图 · ${node.strength.toFixed(2)}` : '底图',
           role,
         })
@@ -421,9 +475,8 @@ const workflowConnections = computed(() => {
       if (!source) {
         return
       }
-      addConnection(node, source, false, {
+      addConnection(node, source, {
         id: `prec-${source.id}-${node.id}-${index}`,
-        tone: 'blue',
         label: `精确参考 · ${REFERENCE_LABELS[entry.mode]}`,
         role: 'precise',
       })
@@ -435,9 +488,8 @@ const workflowConnections = computed(() => {
       if (!source) {
         return
       }
-      addConnection(node, source, false, {
+      addConnection(node, source, {
         id: `vibe-${source.id}-${node.id}-${index}`,
-        tone: 'amber',
         label: `Vibe · ${entry.strength.toFixed(2)}`,
         role: 'vibe',
       })
@@ -452,9 +504,10 @@ const workflowConnections = computed(() => {
     if (!producer) {
       continue
     }
-    addConnection(producer, image, true, {
+    addConnection(producer, image, {
       id: `res-${producer.id}-${image.id}`,
-      tone: 'neutral',
+      role: 'output',
+      label: '操作卡输出',
     })
   }
 
@@ -463,15 +516,179 @@ const workflowConnections = computed(() => {
   )
 })
 
-const workflowEdges = computed(() => {
-  if (wireDrag.value) {
-    return []
+const sharedReferences = computed(() => publicReferenceBadges(workflowConnections.value))
+
+const visibleNodeAssets = computed(() => {
+  const assets: CanvasGalleryAsset[] = []
+  for (const { image, bounds } of visibleImages.value) {
+    if (image.asset.kind === 'gallery' && fitsCanvasThumbnail(bounds.width, bounds.height)) {
+      assets.push(image.asset)
+    }
   }
-  return workflowConnections.value.map((edge) => ({
-    ...edge,
-    ...connectBoxes(edge.from, edge.to, edge.bow),
-  }))
+  for (const { node, bounds } of visibleOperations.value) {
+    for (const badge of sharedReferences.value.byCard.get(node.id) ?? []) {
+      if (badge.image.asset.kind === 'gallery') {
+        assets.push(badge.image.asset)
+      }
+    }
+    if (!fitsCanvasThumbnail(bounds.width, bounds.height)) {
+      continue
+    }
+    if (node.outputMode !== 'branch') {
+      const output = activeOperationOutput(node, allOperationOutputs(props.session, node))
+      if (output) {
+        assets.push(output.asset)
+        continue
+      }
+    }
+    const source = props.session.images.find((image) => image.id === node.sourceId)?.asset
+    if (source?.kind === 'gallery') {
+      assets.push(source)
+    }
+  }
+  return assets
 })
+const { previewFor: cachedPreview } = useCanvasPreviews(
+  () =>
+    [
+      ...visibleGalleryAssets.value,
+      ...(toolbarRef.value?.historyAssets ?? []),
+      ...visibleNodeAssets.value,
+    ].map(versionedAsset),
+  refreshGallery,
+)
+function previewFor(asset: CanvasGalleryAsset) {
+  return cachedPreview(versionedAsset(asset))
+}
+
+const positionedEdges = computed(() =>
+  workflowConnections.value.map((edge) => {
+    const curve =
+      edge.role === 'output'
+        ? connectBoxes(edge.node, edge.image, edge.bow)
+        : connectBoxes(edge.image, edge.node, edge.bow)
+    return { ...edge, ...curve }
+  }),
+)
+
+function isEditedWire(edge: WorkflowConnection) {
+  const editor = activeWireEditor.value
+  return (
+    editor?.imageId === edge.image.id &&
+    editor.operationId === edge.node.id &&
+    editor.role === edge.role
+  )
+}
+
+function touchesNode(edge: WorkflowConnection, id?: number | null) {
+  return edge.image.id === id || edge.node.id === id
+}
+
+function previewTarget(target: EventTarget | null) {
+  return target instanceof Element
+    ? target.closest<HTMLElement>('[data-wire-preview], [data-port-node]')
+    : null
+}
+
+function hoverWireTarget(target: EventTarget | null) {
+  const element = previewTarget(target)
+  hoveredWireId.value = element?.dataset.wirePreview
+  hoveredPortNode.value = element?.dataset.portNode ? Number(element.dataset.portNode) : undefined
+}
+
+const wireLayout = computed(() => {
+  const edges = []
+  const ports = new Map<string, JumpPort>()
+  const drag = wireDrag.value
+  for (const edge of positionedEdges.value) {
+    const shared = sharedReferences.value.ids.has(edge.id)
+    const preview = hoveredWireId.value === edge.id || focusedWireId.value === edge.id
+    const active =
+      touchesNode(edge, props.session.selectedId) ||
+      isEditedWire(edge) ||
+      touchesNode(edge, drag?.origin.id) ||
+      touchesNode(edge, drag?.target?.id) ||
+      (!shared && touchesNode(edge, hoveredPortNode.value))
+    if (active || (shared && preview)) {
+      edges.push({ ...edge, active: true })
+      continue
+    }
+    if (shared) {
+      continue
+    }
+    const startVisible = visiblePort(edge.startX, edge.startY, size)
+    const endVisible = visiblePort(edge.endX, edge.endY, size)
+    if (!startVisible && !endVisible) {
+      continue
+    }
+    const long = Math.hypot(edge.endX - edge.startX, edge.endY - edge.startY) > LONG_WIRE_PX
+    if (drag || (startVisible && endVisible && !long)) {
+      edges.push({ ...edge, active: preview })
+      continue
+    }
+    // 预览期间保留端口按钮及其键盘焦点，点击仍能沿同一条线跳转。
+    if (preview) {
+      edges.push({ ...edge, active: true })
+    }
+    const output = edge.role === 'output'
+    const source = output ? edge.node : edge.image
+    const target = output ? edge.image : edge.node
+    if (startVisible) {
+      appendJumpStub(ports, source, edge.side, edge.startX, edge.startY, {
+        edge,
+        target,
+        label: `→ ${output ? '图' : '卡'}#${target.id}`,
+      })
+    }
+    if (endVisible) {
+      appendJumpStub(ports, target, edge.endSide, edge.endX, edge.endY, {
+        edge,
+        target: source,
+        label: `← ${output ? '卡' : '图'}#${source.id}`,
+      })
+    }
+  }
+  return { edges, ports: [...ports.values()] }
+})
+
+const workflowEdges = computed(() => wireLayout.value.edges)
+
+const WIRE_FLOW_PALETTES: Record<CanvasWireRole | 'output', readonly [string, string]> = {
+  source: ['#f0518a', '#ff8fb7'],
+  img2img: ['#f0518a', '#ff8fb7'],
+  precise: ['#3b82f6', '#7dd3fc'],
+  vibe: ['#d97706', '#fbbf24'],
+  output: ['#1f9d68', '#5eead4'],
+}
+
+const highlightedWorkflowEdges = computed(() => workflowEdges.value.filter((edge) => edge.active))
+
+function wireFlowGradientId(edgeId: string) {
+  return `${wireGradientPrefix}-${edgeId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+}
+
+function wireFlowStops(role: CanvasWireRole | 'output') {
+  return WIRE_FLOW_PALETTES[role]
+}
+
+function wireFlowVector(edge: (typeof workflowEdges.value)[number]) {
+  const dx = edge.endX - edge.startX
+  const dy = edge.endY - edge.startY
+  if (Math.hypot(dx, dy) < 1) {
+    return { x2: edge.startX + 1, y2: edge.startY, shift: '1 0' }
+  }
+  return { x2: edge.endX, y2: edge.endY, shift: `${dx} ${dy}` }
+}
+
+function wireHint(edge: WorkflowConnection) {
+  if (edge.role === 'output') {
+    return `操作卡 #${edge.node.id} → 结果图 #${edge.image.id} · 只读来源`
+  }
+  if (runningCards.has(edge.node)) {
+    return `${edge.label} · 操作卡运行中`
+  }
+  return `${edge.label} · 点击配置 · Alt+点击断开`
+}
 
 function operationAspectRatio(node: CanvasOperation) {
   const source = props.session.images.find((image) => image.id === node.sourceId)
@@ -518,12 +735,11 @@ const wirePreviewPath = computed(() => {
   }
   const bounds = getImageBounds(drag.origin)
   const start = edgePoint(bounds, drag.side)
-  if (drag.target && drag.targetSide) {
-    const end = edgePoint(getImageBounds(drag.target), drag.targetSide)
-    return buildCurve(start, drag.side, end, drag.targetSide).path
-  }
-  const freeSide = drag.pointer.x >= start.x ? 'left' : 'right'
-  return buildCurve(start, drag.side, drag.pointer, freeSide).path
+  const endSide = drag.targetSide ?? (drag.pointer.x >= start.x ? 'left' : 'right')
+  const end = drag.target ? edgePoint(getImageBounds(drag.target), endSide) : drag.pointer
+  return 'asset' in drag.origin
+    ? buildCurve(start, drag.side, end, endSide).path
+    : buildCurve(end, endSide, start, drag.side).path
 })
 
 function localViewportPoint(clientX: number, clientY: number): CanvasPoint {
@@ -535,6 +751,7 @@ function localViewportPoint(clientX: number, clientY: number): CanvasPoint {
 }
 
 function trackCanvasPointer(event: PointerEvent) {
+  altPressed.value = event.altKey
   trackGesture(event)
   if (!wireDrag.value) {
     pointerPosition.value = gestureType.value
@@ -687,17 +904,52 @@ function startWire(
   window.addEventListener('blur', cancelWireDrag)
 }
 
-function openWireEditor(edge: WorkflowConnection & { midX: number; midY: number }) {
-  if (!edge.imageId || !edge.operationId || !edge.role) {
+function activateWire(
+  event: MouseEvent | KeyboardEvent,
+  edge: (typeof workflowEdges.value)[number],
+) {
+  if (edge.role === 'output' || runningCards.has(edge.node) || wireDrag.value) {
     return
   }
-  activeWireEditor.value = {
-    imageId: edge.imageId,
-    operationId: edge.operationId,
-    role: edge.role,
-    x: edge.midX,
-    y: edge.midY,
+  if (event.altKey) {
+    disconnectWire(edge)
+    return
   }
+  const { image, node, role } = edge
+  if (activeWireEditor.value && !isEditedWire(edge)) {
+    activeWireEditor.value = null
+  }
+  const point =
+    event instanceof MouseEvent && event.detail
+      ? localViewportPoint(event.clientX, event.clientY)
+      : {
+          x: edge.midX,
+          y: edge.midY,
+        }
+  activeWireEditor.value = { imageId: image.id, operationId: node.id, role, ...point }
+  nextTick(() => wireEditorPanel.value?.focusEditor()).catch(reportError)
+}
+
+function disconnectWire(edge: WorkflowConnection) {
+  const { image, node, role } = edge
+  if (role === 'output' || runningCards.has(node)) {
+    return
+  }
+  history.transaction(() => disconnectImageFromOperation(node, image, role))
+  if (isEditedWire(edge)) {
+    closeWireEditor()
+  }
+  hoveredWireId.value = undefined
+  focusedWireId.value = undefined
+}
+
+function locateWireNode(box: CanvasBox) {
+  activeWireEditor.value = null
+  hoveredWireId.value = undefined
+  focusViewport()
+  selectImage(box)
+  centerOn({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, !prefersReducedMotion.value)
+  highlightLocated(box.id)
 }
 
 function placeOperation(
@@ -972,18 +1224,33 @@ function favoritePreview(url?: string): CanvasPreview {
   return url ? { state: 'ready', url } : { state: 'failed' }
 }
 
+function originalPreview(asset: CanvasGalleryAsset): CanvasPreview {
+  const url = new URL(canvasImageUrl(versionedAsset(asset)))
+  if (galleryRevision.value) {
+    url.searchParams.set('revision', String(galleryRevision.value))
+  }
+  return { state: 'ready', url: url.href }
+}
+
 function imagePreview(asset: CanvasAsset) {
   return asset.kind === 'favorite'
     ? favoritePreview(favoriteUrlFor(asset.favoriteId))
-    : { state: 'ready' as const, url: canvasImageUrl(asset) }
+    : (previewFor(asset) ?? originalPreview(asset))
 }
 
-function operationSourcePreview(node: CanvasOperation) {
+function nodePreview(asset: CanvasAsset, bounds: { width: number; height: number }) {
+  if (asset.kind === 'gallery' && !fitsCanvasThumbnail(bounds.width, bounds.height)) {
+    return originalPreview(asset)
+  }
+  return imagePreview(asset)
+}
+
+function operationSourcePreview(node: CanvasOperation, bounds: { width: number; height: number }) {
   if (node.sourceId === null) {
     return undefined
   }
   const source = props.session.images.find((image) => image.id === node.sourceId)
-  return source ? imagePreview(source.asset) : undefined
+  return source ? nodePreview(source.asset, bounds) : undefined
 }
 
 watch(
@@ -1005,25 +1272,47 @@ function toggleGallery() {
   galleryOpen.value = !galleryOpen.value
 }
 
-function onGalleryScroll(event: Event) {
-  const container = event.currentTarget as HTMLElement
-  if (browsingGallery.value) {
-    galleryScrollTop.value = container.scrollTop
-  }
-  if (container.scrollHeight - container.scrollTop - container.clientHeight < 140) {
-    if (browsingGallery.value) {
-      loadMoreGallery()
-    } else {
-      loadMoreFavorites()
+watch(
+  [galleryOpen, materialSource, galleryBody, favoritesBody, collection, sourceHasItems],
+  ([open, source], _previous, onCleanup) => {
+    const container = source === 'gallery' ? galleryBody.value : favoritesBody.value
+    if (!open || !container || !sourceHasItems.value) {
+      return
     }
-  }
-}
+    container.scrollTop = materialView.scroll[source]
+    const onScroll = () => {
+      if (!container.clientHeight) {
+        return
+      }
+      materialView.scroll[source] = container.scrollTop
+      if (container.scrollHeight - container.scrollTop - container.clientHeight < 140) {
+        if (source === 'gallery') {
+          loadMoreGallery()
+        } else {
+          loadMoreFavorites()
+        }
+      }
+    }
+    container.addEventListener('scroll', onScroll, { passive: true })
+    onCleanup(() => container.removeEventListener('scroll', onScroll))
+    if (source === 'gallery') {
+      const observer = new ResizeObserver(([entry]) => {
+        // Three square columns with 8px gaps in .canvas-gallery-grid.
+        galleryRowHeight.value = Math.max(1, (entry.contentRect.width + 8) / 3)
+        galleryBodyHeight.value = entry.contentRect.height
+      })
+      observer.observe(container)
+      onCleanup(() => observer.disconnect())
+    }
+  },
+  { flush: 'post' },
+)
 
 function refreshMaterials() {
   if (browsingGallery.value) {
-    void refreshGallery().catch(reportError)
+    refreshGallery()
   } else {
-    void refreshFavorites().catch(reportError)
+    refreshFavorites()
   }
 }
 
@@ -1316,7 +1605,7 @@ function nudgeSelection(event: KeyboardEvent) {
   const box = target.kind === 'image' ? target.image : target.node
   event.preventDefault()
   event.stopPropagation()
-  nudgeBox(box, direction, event.shiftKey)
+  history.coalesce(box.id, () => nudgeBox(box, direction, event.shiftKey))
 }
 
 function nudgeBox(box: CanvasBox, direction: CanvasPoint, large = false) {
@@ -1645,11 +1934,8 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
     shortcut: 'Delete',
     danger: true,
     run: removeSelected,
-    disabled: session.operations.some(
-      (node) =>
-        runningCards.has(node) &&
-        (node.id === session.selectedId || node.sourceId === session.selectedId),
-    ),
+    disabled: !!removalLockReason.value,
+    title: removalLockReason.value,
   }
   const fileItem = (
     action: 'copy' | 'save' | 'reveal',
@@ -1752,13 +2038,18 @@ function handleCanvasShortcut(event: KeyboardEvent) {
   let shortcut: string
   if ((event.ctrlKey || event.metaKey) && ['c', 'd', 'v'].includes(event.key.toLowerCase())) {
     shortcut = 'Ctrl+' + (event.shiftKey ? 'Shift+' : '') + event.key.toUpperCase()
-  } else if (event.key === 'Delete' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+  } else if (
+    ['Delete', 'Backspace'].includes(event.key) &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey
+  ) {
     shortcut = 'Delete'
   } else {
     return
   }
   const item = menuGroups.value.flat().find((entry) => entry.shortcut === shortcut)
-  if (!item?.run || item.disabled) {
+  if (!item?.run || (item.disabled && shortcut !== 'Delete')) {
     return
   }
   event.preventDefault()
@@ -1769,8 +2060,26 @@ function handleCanvasShortcut(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', handleCanvasShortcut, true))
-onBeforeUnmount(() => window.removeEventListener('keydown', handleCanvasShortcut, true))
+function trackAltKey(event: KeyboardEvent) {
+  altPressed.value = event.altKey
+}
+
+function resetAltKey() {
+  altPressed.value = false
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleCanvasShortcut, true)
+  window.addEventListener('keydown', trackAltKey, true)
+  window.addEventListener('keyup', trackAltKey, true)
+  window.addEventListener('blur', resetAltKey)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleCanvasShortcut, true)
+  window.removeEventListener('keydown', trackAltKey, true)
+  window.removeEventListener('keyup', trackAltKey, true)
+  window.removeEventListener('blur', resetAltKey)
+})
 
 function handleEscape(event: KeyboardEvent) {
   if (activeCanvasDrag.value) {
@@ -1812,10 +2121,12 @@ onBeforeUnmount(() => {
   >
     <Transition name="canvas-drawer">
       <aside
-        v-if="galleryOpen"
+        v-if="materialView.opened"
+        v-show="galleryOpen"
         :id="galleryId"
         ref="galleryPanel"
         class="canvas-gallery"
+        :inert="!galleryOpen"
         :aria-labelledby="galleryTitleId"
       >
         <header class="canvas-gallery-header">
@@ -1827,6 +2138,18 @@ onBeforeUnmount(() => {
             素材库
           </h2>
           <div class="canvas-gallery-header-actions">
+            <button
+              class="icon-btn sm"
+              type="button"
+              aria-label="刷新素材"
+              title="刷新素材"
+              @click="refreshMaterials"
+            >
+              <Icon
+                name="refresh"
+                :size="15"
+              />
+            </button>
             <button
               class="icon-btn sm"
               type="button"
@@ -1880,147 +2203,167 @@ onBeforeUnmount(() => {
               收藏方案
             </button>
           </div>
-          <ThemeSelect
-            v-if="browsingGallery"
-            :model-value="collection"
-            :options="collectionOptions"
-            aria-label="选择图集"
-            compact
-            @update:model-value="selectCollection"
-          />
+          <div
+            v-show="materialSource === 'gallery'"
+            class="canvas-gallery-filter"
+          >
+            <ThemeSelect
+              :model-value="collection"
+              :options="collectionOptions"
+              :disabled="!browsingGallery"
+              aria-label="选择图集"
+              compact
+              @update:model-value="selectCollection"
+            />
+          </div>
         </div>
 
         <div
-          class="canvas-gallery-body"
-          @scroll="onGalleryScroll"
+          v-if="sourceError"
+          class="canvas-gallery-message canvas-gallery-error"
+          role="alert"
         >
-          <div
-            v-if="sourceError"
-            class="canvas-gallery-message canvas-gallery-error"
-            role="alert"
+          <p>{{ sourceError }}</p>
+          <button
+            class="btn small"
+            type="button"
+            @click="refreshMaterials"
           >
-            <p>{{ sourceError }}</p>
+            重试
+          </button>
+        </div>
+        <p
+          v-else-if="sourceLoading && !sourceHasItems"
+          class="canvas-gallery-message"
+          role="status"
+        >
+          正在读取素材…
+        </p>
+        <p
+          v-else-if="!sourceHasItems"
+          class="canvas-gallery-message"
+        >
+          {{ materialSource === 'gallery' ? '这个图集还没有图片' : '还没有收藏方案' }}
+        </p>
+        <div
+          v-if="materialView.visited.gallery"
+          v-show="materialSource === 'gallery'"
+          ref="galleryBody"
+          class="canvas-gallery-body"
+        >
+          <div class="canvas-gallery-grid">
             <button
-              class="btn small"
+              v-for="(asset, index) in displayedAssets"
+              :key="asset.name"
               type="button"
-              @click="refreshMaterials"
+              class="canvas-gallery-image"
+              draggable="true"
+              :aria-label="`点击或拖入第 ${index + 1} 张图片到画布`"
+              :title="asset.name + '（点击或拖入画布）'"
+              :disabled="previewFor(asset)?.state === 'failed'"
+              @dragstart="dragGalleryAsset($event, asset)"
+              @click="placeImage(asset)"
             >
-              重试
+              <CanvasThumbnail :preview="previewFor(asset)" />
+              <span class="canvas-gallery-add">
+                <Icon
+                  name="plus"
+                  :size="14"
+                />
+              </span>
             </button>
           </div>
           <p
-            v-else-if="sourceLoading && !sourceHasItems"
-            class="canvas-gallery-message"
-            role="status"
+            v-if="displayedAssets.length"
+            class="canvas-gallery-scroll-hint"
           >
-            正在读取素材…
+            已加载 {{ displayedAssets.length }} / {{ galleryTotalCount }} 张{{
+              galleryHasMore ? ' · 向下滚动加载更多' : ''
+            }}
           </p>
-          <p
-            v-else-if="!sourceHasItems"
-            class="canvas-gallery-message"
-          >
-            {{ browsingGallery ? '这个图集还没有图片' : '还没有收藏方案' }}
-          </p>
-          <template v-else-if="browsingGallery">
-            <div class="canvas-gallery-grid">
-              <button
-                v-for="(asset, index) in displayedAssets"
-                :key="asset.name"
-                type="button"
-                class="canvas-gallery-image"
-                draggable="true"
-                :aria-label="`点击或拖入第 ${index + 1} 张图片到画布`"
-                :title="asset.name + '（点击或拖入画布）'"
-                :disabled="previewFor(asset)?.state === 'failed'"
-                @dragstart="dragGalleryAsset($event, asset)"
-                @click="placeImage(asset)"
-              >
-                <CanvasThumbnail :preview="previewFor(asset)" />
-                <span class="canvas-gallery-add">
-                  <Icon
-                    name="plus"
-                    :size="14"
-                  />
-                </span>
-              </button>
-            </div>
-            <p class="canvas-gallery-scroll-hint">
-              {{ sourceHasMore ? `${sourceCountText} · 向下滚动加载更多` : sourceCountText }}
-            </p>
-          </template>
-          <template v-else>
-            <div class="canvas-favorite-list">
-              <button
-                v-for="material in displayedFavorites"
-                :key="material.asset.favoriteId"
-                class="canvas-favorite"
-                type="button"
-                draggable="true"
-                :title="material.asset.label + '（可拖入画布）'"
-                :aria-pressed="selectedFavorite?.asset.favoriteId === material.asset.favoriteId"
-                @dragstart="dragFavoriteMaterial($event, material)"
-                @click="selectFavorite(material.asset.favoriteId)"
-              >
-                <span class="canvas-favorite-preview">
-                  <CanvasThumbnail
-                    v-if="material.thumbnail"
-                    :preview="favoritePreview(material.thumbnail)"
-                  />
-                  <Icon
-                    v-else
-                    name="file"
-                    :size="16"
-                  />
-                </span>
-                <span class="canvas-favorite-name">{{ material.asset.label }}</span>
-              </button>
-            </div>
-            <p class="canvas-gallery-scroll-hint">
-              {{ sourceHasMore ? `${sourceCountText} · 向下滚动加载更多` : sourceCountText }}
-            </p>
-            <section
-              v-if="selectedFavorite"
-              class="canvas-favorite-detail"
-              aria-label="收藏方案详情"
+        </div>
+        <div
+          v-if="materialView.visited.favorites"
+          v-show="materialSource === 'favorites'"
+          ref="favoritesBody"
+          class="canvas-gallery-body"
+        >
+          <div class="canvas-favorite-list">
+            <button
+              v-for="material in displayedFavorites"
+              :key="material.asset.favoriteId"
+              class="canvas-favorite"
+              type="button"
+              draggable="true"
+              :title="material.asset.label + '（可拖入画布）'"
+              :aria-pressed="selectedFavorite?.asset.favoriteId === material.asset.favoriteId"
+              @dragstart="dragFavoriteMaterial($event, material)"
+              @click="selectFavorite(material.asset.favoriteId)"
             >
-              <h3>主提示词</h3>
-              <p class="canvas-favorite-prompt">
-                {{ selectedFavorite.prompt || '这个方案的主提示词为空' }}
-              </p>
-              <div class="canvas-favorite-actions">
-                <button
-                  v-if="selectedFavorite.request"
-                  class="btn small accent"
-                  type="button"
-                  @click="placeOperation('generate', undefined, selectedFavorite.request)"
-                >
-                  <Icon
-                    name="generate"
-                    :size="14"
-                  />
-                  创建生图盒
-                </button>
-                <button
-                  v-if="selectedFavorite.imageUrl"
-                  class="btn small"
-                  type="button"
-                  @click="placeFavorite"
-                >
-                  <Icon
-                    name="plus"
-                    :size="14"
-                  />
-                  放入画布
-                </button>
-              </div>
-              <p
-                v-if="!selectedFavorite.imageUrl"
-                class="canvas-favorite-note"
+              <span class="canvas-favorite-preview">
+                <CanvasThumbnail
+                  v-if="material.thumbnail"
+                  :preview="favoritePreview(material.thumbnail)"
+                />
+                <Icon
+                  v-else
+                  name="file"
+                  :size="16"
+                />
+              </span>
+              <span class="canvas-favorite-name">{{ material.asset.label }}</span>
+            </button>
+          </div>
+          <p
+            v-if="displayedFavorites.length"
+            class="canvas-gallery-scroll-hint"
+          >
+            已加载 {{ displayedFavorites.length }} / {{ favoritesTotalCount }} 项{{
+              favoritesHasMore ? ' · 向下滚动加载更多' : ''
+            }}
+          </p>
+          <section
+            v-if="selectedFavorite"
+            class="canvas-favorite-detail"
+            aria-label="收藏方案详情"
+          >
+            <h3>主提示词</h3>
+            <p class="canvas-favorite-prompt">
+              {{ selectedFavorite.prompt || '这个方案的主提示词为空' }}
+            </p>
+            <div class="canvas-favorite-actions">
+              <button
+                v-if="selectedFavorite.request"
+                class="btn small accent"
+                type="button"
+                @click="placeOperation('generate', undefined, selectedFavorite.request)"
               >
-                此收藏没有可用的图片预览。
-              </p>
-            </section>
-          </template>
+                <Icon
+                  name="generate"
+                  :size="14"
+                />
+                创建生图盒
+              </button>
+              <button
+                v-if="selectedFavorite.imageUrl"
+                class="btn small"
+                type="button"
+                @click="placeFavorite"
+              >
+                <Icon
+                  name="plus"
+                  :size="14"
+                />
+                放入画布
+              </button>
+            </div>
+            <p
+              v-if="!selectedFavorite.imageUrl"
+              class="canvas-favorite-note"
+            >
+              此收藏没有可用的图片预览。
+            </p>
+          </section>
         </div>
       </aside>
     </Transition>
@@ -2033,6 +2376,7 @@ onBeforeUnmount(() => {
           'is-panning': gestureType === 'pan',
           'is-moving': gestureType === 'move',
           'is-wiring': Boolean(wireDrag),
+          'has-alt-key': altPressed,
         }"
         :style="canvasBackground"
         tabindex="0"
@@ -2041,16 +2385,21 @@ onBeforeUnmount(() => {
         @contextmenu.prevent="openCanvasMenu"
         @dragover.prevent
         @drop.prevent="dropOnCanvas"
+        @pointerdown.capture="beginRangeDrag"
+        @change="finishRangeDrag"
+        @focusout="blurRange"
         @pointerdown="handleViewportPointerDown"
         @pointermove="trackCanvasPointer"
+        @pointerover="hoverWireTarget($event.target)"
+        @pointerout="hoverWireTarget($event.relatedTarget)"
+        @focusin="focusedWireId = previewTarget($event.target)?.dataset.wirePreview"
+        @focusout.capture="focusedWireId = undefined"
         @pointerleave="pointerPosition = undefined"
         @pointerup="finishGesture"
         @pointercancel="cancelGesture"
         @lostpointercapture="cancelGesture"
         @wheel.prevent="zoomAtPointer"
         @keydown.self="nudgeSelection"
-        @keydown.delete.self.stop.prevent="removeSelected"
-        @keydown.backspace.self.stop.prevent="removeSelected"
       >
         <svg
           v-if="snapGuides.length"
@@ -2066,15 +2415,123 @@ onBeforeUnmount(() => {
         <svg
           v-if="workflowEdges.length || wirePreviewPath"
           class="canvas-relations"
-          aria-hidden="true"
+          aria-label="画布连线"
         >
-          <path
+          <defs v-if="highlightedWorkflowEdges.length && !prefersReducedMotion">
+            <linearGradient
+              v-for="edge in highlightedWorkflowEdges"
+              :id="wireFlowGradientId(edge.id)"
+              :key="edge.id"
+              gradientUnits="userSpaceOnUse"
+              spreadMethod="repeat"
+              :x1="edge.startX"
+              :y1="edge.startY"
+              :x2="wireFlowVector(edge).x2"
+              :y2="wireFlowVector(edge).y2"
+            >
+              <stop
+                offset="0%"
+                :stop-color="wireFlowStops(edge.role)[0]"
+                stop-opacity="0"
+              />
+              <stop
+                offset="36%"
+                :stop-color="wireFlowStops(edge.role)[0]"
+                stop-opacity="0"
+              />
+              <stop
+                offset="43%"
+                :stop-color="wireFlowStops(edge.role)[0]"
+                stop-opacity="0.4"
+              />
+              <stop
+                offset="50%"
+                :stop-color="wireFlowStops(edge.role)[0]"
+                stop-opacity="0.95"
+              />
+              <stop
+                offset="57%"
+                :stop-color="wireFlowStops(edge.role)[1]"
+                stop-opacity="0.88"
+              />
+              <stop
+                offset="64%"
+                :stop-color="wireFlowStops(edge.role)[1]"
+                stop-opacity="0"
+              />
+              <stop
+                offset="100%"
+                :stop-color="wireFlowStops(edge.role)[1]"
+                stop-opacity="0"
+              />
+              <animateTransform
+                attributeName="gradientTransform"
+                type="translate"
+                from="0 0"
+                :to="wireFlowVector(edge).shift"
+                dur="2.4s"
+                repeatCount="indefinite"
+              />
+            </linearGradient>
+          </defs>
+          <g
             v-for="edge in workflowEdges"
             :key="edge.id"
-            class="canvas-relation-path"
-            :class="['tone-' + edge.tone, { active: edge.active }]"
-            :d="edge.path"
-          />
+            :class="[
+              'wire-' + edge.role,
+              {
+                active: edge.active,
+                'can-disconnect': edge.role !== 'output' && !runningCards.has(edge.node),
+              },
+            ]"
+            :data-wire-preview="edge.id"
+          >
+            <path
+              class="canvas-relation-path"
+              :d="edge.path"
+            />
+            <path
+              v-if="edge.active && !prefersReducedMotion"
+              class="canvas-wire-flow"
+              :d="edge.path"
+              :stroke="`url(#${wireFlowGradientId(edge.id)})`"
+              aria-hidden="true"
+            />
+            <path
+              class="canvas-wire-hit"
+              :d="edge.path"
+              :role="edge.role === 'output' ? 'img' : 'button'"
+              :tabindex="edge.role === 'output' || runningCards.has(edge.node) ? undefined : 0"
+              :aria-label="wireHint(edge)"
+              :aria-disabled="edge.role !== 'output' && runningCards.has(edge.node)"
+              @pointerdown.left.stop
+              @click.stop="activateWire($event, edge)"
+              @keydown.enter.stop.prevent="activateWire($event, edge)"
+              @keydown.space.stop.prevent="activateWire($event, edge)"
+            >
+              <title>{{ wireHint(edge) }}</title>
+            </path>
+            <foreignObject
+              v-if="showWireLabels"
+              class="canvas-wire-label"
+              :x="edge.midX - 80"
+              :y="edge.midY - 11"
+              width="160"
+              height="22"
+            >
+              <component
+                :is="edge.role === 'output' ? 'span' : 'button'"
+                class="canvas-wire-pill"
+                :type="edge.role === 'output' ? undefined : 'button'"
+                :disabled="edge.role !== 'output' && runningCards.has(edge.node)"
+                :title="wireHint(edge)"
+                @pointerdown.left.stop
+                @click.stop="activateWire($event, edge)"
+              >
+                {{ edge.label }}
+              </component>
+            </foreignObject>
+          </g>
           <path
             v-if="wirePreviewPath"
             class="canvas-relation-path is-preview"
@@ -2082,19 +2539,28 @@ onBeforeUnmount(() => {
           />
         </svg>
 
-        <button
-          v-for="edge in workflowEdges.filter((item) => item.label)"
-          :key="'lbl-' + edge.id"
-          class="canvas-wire-pill"
-          :class="['tone-' + edge.tone, { active: edge.active }]"
-          type="button"
-          :style="{ left: `${edge.midX}px`, top: `${edge.midY}px` }"
-          title="点击调整连线用途与参数"
-          @pointerdown.stop
-          @click.stop="openWireEditor(edge)"
+        <div
+          v-for="port in wireLayout.ports"
+          :key="port.key"
+          class="canvas-jump-port"
+          :class="{ 'is-left': port.side === 'left' }"
+          :style="jumpPortStyle(port, size, zoom)"
+          @wheel.stop
         >
-          {{ edge.label }}
-        </button>
+          <button
+            v-for="stub in port.stubs"
+            :key="stub.edge.id"
+            type="button"
+            class="canvas-jump-stub"
+            :class="'wire-' + stub.edge.role"
+            :data-wire-preview="stub.edge.id"
+            :title="`${stub.edge.label} · 点击定位 ${stub.label}`"
+            @pointerdown.stop
+            @click.stop="locateWireNode(stub.target)"
+          >
+            {{ stub.label }}
+          </button>
+        </div>
 
         <CanvasPortNode
           v-for="{ image, bounds } in visibleImages"
@@ -2142,7 +2608,7 @@ onBeforeUnmount(() => {
             </span>
             <span class="canvas-image-frame">
               <CanvasThumbnail
-                :preview="imagePreview(image.asset)"
+                :preview="nodePreview(image.asset, bounds)"
                 show-error
               />
             </span>
@@ -2177,8 +2643,10 @@ onBeforeUnmount(() => {
           <CanvasOperationCard
             :node="node"
             :session="session"
-            :source-preview="operationSourcePreview(node)"
-            :image-preview="imagePreview"
+            :source-preview="operationSourcePreview(node, bounds)"
+            :image-preview="(asset) => nodePreview(asset, bounds)"
+            :reference-badges="sharedReferences.byCard.get(node.id)"
+            :badge-preview="imagePreview"
             :selected="node.id === session.selectedId"
             :wire-hovered="wireDrag?.target?.id === node.id"
             :style="{
@@ -2192,6 +2660,8 @@ onBeforeUnmount(() => {
             @nudge="nudgeSelection"
             @select="selectImage(node)"
             @open-primary="openSelectedPrimaryTool(node)"
+            @locate-reference="locateWireNode"
+            @disconnect-reference="disconnectWire"
           />
         </CanvasPortNode>
       </div>
@@ -2209,6 +2679,8 @@ onBeforeUnmount(() => {
             :session="session"
             :title="title"
             :history-preview="previewFor"
+            :removal-lock-reason="removalLockReason"
+            :edit-range="editRange"
             :image-preview="imagePreview"
             @remove="removeSelected"
             @spawn-operation="placeOperation"
@@ -2223,8 +2695,10 @@ onBeforeUnmount(() => {
 
         <CanvasWirePopover
           v-if="activeWireEditor && activeWireImage && activeWireNode"
+          :key="`${activeWireImage.id}:${activeWireNode.id}`"
           ref="wireEditorPanel"
           :editor="activeWireEditor"
+          :edit-range="editRange"
           :image="activeWireImage"
           :node="activeWireNode"
           :viewport-width="size.width"
@@ -2381,6 +2855,18 @@ onBeforeUnmount(() => {
           class="canvas-dock-divider"
           aria-hidden="true"
         />
+        <button
+          type="button"
+          title="显示或隐藏连线标签"
+          aria-label="显示连线标签"
+          :aria-pressed="showWireLabels"
+          @click="showWireLabels = !showWireLabels"
+        >
+          <Icon
+            name="tag"
+            :size="15"
+          />
+        </button>
         <button
           class="canvas-fit"
           type="button"

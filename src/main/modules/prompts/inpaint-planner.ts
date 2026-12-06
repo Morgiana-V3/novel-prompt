@@ -9,7 +9,12 @@ import type {
   InpaintChange,
   InpaintPlan,
 } from '../../../shared/prompts/types'
-import { extractJson, type ChatInputMessage, type ChatPart } from '../../providers/chat/client'
+import {
+  extractJson,
+  paidChatError,
+  type ChatInputMessage,
+  type ChatPart,
+} from '../../providers/chat/client'
 import { prepareInpaint } from '../generation/inpaint'
 import { imagePath } from '../images/access'
 import { composeSkills } from '../skills/service'
@@ -21,7 +26,7 @@ const fields = ['base', 'negative', 'character', 'characterNegative']
 export function normalizePlans(raw: unknown, req: AiInpaintRequest): InpaintPlan[] {
   const plans = (raw as { plans?: unknown })?.plans
   if (!Array.isArray(plans) || plans.length !== req.regions.length) {
-    throw new Error('AI 返回的区域数量不匹配，请重试')
+    throw paidChatError('AI 返回的区域数量不匹配')
   }
   return req.regions.map((region) => {
     const matches = plans.filter((candidate) => candidate?.id === region.id)
@@ -33,7 +38,7 @@ export function normalizePlans(raw: unknown, req: AiInpaintRequest): InpaintPlan
       typeof candidate2.summary !== 'string' ||
       typeof candidate2.warning !== 'string'
     ) {
-      throw new Error('AI 返回的修改方案格式不完整，请重试')
+      throw paidChatError('AI 返回的修改方案格式不完整')
     }
     const seen = new Set<string>()
     const changes: InpaintChange[] = candidate2.changes
@@ -45,7 +50,7 @@ export function normalizePlans(raw: unknown, req: AiInpaintRequest): InpaintPlan
           record.after.length > 30000 ||
           typeof record.reason !== 'string'
         ) {
-          throw new Error('AI 返回了无效的修改字段，请重试')
+          throw paidChatError('AI 返回了无效的修改字段')
         }
         const field = record.field as InpaintChange['field']
         const characterIndex = field.startsWith('character')
@@ -57,11 +62,11 @@ export function normalizePlans(raw: unknown, req: AiInpaintRequest): InpaintPlan
             characterIndex! < 0 ||
             characterIndex! >= req.draft.characters.length)
         ) {
-          throw new Error('AI 返回了不存在的角色，请重试')
+          throw paidChatError('AI 返回了不存在的角色')
         }
         const key = `${field}:${characterIndex}`
         if (seen.has(key)) {
-          throw new Error('AI 对同一字段返回了重复修改，请重试')
+          throw paidChatError('AI 对同一字段返回了重复修改')
         }
         seen.add(key)
         return {

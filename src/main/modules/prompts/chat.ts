@@ -1,8 +1,8 @@
 import {
   AiServiceError,
   hasImages,
+  paidChatError,
   requestChat,
-  VisionUnsupportedError,
   type ChatInputMessage,
   type ChatMessage,
   type ChatOptions,
@@ -22,6 +22,8 @@ interface RoutedChatOptions extends ChatOptions {
   onRoute?: (route: VisionRoute | undefined) => void
 }
 const visionRoutes = new WeakMap<ChatInputMessage[], VisionRoute>()
+// 每个用户任务新建 messages。只有模型明确返回工具调用，才允许同一任务继续发请求。
+const closedTurns = new WeakSet<ChatInputMessage[]>()
 
 /** 这份对话最终如何处理图片；没有图片时为 undefined */
 export const visionRoute = (messages: ChatInputMessage[]) => visionRoutes.get(messages)
@@ -60,9 +62,21 @@ async function send(
   options: RoutedChatOptions,
 ): Promise<ChatMessage> {
   const settings = getSettings()
-  const dispatch = (provider?: ChatOptions['provider']) => {
+  const dispatch = async (provider?: ChatOptions['provider']) => {
+    if (closedTurns.has(messages)) {
+      throw paidChatError('本轮 AI 请求已结束，无法自动补发请求修正回复')
+    }
+    closedTurns.add(messages)
     options.onRoute?.(visionRoutes.get(messages))
-    return requestChat(messages, settings, provider ? { ...options, provider } : options)
+    const reply = await requestChat(
+      messages,
+      settings,
+      provider ? { ...options, provider } : options,
+    )
+    if (reply.tool_calls?.length) {
+      closedTurns.delete(messages)
+    }
+    return reply
   }
   if (!hasImages(messages)) {
     return dispatch()
@@ -90,28 +104,7 @@ async function send(
     return dispatch()
   }
   visionRoutes.set(messages, route)
-  try {
-    return await dispatch(route === 'vision' && vision ? vision : undefined)
-  } catch (error) {
-    if (!(error instanceof VisionUnsupportedError)) {
-      throw error
-    }
-    if (route === 'vision') {
-      throw new AiServiceError(
-        `识图模型 ${error.model} 不支持图片输入，请在「设置 → AI 服务 → 模型接口」更换识图模型${error.detail ? `（服务端说明：${error.detail}）` : ''}`,
-      )
-    }
-    if (vision) {
-      visionRoutes.set(messages, 'vision')
-      return dispatch(vision)
-    }
-    if (options.requireVision) {
-      throw new AiServiceError('当前模型不支持图片，未生成反推稿。请配置识图模型后重试')
-    }
-    visionRoutes.set(messages, 'text')
-    dropImages(messages)
-    return dispatch()
-  }
+  return dispatch(route === 'vision' && vision ? vision : undefined)
 }
 
 const readSessions = new WeakMap<ChatInputMessage[], { rounds: number; delivered: Set<string> }>()
@@ -212,7 +205,9 @@ export async function chat(
           })
           .join('\n\n')
       } catch (error) {
-        content = error instanceof Error ? error.message : String(error)
+        throw paidChatError(
+          `AI 请求读取 Skill 资料的参数无效：${error instanceof Error ? error.message : String(error)}`,
+        )
       }
       messages.push({ role: 'tool', tool_call_id: call.id, content })
     }

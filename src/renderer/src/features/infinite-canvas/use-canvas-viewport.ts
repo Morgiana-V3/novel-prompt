@@ -53,12 +53,34 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     height: size.height / zoom.value,
   }))
 
-  function centerOn(point: CanvasPoint) {
+  let flightFrame = 0
+  function cancelFlight() {
+    cancelAnimationFrame(flightFrame)
+    flightFrame = 0
+  }
+
+  function centerOn(point: CanvasPoint, smooth = false) {
+    cancelFlight()
+    const camera = getSession().camera
     const x = -point.x * zoom.value
     const y = -point.y * zoom.value
-    if (Number.isFinite(x) && Number.isFinite(y)) {
-      Object.assign(getSession().camera, { x, y })
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return
     }
+    if (!smooth) {
+      Object.assign(camera, { x, y })
+      return
+    }
+    const start = { x: camera.x, y: camera.y }
+    const startedAt = performance.now()
+    function fly(now: number) {
+      const progress = Math.min(1, (now - startedAt) / 300)
+      const remaining = (1 - progress) ** 3
+      camera.x = x * (1 - remaining) + start.x * remaining
+      camera.y = y * (1 - remaining) + start.y * remaining
+      flightFrame = progress < 1 ? requestAnimationFrame(fly) : 0
+    }
+    flightFrame = requestAnimationFrame(fly)
   }
 
   const canvasBackground = computed(() => {
@@ -112,6 +134,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   }
 
   function setZoom(next: number, anchor = center.value) {
+    cancelFlight()
     if (gesture || !Number.isFinite(next)) {
       return
     }
@@ -144,6 +167,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   }
 
   function fitImages(availableWidth: number, selection?: CanvasBox[]) {
+    cancelFlight()
     const session = getSession()
     const camera = session.camera
     if (availableWidth <= 0 || size.height <= 0) {
@@ -239,6 +263,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   }
 
   function beginGesture(event: PointerEvent, image?: CanvasBox) {
+    cancelFlight()
     if (!viewport.value || gesture || (event.button !== 0 && event.button !== 1)) {
       return
     }
@@ -270,6 +295,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     minWidth = 120,
     maxWidth = 1400,
   ) {
+    cancelFlight()
     if (!viewport.value || gesture || event.button !== 0) {
       return
     }
@@ -421,6 +447,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   })
 
   onBeforeUnmount(() => {
+    cancelFlight()
     clearGesture()
     window.removeEventListener('keydown', changeSnapModifier)
     window.removeEventListener('keyup', changeSnapModifier)

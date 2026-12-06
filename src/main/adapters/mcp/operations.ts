@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { checkDirectory, readBoundedFile } from './file-access'
 import { dataFile } from '../../infrastructure/paths'
 import type { McpResult, McpTool } from './types'
 
@@ -53,11 +55,15 @@ export class OperationStore {
   private records = new Map<string, Operation>()
   private loadError = false
   constructor(private file: string) {
-    if (!existsSync(file)) {
-      return
-    }
     try {
-      const records: Operation[] = JSON.parse(readFileSync(file, 'utf8'))
+      checkDirectory(dirname(file))
+      if (!lstatSync(file, { throwIfNoEntry: false })) {
+        return
+      }
+      // Results alone may occupy 8 MiB in this shared seven-day journal.
+      const records: Operation[] = JSON.parse(
+        readBoundedFile(file, 16 * 1024 * 1024, dirname(file)).toString('utf8'),
+      )
       if (
         !Array.isArray(records) ||
         records.some(
@@ -84,9 +90,11 @@ export class OperationStore {
     }
   }
   private persist() {
-    const temporary = `${this.file}.${process.pid}.tmp`
+    checkDirectory(dirname(this.file))
+    const temporary = `${this.file}.${randomUUID()}.tmp`
     writeFileSync(temporary, JSON.stringify([...this.records.values()]), {
       mode: 0o600,
+      flag: 'wx',
       flush: true,
     })
     renameSync(temporary, this.file)

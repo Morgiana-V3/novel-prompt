@@ -3,7 +3,7 @@ import { reportError } from '../../../shared/lib/notifications'
 import { settingsState } from '../../settings/state'
 import { skillsState } from '../state'
 import { shellState } from '../../../shared/state/shell'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { SkillConfigItem } from '@shared/skills/types'
 import { loadSkills, saveSkillConfig } from '../state'
 import Icon from '../../../shared/ui/Icon.vue'
@@ -81,15 +81,26 @@ function place() {
 }
 watch(
   () => skillsState.skillPanel,
-  async (open) => {
+  async (open, _previous, onCleanup) => {
     if (!open) {
       return
     }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    onCleanup(() => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    })
     place()
     await loadSkills()
     await nextTick()
-    place()
+    if (skillsState.skillPanel) {
+      place()
+    }
   },
+  { flush: 'sync', immediate: true },
 )
 const close = () => (skillsState.skillPanel = false)
 
@@ -166,14 +177,6 @@ function onKey(event2: KeyboardEvent) {
 }
 onMounted(() => {
   loadSkills().catch(reportError)
-  window.addEventListener('keydown', onKey)
-  window.addEventListener('resize', place)
-  window.addEventListener('scroll', place, true)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKey)
-  window.removeEventListener('resize', place)
-  window.removeEventListener('scroll', place, true)
 })
 </script>
 

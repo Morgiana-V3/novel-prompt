@@ -2,7 +2,8 @@
 import AnimatedNumber from '../../shared/ui/AnimatedNumber.vue'
 import { detachLeaving } from '../../shared/lib/list-motion'
 import { vFadeImg } from '../../shared/lib/fade-image'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { thumbnailUrl, useVirtualImages } from '../../shared/lib/virtual-images'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { NaiImage } from '@shared/images/types'
 import { imageEditSourceLabel } from '@shared/images/metadata'
 import { DEFAULT_COLLECTION } from '@shared/images/collections'
@@ -81,16 +82,12 @@ async function recycleReferences() {
   }
 }
 
-const images = ref<NaiImage[]>([])
+const images = shallowRef<NaiImage[]>([])
+const thumbnailRevision = ref(0)
 const api = window.api
 const retention = ref('all')
 const selected = ref('')
-/* 无限滚动：先显示 60 张，接近底部再追加；切换图集或筛选时重置 */
-const PAGE_SIZE = 60
-const STAGGER_CAP = 16
-const shownCount = ref(PAGE_SIZE)
 const browser = ref<HTMLElement>()
-const loadMoreSentinel = ref<HTMLElement>()
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -109,10 +106,21 @@ const filtered = computed(() =>
       (retention.value === 'all' || image.storage === retention.value),
   ),
 )
-const visible = computed(() => filtered.value.slice(0, shownCount.value))
-const hasMore = computed(() => shownCount.value < filtered.value.length)
-/** 每批新追加的缩略图从 0 开始依次错开入场 */
-const staggerIndex = (position: number) => Math.min(position % PAGE_SIZE, STAGGER_CAP)
+const gridWindow = useVirtualImages(browser, () => filtered.value.length, {
+  minWidth: 155,
+  columnGap: 14,
+  rowGap: 14,
+  cardHeight: (width) => width + 28,
+})
+const visible = computed(() => filtered.value.slice(gridWindow.start.value, gridWindow.end.value))
+const collectionCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const image of images.value) {
+    const id = image.collectionId || DEFAULT_COLLECTION
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return counts
+})
 const gridKey = computed(() => `${collection.value}|${retention.value}`)
 const index = computed(() => filtered.value.findIndex((image) => image.name === selected.value))
 const storageLabel = (image: NaiImage) =>
@@ -136,6 +144,7 @@ async function refresh() {
       return
     }
     images.value = list
+    thumbnailRevision.value++
     if (collection.value !== 'all' && !collections.value.some((c) => c.id === collection.value)) {
       collection.value = DEFAULT_COLLECTION
     }
@@ -159,17 +168,21 @@ async function refresh() {
  * 删除或移出当前图集后选中原位置的相邻图片；图集为空时显示占位。
  */
 watch([collection, retention], () => {
-  shownCount.value = PAGE_SIZE
   selected.value = filtered.value[0]?.name ?? ''
   lightbox.value = false
   browser.value?.scrollTo({ top: 0 })
 })
 let lastIndex = 0
-watch(index, (position) => {
-  if (position >= 0) {
-    lastIndex = position
-  }
-})
+watch(
+  [index, gridWindow.columns],
+  ([position]) => {
+    if (position >= 0) {
+      lastIndex = position
+      gridWindow.reveal(position)
+    }
+  },
+  { flush: 'post' },
+)
 watch(
   filtered,
   (list) => {
@@ -182,33 +195,14 @@ watch(
   { immediate: true },
 )
 
-let loadMoreObserver: IntersectionObserver | undefined
-function observeLoadMore(element: HTMLElement | undefined) {
-  loadMoreObserver?.disconnect()
-  if (element) {
-    loadMoreObserver?.observe(element)
-  }
-}
-watch(loadMoreSentinel, observeLoadMore)
-
 onMounted(() => {
   void refresh().catch(reportError)
   unsubscribe = window.api.onGalleryChanged(() => {
     void refresh().catch(reportError)
   })
-  loadMoreObserver = new IntersectionObserver(
-    (entries) => {
-      if (entries.some((entry) => entry.isIntersecting) && hasMore.value) {
-        shownCount.value += PAGE_SIZE
-      }
-    },
-    { root: browser.value, rootMargin: '600px 0px' },
-  )
-  observeLoadMore(loadMoreSentinel.value)
 })
 onBeforeUnmount(() => {
   unsubscribe?.()
-  loadMoreObserver?.disconnect()
   epoch++
 })
 async function act(action: () => Promise<unknown>) {
@@ -303,10 +297,34 @@ function step(delta: number) {
   const image = filtered.value[nextIndex]
   if (image) {
     selected.value = image.name
-    // 大图里翻到尚未加载的位置时，同步把网格追加到那里
-    if (nextIndex >= shownCount.value) {
-      shownCount.value = (Math.floor(nextIndex / PAGE_SIZE) + 1) * PAGE_SIZE
-    }
+  }
+}
+async function navigateGrid(event: KeyboardEvent, position: number) {
+  const delta = {
+    ArrowLeft: -1,
+    ArrowRight: 1,
+    ArrowUp: -gridWindow.columns.value,
+    ArrowDown: gridWindow.columns.value,
+  }[event.key]
+  if (!delta || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return
+  }
+  event.preventDefault()
+  const target = Math.max(0, Math.min(position + delta, filtered.value.length - 1))
+  selected.value = filtered.value[target].name
+  gridWindow.reveal(target)
+  await nextTick()
+  browser.value
+    ?.querySelector<HTMLElement>(`[data-index="${target}"]`)
+    ?.focus({ preventScroll: true })
+}
+async function closeViewer() {
+  lightbox.value = false
+  await nextTick()
+  if (document.activeElement === document.body) {
+    browser.value
+      ?.querySelector<HTMLElement>('.library-thumb.selected')
+      ?.focus({ preventScroll: true })
   }
 }
 </script>
@@ -375,9 +393,7 @@ function step(delta: number) {
           @click="collection = item.id"
         >
           <span>{{ item.name }}</span
-          ><small>{{
-            images.filter((image) => (image.collectionId || 'default') === item.id).length
-          }}</small>
+          ><small>{{ collectionCounts.get(item.id) ?? 0 }}</small>
         </button>
       </TransitionGroup>
     </aside>
@@ -474,20 +490,22 @@ function step(delta: number) {
               v-if="filtered.length"
               :key="gridKey"
               class="library-grid"
+              :style="gridWindow.trackStyle.value"
             >
               <button
                 v-for="(image, position) in visible"
                 :key="image.name"
                 class="library-thumb"
                 :class="{ selected: selected === image.name }"
-                :style="{ '--i': staggerIndex(position) }"
+                :data-index="gridWindow.start.value + position"
                 :aria-label="`查看图片 ${image.name}`"
                 @click="selected = image.name"
+                @keydown="navigateGrid($event, gridWindow.start.value + position)"
                 @dblclick="lightbox = true"
               >
                 <img
                   v-fade-img
-                  :src="image.url"
+                  :src="thumbnailUrl(image.url, 360, thumbnailRevision)"
                   alt="生成图片"
                   loading="lazy"
                   draggable="false"
@@ -499,12 +517,6 @@ function step(delta: number) {
               </button>
             </div>
           </Transition>
-          <div
-            v-if="hasMore"
-            ref="loadMoreSentinel"
-            class="library-sentinel"
-            aria-hidden="true"
-          ></div>
         </div>
         <aside
           class="library-inspector scroll"
@@ -665,7 +677,7 @@ function step(delta: number) {
       :can-previous="index > 0"
       :can-next="index < filtered.length - 1"
       @select="selected = $event.name"
-      @close="lightbox = false"
+      @close="closeViewer"
       @previous="step(-1)"
       @next="step(1)"
     />
@@ -815,12 +827,9 @@ function step(delta: number) {
   opacity: 0;
 }
 
-.library-sentinel {
-  height: 1px;
-}
-
 /* 滚动条贴住区域右缘，右内边距扣掉滚动条槽位，与左侧留白对称 */
 .library-browser {
+  overflow-anchor: none;
   flex: 1;
   min-width: 0;
   padding: 20px calc(20px - var(--scrollbar-size)) 20px 20px;
@@ -840,8 +849,6 @@ function step(delta: number) {
   background: var(--bg);
   min-width: 0;
   text-align: left;
-  animation: fade-up var(--dur-slow) var(--ease-out) backwards;
-  animation-delay: calc(var(--i, 0) * var(--dur-stagger));
   transition:
     border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out),
@@ -865,6 +872,7 @@ function step(delta: number) {
 }
 
 .library-thumb img {
+  display: block;
   width: 100%;
   aspect-ratio: 1;
   object-fit: contain;
@@ -873,6 +881,8 @@ function step(delta: number) {
 }
 
 .library-thumb > span {
+  line-height: 16px;
+  white-space: nowrap;
   display: flex;
   justify-content: space-between;
   gap: 4px;

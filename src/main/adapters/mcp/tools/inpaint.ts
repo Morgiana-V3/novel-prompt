@@ -1,8 +1,10 @@
+import { readImageFile } from '../file-access'
+import { createPreviewDirectory, previewRoot, readPreview } from '../inpaint-previews'
 import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
 import { NAI_SAMPLERS, isNaiSampler } from '../../../../shared/generation/types'
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { PNG } from 'pngjs'
 import type { NaiGenParams, NaiVersion } from '../../../../shared/generation/types'
 import { NAI_VERSIONS } from '../../../../shared/generation/types'
@@ -19,7 +21,6 @@ import { pngSize } from '../../../providers/novelai/png-response'
 import type { McpTool } from '../types'
 
 type Args = Record<string, unknown>
-const MAX_BYTES = 40 * 1024 * 1024
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 const version = (value: unknown): NaiVersion => {
   if (value !== undefined && value !== 'v4.5' && value !== 'v5') {
@@ -48,11 +49,7 @@ function number(
   }
   return value
 }
-function readPng(path: string): Buffer {
-  if (statSync(path).size > MAX_BYTES) {
-    throw new Error('PNG 文件不能超过 40 MB')
-  }
-  const bytes = readFileSync(path)
+function checkDimensions(bytes: Buffer): Buffer {
   const size = pngSize(bytes)
   if (!size || !size.width || !size.height || size.width * size.height > 4 * 1024 * 1024) {
     throw new Error('PNG 尺寸无效或超过 4194304 像素')
@@ -65,7 +62,7 @@ function source(argumentsRecord: Args) {
   if (!path) {
     throw new Error('image_name 必须是 list_images 返回的图库文件名')
   }
-  const bytes = readPng(path)
+  const bytes = checkDimensions(readImageFile(path, 'png'))
   const { width, height } = pngSize(bytes)!
   if (width % 64 || height % 64) {
     throw new Error('原图宽高必须为 64 的倍数，不自动裁切或拉伸')
@@ -84,7 +81,11 @@ function mask(argumentsRecord: Args, sourceImage: ReturnType<typeof source>): st
     if (typeof argumentsRecord.mask_path !== 'string' || !isAbsolute(argumentsRecord.mask_path)) {
       throw new Error('mask_path 必须为 PNG 的绝对路径')
     }
-    encoded = readPng(argumentsRecord.mask_path).toString('base64')
+    const path = argumentsRecord.mask_path
+    const child = relative(previewRoot(), path)
+    const managed = !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep)
+    const bytes = managed ? readPreview(path) : readImageFile(path, 'png')
+    encoded = checkDimensions(bytes).toString('base64')
   } else if (argumentsRecord.mask_base64 !== undefined) {
     if (typeof argumentsRecord.mask_base64 !== 'string') {
       throw new Error('mask_base64 必须为 PNG base64 字符串')
@@ -137,7 +138,7 @@ export function workspaceRectangleMask(imageName: string, rectangles: unknown): 
 // Retain only small receipts/hashes; never retain decoded images or mask bodies.
 const workspacePreviews = new Map<
   string,
-  { result: string; files: { path: string; size: number; digest: string }[] }
+  { result: string; files: { path: string; digest: string }[] }
 >()
 const previewDigest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 export async function workspaceInpaintPreview(
@@ -158,10 +159,7 @@ export async function workspaceInpaintPreview(
     // Content hashes also catch same-size replacements with restored timestamps.
     const intact = cached.files.every((file) => {
       try {
-        return (
-          statSync(file.path).size === file.size &&
-          previewDigest(readFileSync(file.path)) === file.digest
-        )
+        return previewDigest(readPreview(file.path)) === file.digest
       } catch {
         return false
       }
@@ -179,8 +177,7 @@ export async function workspaceInpaintPreview(
   )) as string
   const receipt = JSON.parse(result)
   const files = [receipt.mask_path, receipt.preview_path].map((path: string) => {
-    const bytes = readFileSync(path)
-    return { path, size: bytes.length, digest: previewDigest(bytes) }
+    return { path, digest: previewDigest(readPreview(path)) }
   })
   workspacePreviews.set(key, { result, files })
   while (workspacePreviews.size > 64) {
@@ -323,10 +320,6 @@ export function inpaintTools(): McpTool[] {
           sourceImage.width,
           sourceImage.height,
         )
-        const dir = join(dataDir(), 'inpaint-previews', randomUUID())
-        mkdirSync(dir, { recursive: true })
-        const maskPath = join(dir, 'mask.png')
-        const previewPath = join(dir, 'preview.png')
         let count = 0
         let x0 = sourceImage.width
         let y0 = sourceImage.height
@@ -350,8 +343,11 @@ export function inpaintTools(): McpTool[] {
             }
           }
         }
-        writeFileSync(maskPath, Buffer.from(encoded, 'base64'))
-        writeFileSync(previewPath, PNG.sync.write(prepared.source))
+        const dir = createPreviewDirectory()
+        const maskPath = join(dir, 'mask.png')
+        const previewPath = join(dir, 'preview.png')
+        writeFileSync(maskPath, Buffer.from(encoded, 'base64'), { flag: 'wx' })
+        writeFileSync(previewPath, PNG.sync.write(prepared.source), { flag: 'wx' })
         return json({
           image_name: sourceImage.name,
           width: sourceImage.width,

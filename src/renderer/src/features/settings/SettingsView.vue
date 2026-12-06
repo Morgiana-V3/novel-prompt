@@ -23,7 +23,7 @@ import { settingsState } from './state'
 import { skillsState } from '../skills/state'
 import { tagState } from '../tags/state'
 import { shellState } from '../../shared/state/shell'
-import { reactive, ref, watch, computed, nextTick } from 'vue'
+import { reactive, ref, watch, computed, nextTick, onBeforeUnmount } from 'vue'
 import { saveSettings } from './state'
 import { refreshSubscription, subscriptionState } from '../generation/subscription'
 import { refreshDb } from '../tags/state'
@@ -64,6 +64,7 @@ const anchors: Record<string, SettingsSection> = {
   ai: 'ai',
   'skill-manager': 'skills',
   tags: 'tags',
+  'tag-download': 'tags',
   agent: 'agent',
   storage: 'other',
   updates: 'other',
@@ -116,15 +117,17 @@ function navigateCategory(event: KeyboardEvent, index: number, nested: boolean |
   navigation?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus()
 }
 
+const defaultMinPostCount = 10
+const defaultTranslateMinCount = 50
 const form = reactive({
   aiPreset: 'custom' as AiPreset,
   apiKey: '',
   baseUrl: '',
   model: '',
   reasoningEffort: 'low' as ReasoningEffort,
-  minPostCount: 10,
+  minPostCount: defaultMinPostCount,
   tagCompletionLimit: DEFAULT_TAG_COMPLETION_LIMIT,
-  translateMinCount: 50,
+  translateMinCount: defaultTranslateMinCount,
   naiToken: '',
   agentFreeOnly: true,
   mcpAllowAi: false,
@@ -210,8 +213,15 @@ const visionNote = computed(() => {
 })
 const visionTesting = ref(false)
 const visionResults = ref<{ ok: boolean; message: string }[]>([])
+let visionTestRunId = 0
+function invalidateVisionTest() {
+  visionTestRunId++
+  visionTesting.value = false
+  visionResults.value = []
+}
 watch(
   () => [
+    form.aiPreset,
     form.apiKey,
     form.baseUrl,
     form.model,
@@ -219,14 +229,12 @@ watch(
     form.visionBaseUrl,
     form.visionApiKey,
   ],
-  () => {
-    visionResults.value = []
-  },
+  invalidateVisionTest,
+  { flush: 'sync' },
 )
+onBeforeUnmount(invalidateVisionTest)
 async function testVision() {
-  if (visionTesting.value) {
-    return
-  }
+  const runId = ++visionTestRunId
   visionTesting.value = true
   visionResults.value = []
   try {
@@ -235,12 +243,20 @@ async function testVision() {
       ...(visionDraft.value ? [{ ...visionDraft.value }] : []),
     ]
     for (const target of targets) {
-      visionResults.value.push(await window.api.aiVisionTest(target))
+      const result = await window.api.aiVisionTest(target)
+      if (runId !== visionTestRunId) {
+        return
+      }
+      visionResults.value.push(result)
     }
   } catch (error) {
-    visionResults.value.push({ ok: false, message: cleanErr(error) })
+    if (runId === visionTestRunId) {
+      visionResults.value.push({ ok: false, message: cleanErr(error) })
+    }
   } finally {
-    visionTesting.value = false
+    if (runId === visionTestRunId) {
+      visionTesting.value = false
+    }
   }
 }
 const deepSeekProvider = computed(
@@ -304,7 +320,11 @@ watch(
     }
     selectSection(anchors[anchor] ?? 'tags')
     await nextTick()
-    document.getElementById(anchor)?.scrollIntoView({ block: 'nearest' })
+    const target = document.getElementById(anchor)
+    target?.scrollIntoView({ block: 'nearest' })
+    if (anchor === 'tag-download') {
+      target?.focus({ preventScroll: true })
+    }
     settingsState.settingsAnchor = ''
   },
   { immediate: true },
@@ -374,31 +394,53 @@ function categoryDirty(id: SettingsSection) {
   }
   return false
 }
-async function saveCategory(id: 'ai' | 'tags', silent = false) {
-  if (id === 'tags') {
-    form.tagCompletionLimit = tagCompletionLimit(
-      String(form.tagCompletionLimit).trim() === '' ? undefined : Number(form.tagCompletionLimit),
+function minimumCount(value: number, fallback: number) {
+  if (String(value).trim() === '') {
+    return fallback
+  }
+  const count = Number(value)
+  if (!Number.isFinite(count)) {
+    throw new Error('最小引用数必须是有效数字')
+  }
+  return Math.max(1, Math.floor(count))
+}
+async function saveCategory(id: 'ai' | 'tags' | 'nai' | 'all', silent = false, clearToken = false) {
+  const submitted = { ...form }
+  const patch: Partial<typeof form> = {}
+  if (id === 'tags' || (id === 'all' && categoryDirty('tags'))) {
+    patch.minPostCount = minimumCount(submitted.minPostCount, defaultMinPostCount)
+    patch.translateMinCount = minimumCount(submitted.translateMinCount, defaultTranslateMinCount)
+    patch.tagCompletionLimit = tagCompletionLimit(
+      String(submitted.tagCompletionLimit).trim() === ''
+        ? undefined
+        : Number(submitted.tagCompletionLimit),
     )
   }
-  const patch =
-    id === 'ai'
-      ? {
-          apiKey: form.apiKey,
-          baseUrl: form.baseUrl,
-          model: form.model,
-          aiPreset: form.aiPreset,
-          visionModel: form.visionModel.trim(),
-          visionBaseUrl: form.visionBaseUrl.trim(),
-          visionApiKey: form.visionApiKey.trim(),
-        }
-      : {
-          minPostCount: Number(form.minPostCount),
-          tagCompletionLimit: form.tagCompletionLimit,
-          translateMinCount: Number(form.translateMinCount),
-        }
+  if (id === 'ai' || (id === 'all' && dirty.value.deepseek)) {
+    Object.assign(patch, {
+      apiKey: submitted.apiKey,
+      baseUrl: submitted.baseUrl,
+      model: submitted.model,
+      aiPreset: submitted.aiPreset,
+      visionModel: submitted.visionModel.trim(),
+      visionBaseUrl: submitted.visionBaseUrl.trim(),
+      visionApiKey: submitted.visionApiKey.trim(),
+    })
+  }
+  if (id === 'nai' || (id === 'all' && dirty.value.nai)) {
+    patch.naiToken = clearToken ? '' : submitted.naiToken.trim()
+  }
+  if (!Object.keys(patch).length) {
+    return
+  }
   await saveSettings(patch)
+  for (const key of editableKeys) {
+    if (key in patch && form[key] === submitted[key]) {
+      Object.assign(form, { [key]: settingsState.settings![key] })
+    }
+  }
   if (!silent) {
-    toast('本页设置已保存')
+    toast(id === 'all' ? '设置已保存' : '本页设置已保存')
   }
 }
 const anyDirty = computed(() => Object.values(dirty.value).some(Boolean))
@@ -408,7 +450,11 @@ watch(
     if (prev === 'settings' && tab !== 'settings' && anyDirty.value) {
       toast('设置里还有未保存的修改，尚未生效', {
         label: '立即保存',
-        run: () => void save().catch(reportError),
+        run: () =>
+          void saveCategory('all').catch((error) => {
+            shellState.tab = 'settings'
+            reportError(error)
+          }),
       })
     }
   },
@@ -418,18 +464,14 @@ async function saveNai(testConnection = false, clearToken = false) {
   if (naiBusy.value) {
     return
   }
-  const draftToken = form.naiToken
-  const token = clearToken ? '' : draftToken.trim()
+  const token = clearToken ? '' : form.naiToken.trim()
   naiBusy.value = true
   naiInfo.value = ''
   naiError.value = ''
   let saved = false
   try {
-    await saveSettings({ naiToken: token })
+    await saveCategory('nai', true, clearToken)
     saved = true
-    if (form.naiToken === draftToken) {
-      form.naiToken = token
-    }
     toast(token ? 'NovelAI Token 已保存' : '已清除本机保存的 NovelAI Token')
     if (testConnection && token) {
       naiInfo.value = '查询中…'
@@ -447,17 +489,6 @@ async function saveNai(testConnection = false, clearToken = false) {
     toast(saved ? 'Token 已保存，但连接测试失败' : 'Token 保存失败，请查看错误信息')
   } finally {
     naiBusy.value = false
-  }
-}
-
-async function save(silent = false) {
-  await saveSettings({
-    ...Object.fromEntries(editableKeys.map((key) => [key, form[key]])),
-    minPostCount: Number(form.minPostCount),
-    translateMinCount: Number(form.translateMinCount),
-  })
-  if (!silent) {
-    toast('设置已保存')
   }
 }
 
@@ -677,7 +708,13 @@ async function translate() {
             </div>
           </div>
 
-          <div class="row">
+          <div
+            id="tag-download"
+            class="row"
+            role="group"
+            aria-label="Danbooru 词库下载"
+            tabindex="-1"
+          >
             <button
               class="btn primary"
               :disabled="running"
@@ -1030,14 +1067,14 @@ async function translate() {
               </button>
               <button
                 class="btn"
-                :disabled="visionTesting || !form.baseUrl.trim() || !form.model.trim()"
+                :disabled="!form.baseUrl.trim() || !form.model.trim()"
                 title="发一张测试图片，确认模型能否识图（会产生少量调用费用）"
                 @click="testVision"
               >
                 <Icon
                   name="eye"
                   :size="15"
-                />{{ visionTesting ? '测试中…' : '测试识图' }}
+                />{{ visionTesting ? '测试中… 重新测试' : '测试识图' }}
               </button>
               <span
                 v-if="dirty.deepseek"
@@ -1144,6 +1181,13 @@ async function translate() {
 </template>
 
 <style scoped>
+#tag-download:focus {
+  border-radius: 8px;
+  box-shadow:
+    0 0 0 4px var(--pink-soft),
+    0 0 0 6px var(--pink-deep);
+}
+
 /*
  * 两栏：左侧设置导航（AI 服务的子项在其下方展开），右侧内容。
  * 导航与内容各自滚动，内容限宽居左，宽屏下不会拉成长行。

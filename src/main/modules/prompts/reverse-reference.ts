@@ -3,18 +3,21 @@ import type { NaiVersion } from '../../../shared/generation/types'
 import { MAX_CHARACTERS } from '../../../shared/generation/presets'
 import type { ChatPart } from '../../providers/chat/client'
 
+const MAX_IMAGE_BYTES = 40 * 1024 * 1024
+const MAX_DATA_URL_LENGTH = 'data:image/jpeg;base64,'.length + 4 * Math.ceil(MAX_IMAGE_BYTES / 3)
+
 /** Decode before dispatch; never accept remote URLs or pass through image metadata. */
 export async function reverseReference(dataUrl: string): Promise<ChatPart> {
-  if (typeof dataUrl !== 'string' || dataUrl.length > 36 * 1024 * 1024) {
-    throw new Error('反推参考图不得超过 25 MB')
+  if (typeof dataUrl !== 'string' || dataUrl.length > MAX_DATA_URL_LENGTH) {
+    throw new Error('反推参考图不得超过 40 MB')
   }
   const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
   if (!match) {
     throw new Error('反推参考图必须为 PNG、JPEG 或 WebP 图片')
   }
   const bytes = Buffer.from(match[2], 'base64')
-  if (bytes.length > 25 * 1024 * 1024) {
-    throw new Error('反推参考图不得超过 25 MB')
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    throw new Error('反推参考图不得超过 40 MB')
   }
   const image = sharp(bytes, { limitInputPixels: 40_000_000 })
   const metadata = await image.metadata()

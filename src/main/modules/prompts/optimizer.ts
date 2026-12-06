@@ -14,7 +14,7 @@ import type {
   ChangeScope,
   EvidenceInfo,
 } from '../../../shared/prompts/types'
-import { extractJson, type ChatInputMessage } from '../../providers/chat/client'
+import { extractJson, paidChatError, type ChatInputMessage } from '../../providers/chat/client'
 import { reverseReference, reverseSystemPrompt } from './reverse-reference'
 import { composeSkills } from '../skills/service'
 import { getSettings } from '../settings/service'
@@ -32,7 +32,6 @@ import {
 } from './convergence'
 
 const MAX_TOOL_ROUNDS = 10
-const MAX_FIX_ROUNDS = 2
 
 function systemPrompt(version: NaiVersion, skillText: string): string {
   const modelName = version === 'v5' ? 'NAI Diffusion V5' : 'NAI Diffusion V4.5'
@@ -520,12 +519,9 @@ export async function optimizePrompt(
   })
 
   let result: AiOptimizeResult | null = null
-  let fixRound = 0
-  let forced = false
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS + MAX_FIX_ROUNDS + 2; round++) {
-    if (round >= MAX_TOOL_ROUNDS && !forced) {
-      forced = true
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const forced = round === MAX_TOOL_ROUNDS
+    if (forced) {
       messages.push({ role: 'user', content: '检索已足够，请不要再调用工具，直接输出最终 JSON。' })
     }
     onStep(forced ? 'AI 正在整理最终结果…' : 'AI 思考中…')
@@ -567,55 +563,19 @@ export async function optimizePrompt(
       continue
     }
 
-    try {
-      result = normalizeResult(extractJson<Record<string, unknown>>(msg.content ?? ''), evidence())
-    } catch {
-      messages.push({ role: 'user', content: '请只输出约定格式的 JSON 对象。' })
-      continue
+    const raw = extractJson<Record<string, unknown>>(msg.content ?? '')
+    if (typeof raw.positive !== 'string') {
+      throw paidChatError('AI 返回的优化结果缺少有效的主提示词字段')
     }
-
-    const invalid = collectInvalid(result, req.version)
-    const structure = structureIssues(req, result)
-    const dropped = droppedItems(req, result)
-    const fidelity = fidelityIssues(req, result)
-    result.invalid = invalid
-    result.dropped = req.mode === 'optimize' ? dropped : null
-    result.fidelity = fidelity
-    if (
-      (!invalid.length && !structure.length && !dropped.length && !fidelity.length) ||
-      fixRound >= MAX_FIX_ROUNDS
-    ) {
-      break
-    }
-    fixRound++
-    const found = [
-      invalid.length && `${invalid.length} 个无效 tag`,
-      structure.length && `${structure.length} 处结构问题`,
-      dropped.length && `${dropped.length} 处原有内容被删且未说明`,
-      fidelity.length && '画面文字被改写',
-    ].filter(Boolean)
-    onStep(`本地校验发现 ${found.join('、')}，要求 AI 修正（第 ${fixRound} 轮）`)
-    const validated = invalid.length
-      ? await runTool('validate_tags', JSON.stringify({ tags: invalid }), log, signal)
-      : ''
-    messages.push({
-      role: 'user',
-      content: [
-        validated && `以下 tag 在 Danbooru 中不存在或不是标准写法：\n${validated}`,
-        structure.length && `结构问题：\n${structure.map((text) => '- ' + text).join('\n')}`,
-        dropped.length &&
-          `以下原有内容在结果里不见了，changes 里也没有说明：\n${dropped.map((text) => `- 「${text}」`).join('\n')}\n用户写的内容要保留；确需删除或改写的（如冲突、冗余、换成标准 tag），在 changes 的 text 里写明原文和理由。`,
-        fidelity.length &&
-          `画面文字必须逐字符保留（包括空格和标点），即使有理由也不能改：\n${fidelity.map((text) => `- ${text}`).join('\n')}\n请恢复原文（可以放在主提示词或说话者角色提示词末尾的 Text: 块里，但文字本身不能改）。本地解析器会把 Text: 之后的全部内容当作画面文字，不需要为它调整写法。`,
-        '请修正后重新输出完整 JSON。',
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-    })
+    result = normalizeResult(raw, evidence())
+    result.invalid = collectInvalid(result, req.version)
+    result.dropped = req.mode === 'optimize' ? droppedItems(req, result) : null
+    result.fidelity = fidelityIssues(req, result)
+    break
   }
 
   if (!result) {
-    throw new Error('AI 未返回有效结果')
+    throw paidChatError('AI 在工具查询轮数上限内未返回最终结果')
   }
   // 收敛校验：AI 判定已达标或只做了无实质改写时保持原提示词，警告按最终内容重算
   const stable = stabilizeResult(req, result)

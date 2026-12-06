@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { extname, isAbsolute } from 'node:path'
+import { readImageFile } from '../file-access'
 import { reverseModels } from '../../../../shared/reverse/types'
 import type { SavedRecipe } from '../../../../shared/images/types'
 import { imagePath } from '../../../modules/images/access'
@@ -262,9 +261,6 @@ function snippetTools(): McpTool[] {
   ]
 }
 
-const IMAGE_FILE = /\.(png|jpe?g|webp)$/i
-const MAX_BYTES = 25 * 1024 * 1024
-
 function reverseSource(argumentsRecord: Record<string, unknown>): Uint8Array {
   const name = str(argumentsRecord.image_name)
   const path = str(argumentsRecord.path)
@@ -275,13 +271,7 @@ function reverseSource(argumentsRecord: Record<string, unknown>): Uint8Array {
   if (!file) {
     throw new Error('图库中没有这张图片')
   }
-  if (path && (!isAbsolute(path) || !IMAGE_FILE.test(extname(path)) || !existsSync(path))) {
-    throw new Error('path 须为本机已存在的 PNG / JPG / WebP 绝对路径')
-  }
-  if (statSync(file).size > MAX_BYTES) {
-    throw new Error('图片不能超过 25 MB')
-  }
-  return new Uint8Array(readFileSync(file))
+  return readImageFile(file, 'any')
 }
 
 function reverseTools(): McpTool[] {
@@ -297,7 +287,7 @@ function reverseTools(): McpTool[] {
           image_name: { type: 'string', description: 'list_images 返回的图库文件名' },
           path: {
             type: 'string',
-            description: '本机图片绝对路径（PNG / JPG / WebP，≤25 MB），与 image_name 二选一',
+            description: '本机图片绝对路径（PNG / JPG / WebP，≤40 MB），与 image_name 二选一',
           },
           models: {
             type: 'array',

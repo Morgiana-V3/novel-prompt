@@ -1,12 +1,11 @@
 import type { NaiVersion } from '../../../shared/generation/types'
 import type { AiPreviewRequest, AiPreviewResult } from '../../../shared/prompts/types'
-import { extractJson, type ChatMessage } from '../../providers/chat/client'
+import { extractJson, paidChatError, type ChatMessage } from '../../providers/chat/client'
 import { composeSkills } from '../skills/service'
 import { chat } from './chat'
 import { normalizePreview } from './preview-response'
 import { localReview, userPrompt } from './preview-review'
 export { reviewPrompt } from './preview-review'
-const MAX_RETRY = 1
 function systemPrompt(version: NaiVersion, skillText: string, forecastOnly = false): string {
   const modelName = version === 'v5' ? 'NAI Diffusion V5' : 'NAI Diffusion V4.5'
   return `${skillText}
@@ -41,33 +40,23 @@ export async function previewPrompt(
     { role: 'user', content: userPrompt(req, sections, issues, ev.block) },
   ]
 
-  for (let i = 0; i <= MAX_RETRY; i++) {
-    onStep(i ? 'AI 重新整理输出格式…' : 'AI 正在想象画面…')
-    const msg = await chat(messages, {
-      json: true,
-      skillSnapshot: skills.snapshot,
-      temperature: 0.5,
-      signal,
-    })
-    try {
-      const result = normalizePreview(extractJson<Record<string, unknown>>(msg.content ?? ''))
-      if (!result.summary) {
-        throw new Error('empty')
-      }
-      onStep('完成')
-      return {
-        ...result,
-        ...(req.forecastOnly ? { gap: '', suggestions: [] } : {}),
-        issues,
-        tagCount,
-        evidence: ev.info,
-      }
-    } catch {
-      messages.push(
-        { role: 'assistant', content: msg.content ?? '' },
-        { role: 'user', content: '请只输出约定格式的 JSON 对象。' },
-      )
-    }
+  onStep('AI 正在想象画面…')
+  const msg = await chat(messages, {
+    json: true,
+    skillSnapshot: skills.snapshot,
+    temperature: 0.5,
+    signal,
+  })
+  const result = normalizePreview(extractJson<Record<string, unknown>>(msg.content ?? ''))
+  if (!result.summary) {
+    throw paidChatError('AI 返回的画面推测缺少摘要')
   }
-  throw new Error('AI 未返回有效结果，请重试')
+  onStep('完成')
+  return {
+    ...result,
+    ...(req.forecastOnly ? { gap: '', suggestions: [] } : {}),
+    issues,
+    tagCount,
+    evidence: ev.info,
+  }
 }

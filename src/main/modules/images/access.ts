@@ -1,5 +1,7 @@
 import type { NaiImage } from '../../../shared/images/types'
 import { legacyImageDir, libraryImagePath, listLibraryImages } from './library'
+export { findImageByName, listImagesPage } from './library'
+export { thumbnailResponse } from './thumbnails'
 
 export const IMAGE_SCHEME = 'np-img'
 

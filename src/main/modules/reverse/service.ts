@@ -23,8 +23,8 @@ export class ReverseService extends ReverseModels {
     if (this.busy) {
       throw new Error('请等待当前操作完成')
     }
-    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 25 * 1024 * 1024) {
-      throw new Error('请选择不超过 25 MB 的图片')
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 40 * 1024 * 1024) {
+      throw new Error('请选择不超过 40 MB 的图片')
     }
     this.phase = 'running'
     this.message = '正在检查本地模型'

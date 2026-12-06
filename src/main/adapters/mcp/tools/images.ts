@@ -1,7 +1,7 @@
 import { checkVibes, VIBE_SCHEMA } from '../../../../shared/generation/vibes'
 import { checkReferences, REFERENCE_SCHEMA } from '../../../../shared/generation/references'
 import { NAI_SAMPLERS, NAI_NOISE_SCHEDULES } from '../../../../shared/generation/types'
-import { existsSync, readFileSync } from 'node:fs'
+import { readImageFile } from '../file-access'
 import type {
   Img2ImgBase,
   NaiGenParams,
@@ -12,7 +12,7 @@ import type {
 import { FREE_MAX_PIXELS, FREE_MAX_STEPS, freeCheck } from '../../../modules/generation/costs'
 import { importReferenceImage } from '../../../modules/generation/references'
 import { generateImages, getSubscription } from '../../../modules/generation/service'
-import { imagePath, listImages } from '../../../modules/images/access'
+import { imagePath, listImagesPage } from '../../../modules/images/access'
 import { imageCollections } from '../../../modules/images/collections'
 import { readPngPrompt } from '../../../modules/prompts/png-import'
 import { getSettings } from '../../../modules/settings/service'
@@ -230,25 +230,17 @@ export function createListImagesTool(): McpTool {
     run: async (argumentsRecord) => {
       const filterCollection =
         argumentsRecord.collection_id === undefined ? '' : collection(argumentsRecord.collection_id)
-      const all = listImages(Number.MAX_SAFE_INTEGER).filter(
-        (img) =>
-          (!argumentsRecord.storage || img.storage === argumentsRecord.storage) &&
-          (!filterCollection || img.collectionId === filterCollection) &&
-          (!argumentsRecord.query ||
-            img.name.toLowerCase().includes(String(argumentsRecord.query).toLowerCase())),
-      )
-      const cursor =
-        argumentsRecord.before_name === undefined
-          ? -1
-          : all.findIndex((img) => img.name === argumentsRecord.before_name)
-      if (argumentsRecord.before_name !== undefined && cursor < 0) {
-        throw new Error('图库游标不存在或筛选已改变，请重新读取')
-      }
-      const page = all.slice(cursor + 1, cursor + 1 + num(argumentsRecord.limit, 20, 1, 100))
-      const hasMore = cursor + 1 + page.length < all.length
+      const { items, total, hasMore } = await listImagesPage({
+        collectionId: filterCollection,
+        storage: str(argumentsRecord.storage),
+        query: str(argumentsRecord.query),
+        beforeName:
+          argumentsRecord.before_name === undefined ? undefined : str(argumentsRecord.before_name),
+        limit: num(argumentsRecord.limit, 20, 1, 100),
+      })
       return json({
-        items: page.map((img) => ({
-          path: imagePath(img.name),
+        items: items.map(({ image: img, path }) => ({
+          path,
           name: img.name,
           collectionId: img.collectionId,
           storage: img.storage,
@@ -258,9 +250,9 @@ export function createListImagesTool(): McpTool {
           createdAt: new Date(img.createdAt).toISOString(),
         })),
         collections: imageCollections.list().map(({ id, name }) => ({ id, name })),
-        total: all.length,
+        total,
         hasMore,
-        nextBeforeName: hasMore ? page.at(-1)!.name : null,
+        nextBeforeName: hasMore ? items.at(-1)!.image.name : null,
       })
     },
   }
@@ -281,10 +273,10 @@ export function createReadImagePromptTool(): McpTool {
       const path = str(argumentsRecord.name)
         ? imagePath(str(argumentsRecord.name))
         : str(argumentsRecord.path)
-      if (!path || !/\.png$/i.test(path) || !existsSync(path)) {
+      if (!path) {
         throw new Error('找不到这张 PNG 图片')
       }
-      const importedPrompt = await readPngPrompt(readFileSync(path))
+      const importedPrompt = await readPngPrompt(readImageFile(path, 'png'))
       return json({
         base: importedPrompt.base,
         characters: importedPrompt.characters,

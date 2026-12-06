@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 export const AGENT_GUIDE_URI = 'novelprompt://guide/agent'
 export const AGENT_ENTRY = `NovelPrompt 不只是提示词查询工具，也提供图库、生图、局部重绘、AI 工作台、完整修改历史和真实前台操作。
 首次使用先读 agent_guide(topic=overview)；开始工作台操作前读 agent_guide(topic=workflows)。完整指南也可通过资源 novelprompt://guide/agent 读取。get_workspace_context 首次只给总则和目录，分析前按 skills_task/skills_ids 补读任务相关正文；可用 rules_only:true 避免重复读取图片和参数。
-首次 tools/list 展示接入配置预选的工具范围。设置页默认生成全量配置，也可选择工作台、后台或标签范围；不支持动态刷新工具的客户端应预选所需范围。仅 core 模式需要 configure_tools(groups) 后刷新 tools/list：查词选 tags/skills，后台工作台选 workspace/images/skills，前台再加 frontend；core 始终保留。写入和付费 AI 调用前生成唯一 operation_id，超时先 get_operation(operation_id)，勿盲目重放。
+未指定 NOVELPROMPT_MCP_GROUPS / toolGroups 时，首次 tools/list 仅加载 core 与 tags。configure_tools() 查看目录；传 groups 替换本连接的分组，收到 notifications/tools/list_changed 后重读 tools/list。规则选 skills，重绘、收藏与反推选 images，画布选 frontend，后台工作台选 workspace，内置 AI 分析选 ai。core 始终保留。设置页全量配置显式传 all；不能刷新目录的客户端可在连接前预选所需组。写入和付费 AI 调用前生成唯一 operation_id，超时先 get_operation(operation_id)，勿盲目重放。
 按用户意图选择执行方式：查词、检查、只要结果用后台；“在软件里操作、每一步可见、演示给我看”用 ui_* 前台工具。前台流程允许后台只读查询及 report_workspace_progress 状态报告（报告后重新读取 token），不要混入后台数据写入来冒充可见步骤。未指定时，纯资料任务走后台；明确操作当前工作台走前台。
 执行方式（前台/后台）与处理者（你自己/内置 AI）独立。用户让你接管时选择 external，由你读取上下文、分析并写回；不要默认转调内置 AI。外部模式提交只保存需求，不会自动唤醒 Agent。
 无限画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 打开后读取 tab_id 与 revision。read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权。不把 ask_ai 当作外部 Agent 的判断。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`

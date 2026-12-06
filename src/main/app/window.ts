@@ -27,13 +27,10 @@ export function createWindowManager(onClosed: () => void) {
   let canvasReady = false
   let pendingClose: string | undefined
   let closeApproved = false
-  let quitAfterCanvas = false
+  let resolveCanvasQuit: ((closed: boolean) => void) | undefined
 
   function canvasCloseReady() {
     canvasReady = true
-    if (pendingClose) {
-      canvasWindow?.webContents.send('canvas:close-request', pendingClose)
-    }
   }
 
   function finishCanvasClose(requestId: string, approved: boolean) {
@@ -42,19 +39,45 @@ export function createWindowManager(onClosed: () => void) {
     }
     pendingClose = undefined
     if (!approved) {
-      quitAfterCanvas = false
+      resolveCanvasQuit?.(false)
       return
     }
     closeApproved = true
     canvasWindow.close()
   }
 
-  function deferQuitForCanvas(event: Electron.Event) {
-    if (canvasWindow && !canvasWindow.isDestroyed()) {
-      event.preventDefault()
-      quitAfterCanvas = true
-      canvasWindow.close()
+  function closeCanvasForQuit(): Promise<boolean> {
+    const window = canvasWindow
+    if (!window || window.isDestroyed()) {
+      return Promise.resolve(true)
     }
+    if (resolveCanvasQuit) {
+      return Promise.resolve(false)
+    }
+    return new Promise<boolean>((resolve) => {
+      resolveCanvasQuit = resolve
+      if (canvasReady) {
+        window.show()
+        window.focus()
+      }
+      window.close()
+    }).finally(() => {
+      resolveCanvasQuit = undefined
+    })
+  }
+
+  function deferQuitForCanvas(event: Electron.Event) {
+    if (!canvasWindow || canvasWindow.isDestroyed()) {
+      return
+    }
+    event.preventDefault()
+    void closeCanvasForQuit()
+      .then((closed) => {
+        if (closed) {
+          app.quit()
+        }
+      })
+      .catch((error) => console.error(error))
   }
 
   const WINDOW_TITLE = app.isPackaged ? 'NovelPrompt' : 'NovelPrompt · 开发版'
@@ -185,21 +208,30 @@ export function createWindowManager(onClosed: () => void) {
       },
     })
     window.on('close', (event) => {
-      if (closeApproved || window.webContents.isCrashed()) {
+      if (closeApproved || !canvasReady || window.webContents.isCrashed()) {
         closeApproved = false
         return
       }
       event.preventDefault()
       if (!pendingClose) {
         pendingClose = randomUUID()
-        if (canvasReady) {
-          window.webContents.send('canvas:close-request', pendingClose)
-        }
+        window.webContents.send('canvas:close-request', pendingClose)
       }
     })
+    // A new document must register its own close listener. A lost renderer cannot reply.
+    function resetCanvasDocument() {
+      canvasReady = false
+      closeApproved = false
+      if (pendingClose) {
+        pendingClose = undefined
+        window.close()
+      }
+    }
+    window.webContents.on('did-navigate', resetCanvasDocument)
+    window.webContents.on('render-process-gone', resetCanvasDocument)
     // A final renderer veto means the work changed after the user's decision.
     window.webContents.on('will-prevent-unload', () => {
-      quitAfterCanvas = false
+      resolveCanvasQuit?.(false)
       pendingClose = undefined
       closeApproved = false
     })
@@ -213,10 +245,7 @@ export function createWindowManager(onClosed: () => void) {
         canvasReady = false
         pendingClose = undefined
         closeApproved = false
-        if (quitAfterCanvas) {
-          quitAfterCanvas = false
-          app.quit()
-        }
+        resolveCanvasQuit?.(true)
       }
     })
 
@@ -249,6 +278,7 @@ export function createWindowManager(onClosed: () => void) {
     openCanvasWindow,
     canvasCloseReady,
     finishCanvasClose,
+    closeCanvasForQuit,
     deferQuitForCanvas,
   }
 }

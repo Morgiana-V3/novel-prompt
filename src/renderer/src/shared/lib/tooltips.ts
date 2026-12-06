@@ -7,12 +7,23 @@ export function installTooltips(): () => void {
   tip.setAttribute('popover', 'manual')
   let target: HTMLElement | null = null
   let timer = 0
-  let frame = 0
   let temporaryLabel = false
   const titles = new Map<HTMLElement, string>()
+  let measuredAnchor = false
+  const anchorResize = new ResizeObserver((entries) => {
+    const entry = entries.find((item) => item.target === target)
+    if (entry) {
+      if (measuredAnchor || !entry.target.getClientRects().length) {
+        hide()
+      }
+      measuredAnchor = true
+    }
+  })
   function hide() {
     clearTimeout(timer)
-    cancelAnimationFrame(frame)
+    anchorResize.disconnect()
+    document.removeEventListener('scroll', hide, true)
+    window.removeEventListener('resize', hide)
     if (tip.matches(':popover-open')) {
       tip.hidePopover()
     }
@@ -28,16 +39,30 @@ export function installTooltips(): () => void {
       }
     }
   }
-  const observer = new MutationObserver(() => {
-    for (const element of titles.keys()) {
+  const observer = new MutationObserver((records) => {
+    if (!target?.isConnected) {
+      reset()
+      return
+    }
+    for (const record of records) {
+      if (Array.from(record.removedNodes).some((node) => node.contains(target))) {
+        reset()
+        return
+      }
+      const element = record.target
+      if (record.type !== 'attributes' || !(element instanceof HTMLElement)) {
+        continue
+      }
       const value = element.getAttribute('title')
       if (value !== null) {
         titles.set(element, value)
         element.removeAttribute('title')
       }
     }
-    if (target && tip.isConnected) {
-      tip.textContent = titles.get(target) ?? ''
+    const label = titles.get(target) ?? ''
+    if (tip.isConnected && tip.textContent !== label) {
+      tip.textContent = label
+      place()
     }
   })
   function reset() {
@@ -81,7 +106,6 @@ export function installTooltips(): () => void {
     )
     tip.style.left = `${roundedLeft}px`
     tip.style.top = `${Math.round(top)}px`
-    frame = requestAnimationFrame(place)
   }
   function find(node: EventTarget | null): HTMLElement | null {
     for (
@@ -113,8 +137,9 @@ export function installTooltips(): () => void {
       if (text !== null) {
         titles.set(node, text)
         node.removeAttribute('title')
-        observer.observe(node, { attributes: true, attributeFilter: ['title'] })
       }
+      // Observe the anchor's parent chain so removing any ancestor dismisses the tip.
+      observer.observe(node, { childList: true, attributeFilter: ['title'] })
     }
     if (
       !element.hasAttribute('aria-label') &&
@@ -124,6 +149,8 @@ export function installTooltips(): () => void {
       element.setAttribute('aria-label', titles.get(element) ?? '')
       temporaryLabel = true
     }
+    document.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
     timer = window.setTimeout(() => {
       if (!target?.isConnected || !target.getClientRects().length || target.closest('[inert]')) {
         reset()
@@ -135,6 +162,10 @@ export function installTooltips(): () => void {
       const described = target.getAttribute('aria-describedby')
       target.setAttribute('aria-describedby', [described, tip.id].filter(Boolean).join(' '))
       place()
+      if (target) {
+        measuredAnchor = false
+        anchorResize.observe(target)
+      }
     }, delay)
   }
   const over = (pointerEvent: PointerEvent) => {
@@ -167,8 +198,6 @@ export function installTooltips(): () => void {
   document.addEventListener('focusout', blur, true)
   document.addEventListener('pointerdown', hide, true)
   document.addEventListener('keydown', key, true)
-  document.addEventListener('scroll', hide, true)
-  window.addEventListener('resize', hide)
   window.addEventListener('blur', reset)
   return () => {
     reset()
@@ -178,8 +207,6 @@ export function installTooltips(): () => void {
     document.removeEventListener('focusout', blur, true)
     document.removeEventListener('pointerdown', hide, true)
     document.removeEventListener('keydown', key, true)
-    document.removeEventListener('scroll', hide, true)
-    window.removeEventListener('resize', hide)
     window.removeEventListener('blur', reset)
   }
 }

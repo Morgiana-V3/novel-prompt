@@ -17,7 +17,8 @@ import { taskIsActive } from '../../shared/tasks/model'
 import { DesktopBridge } from '../adapters/desktop/bridge'
 import { registerApplicationIpc } from '../adapters/ipc/application'
 import { registerCanvasProjectIpc } from '../adapters/ipc/canvas-project'
-import { registerImagesIpc } from '../adapters/ipc/images'
+import { cleanInpaintPreviews } from '../adapters/mcp/inpaint-previews'
+import { cleanClipboardSnapshots, registerImagesIpc } from '../adapters/ipc/images'
 import { registerReverseIpc } from '../adapters/ipc/reverse'
 import { registerSettingsIpc } from '../adapters/ipc/settings'
 import { registerSkillsIpc } from '../adapters/ipc/skills'
@@ -68,6 +69,7 @@ export function startApplication(): void {
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined
   let changeTimer: ReturnType<typeof setTimeout> | undefined
   let migratingStorage = false
+  let isInstallingUpdate: (() => boolean) | undefined
   function notifyAppChanged() {
     if (changeTimer) {
       return
@@ -128,26 +130,33 @@ export function startApplication(): void {
       notification.show()
     },
   })
+  const canvasEvents = new Set([
+    'ai:step',
+    'nai:step',
+    'snippets:changed',
+    'skills:changed',
+    'gallery:changed',
+    'favorites:changed',
+  ])
+  let canvasWithActiveTasks: number | undefined
   const send = (channel: string, payload: unknown) => {
     if (windowManager.current && !windowManager.current.isDestroyed()) {
       windowManager.current.webContents.send(channel, payload)
     }
-    if (channel === 'gallery:changed' || channel === 'favorites:changed') {
-      const canvas = windowManager.canvas
-      if (canvas && !canvas.isDestroyed()) {
-        canvas.webContents.send(channel, payload)
-      }
+    const canvas = windowManager.canvas
+    if (canvas && !canvas.isDestroyed() && canvasEvents.has(channel)) {
+      canvas.webContents.send(channel, payload)
     }
     if (channel === 'tasks:changed') {
       notifyAppChanged()
       const snapshot = payload as TaskSnapshot
       notifyTasks(snapshot)
-      const canvas = windowManager.canvas
       if (canvas && !canvas.isDestroyed()) {
         const canvasTasks = snapshot.tasks.filter(
           (task) => task.kind === 'canvas-ai' && taskIsActive(task),
         )
-        if (canvasTasks.length) {
+        if (canvasTasks.length || canvasWithActiveTasks === canvas.id) {
+          canvasWithActiveTasks = canvasTasks.length ? canvas.id : undefined
           canvas.webContents.send('tasks:changed', {
             revision: snapshot.revision,
             tasks: canvasTasks,
@@ -164,7 +173,12 @@ export function startApplication(): void {
       getWindow: () => windowManager.current,
       getCanvasWindow: () => windowManager.canvas,
       focusClassicWindow: createWindow,
-      openCanvasWindow: windowManager.openCanvasWindow,
+      openCanvasWindow: async () => {
+        if (isInstallingUpdate?.()) {
+          throw new Error('正在准备安装更新，请等待安装或取消退出')
+        }
+        await windowManager.openCanvasWindow()
+      },
       canvasCloseReady: windowManager.canvasCloseReady,
       finishCanvasClose: windowManager.finishCanvasClose,
       send,
@@ -179,7 +193,7 @@ export function startApplication(): void {
     registerTagsIpc(context)
     registerSettingsIpc(context)
     registerSkillsIpc(context)
-    registerUpdatesIpc(context)
+    isInstallingUpdate = registerUpdatesIpc(context, windowManager.closeCanvasForQuit)
     registerImagesIpc(context)
     registerReverseIpc(context)
     registerWorkspaceIpc(context)
@@ -290,6 +304,8 @@ export function startApplication(): void {
           } else {
             storageRoot()
           }
+          cleanClipboardSnapshots()
+          cleanInpaintPreviews()
           clearTemporaryImages(false)
           tagStore.load()
           desktop = new DesktopBridge(() => windowManager.current, createWindow)
@@ -358,7 +374,7 @@ export function startApplication(): void {
         })
 
       app.on('window-all-closed', () => {
-        if (migratingStorage) {
+        if (migratingStorage || isInstallingUpdate?.()) {
           return
         }
         // Connected agents and in-flight work retain their shared host when the window closes.

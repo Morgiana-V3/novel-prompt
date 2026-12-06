@@ -1,6 +1,6 @@
 import type { UpdateProgress } from '../../../shared/tags/types'
 import { CATEGORY_LABEL } from '../../../shared/tags/types'
-import { extractJson } from '../../providers/chat/client'
+import { extractJson, paidChatError } from '../../providers/chat/client'
 import { tagStore } from '../tags/store'
 import { chat } from './chat'
 
@@ -36,19 +36,19 @@ export async function aiTranslate(
       ],
       { json: true, temperature: 0.2, thinking: false, signal },
     )
-    try {
-      const map = extractJson<Record<string, string>>(msg.content ?? '')
-      const valid: Record<string, string> = {}
-      for (const tag of batch) {
-        if (typeof map[tag.name] === 'string' && map[tag.name].trim()) {
-          valid[tag.name] = map[tag.name].trim()
-        }
+    const map = extractJson<Record<string, string>>(msg.content ?? '')
+    const valid: Record<string, string> = {}
+    for (const tag of batch) {
+      if (typeof map[tag.name] === 'string' && map[tag.name].trim()) {
+        valid[tag.name] = map[tag.name].trim()
       }
-      tagStore.addAiTranslations(valid)
-      done += Object.keys(valid).length
-    } catch {
-      /* 跳过本批 */
     }
+    const count = Object.keys(valid).length
+    if (!count) {
+      throw paidChatError('AI 未返回本批标签的有效翻译')
+    }
+    tagStore.addAiTranslations(valid)
+    done += count
   }
   tagStore.refreshTranslations()
   onProgress({ stage: 'done', message: `AI 翻译完成，共 ${done} 条` })

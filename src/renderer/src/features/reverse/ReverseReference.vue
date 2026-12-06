@@ -172,7 +172,7 @@ defineExpose({ bytes, clear })
     :tabindex="disabled ? -1 : 0"
     :aria-disabled="disabled"
     aria-label="选择或更换参考图片"
-    title="PNG / JPEG / WebP · ≤ 25 MB"
+    title="PNG / JPEG / WebP · ≤ 40 MB"
     @dragenter.prevent="dragEnter"
     @dragover.prevent="dragOver"
     @dragleave.prevent="dragLeave"

@@ -1,11 +1,7 @@
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, watch } from 'vue'
 import type { SavedRecipe } from '@shared/images/types'
-import { cleanErr } from '../../shared/lib/format'
-import { reportError } from '../../shared/lib/notifications'
+import { createMaterialCache, FAVORITES_BATCH, materialViewFor } from './canvas-material-cache'
 import type { CanvasFavoriteAsset, CanvasSession } from './session'
-
-const REFERENCED_LIMIT = 40
-const BATCH_SIZE = 20
 
 export interface FavoriteMaterial {
   asset: CanvasFavoriteAsset
@@ -26,120 +22,79 @@ function favoriteMaterial(recipe: SavedRecipe): FavoriteMaterial {
       height: request?.params?.height,
     },
     request,
-    imageUrl: recipe.imageUrl,
+    imageUrl:
+      recipe.imageUrl &&
+      `${recipe.imageUrl}?v=${encodeURIComponent(recipe.contentHash ?? recipe.createdAt)}`,
     thumbnail: recipe.thumbnail?.startsWith('data:image/png;') ? recipe.thumbnail : '',
     prompt: request?.base ?? '',
   }
 }
 
-export function useCanvasFavorites(getSession: () => CanvasSession, isBrowsing: () => boolean) {
-  const loading = ref(false)
-  const error = ref('')
-  const materials = shallowRef<FavoriteMaterial[]>([])
-  const placed = shallowRef(new Map<string, FavoriteMaterial>())
-  const selectedId = ref('')
-  const visibleCount = ref(BATCH_SIZE)
-  let isActive = true
-  let reloadRequested = false
-  let unsubscribe: (() => void) | undefined
+const favorites = createMaterialCache(
+  async () => {
+    const materials = (await window.canvasApi.recipesList()).map(favoriteMaterial)
+    return { materials, byId: new Map(materials.map((item) => [item.asset.favoriteId, item])) }
+  },
+  (changed) => window.canvasApi.onFavoritesChanged(changed),
+)
 
-  const totalCount = computed(() => materials.value.length)
-  const hasMore = computed(() => visibleCount.value < materials.value.length)
-  const displayedFavorites = computed(() => materials.value.slice(0, visibleCount.value))
-  const selectedFavorite = computed(() =>
-    materials.value.find(({ asset }) => asset.favoriteId === selectedId.value),
+import.meta.hot?.dispose(favorites.dispose)
+
+export function useCanvasFavorites(getSession: () => CanvasSession, isBrowsing: () => boolean) {
+  const view = materialViewFor(getSession())
+  const totalCount = computed(() => favorites.snapshot.value?.materials.length ?? 0)
+  const hasMore = computed(() => view.favoriteCount < totalCount.value)
+  const displayedFavorites = computed(
+    () => favorites.snapshot.value?.materials.slice(0, view.favoriteCount) ?? [],
   )
+  const selectedFavorite = computed(() => favorites.snapshot.value?.byId.get(view.favoriteId))
 
   function loadMore() {
-    if (visibleCount.value < materials.value.length) {
-      visibleCount.value = Math.min(materials.value.length, visibleCount.value + BATCH_SIZE)
+    if (hasMore.value) {
+      view.favoriteCount += FAVORITES_BATCH
     }
   }
 
   function selectFavorite(id: string) {
-    selectedId.value = id
+    view.favoriteId = id
   }
 
   function favoriteUrlFor(id: string) {
-    const material =
-      materials.value.find(({ asset }) => asset.favoriteId === id) ?? placed.value.get(id)
+    const material = favorites.snapshot.value?.byId.get(id)
+    if (material?.imageUrl && favorites.revision.value) {
+      return `${material.imageUrl}&revision=${favorites.revision.value}`
+    }
     return material?.imageUrl || material?.thumbnail
   }
 
-  async function refreshFavorites() {
-    if (!isActive) {
-      return
-    }
-    if (loading.value) {
-      reloadRequested = true
-      return
-    }
-    loading.value = true
-    error.value = ''
-    try {
-      const records = await window.canvasApi.recipesList()
-      if (!isActive) {
+  favorites.observe(
+    () =>
+      isBrowsing() ||
+      (!favorites.snapshot.value &&
+        getSession().images.some(({ asset }) => asset.kind === 'favorite')),
+  )
+  watch(
+    favorites.snapshot,
+    (snapshot) => {
+      if (!snapshot) {
         return
       }
-
-      const byId = new Map(records.map((recipe) => [recipe.id, recipe]))
-      const placedMaterials = new Map<string, FavoriteMaterial>()
       for (const { asset } of getSession().images) {
-        if (asset.kind !== 'favorite') {
-          continue
-        }
-        const record = byId.get(asset.favoriteId)
-        if (!record) {
-          continue
-        }
-        asset.label = record.name
-        if (placedMaterials.size < REFERENCED_LIMIT) {
-          placedMaterials.set(asset.favoriteId, favoriteMaterial(record))
+        if (asset.kind === 'favorite') {
+          const material = snapshot.byId.get(asset.favoriteId)
+          if (material) {
+            asset.label = material.asset.label
+          }
         }
       }
-      materials.value = records.map(favoriteMaterial)
-      placed.value = placedMaterials
-    } catch (reason) {
-      if (isActive) {
-        error.value = cleanErr(reason)
-      }
-    } finally {
-      if (isActive) {
-        loading.value = false
-        if (reloadRequested) {
-          reloadRequested = false
-          refreshFavorites().catch(reportError)
-        }
-      }
-    }
-  }
-
-  watch(isBrowsing, (browsing) => {
-    if (browsing) {
-      refreshFavorites().catch(reportError)
-    }
-  })
-
-  onMounted(() => {
-    unsubscribe = window.canvasApi.onFavoritesChanged(() => {
-      if (isBrowsing() || getSession().images.some(({ asset }) => asset.kind === 'favorite')) {
-        refreshFavorites().catch(reportError)
-      }
-    })
-    if (getSession().images.some(({ asset }) => asset.kind === 'favorite')) {
-      refreshFavorites().catch(reportError)
-    }
-  })
-
-  onBeforeUnmount(() => {
-    isActive = false
-    unsubscribe?.()
-  })
+    },
+    { immediate: true },
+  )
 
   return {
-    loading,
-    error,
-    refreshFavorites,
+    loading: favorites.loading,
+    error: favorites.error,
+    refreshFavorites: favorites.invalidate,
     displayedFavorites,
     selectedFavorite,
     selectFavorite,

@@ -51,6 +51,26 @@ export function vibeStatuses(entries: VibeReference[]): VibeCacheStatus[] {
   return entries.map(status)
 }
 
+export function resetUncertainVibe(entry: VibeReference): void {
+  if (!validVibes([entry])) {
+    throw new Error('Vibe Transfer 配置无效')
+  }
+  const path = cachePath(entry)
+  if (encoding.has(path)) {
+    throw new Error('这张图仍在编码，请等待编码结束后再核对')
+  }
+  if (status(entry) !== 'uncertain') {
+    throw new Error('编码状态已变化，请查看最新状态')
+  }
+  // 有效缓存已由状态检查排除。先移除无效缓存，最后释放待核对标记。
+  if (existsSync(path)) {
+    unlinkSync(path)
+  }
+  if (existsSync(path + '.pending')) {
+    unlinkSync(path + '.pending')
+  }
+}
+
 export function preparedVibes(entries: VibeReference[]): string[] {
   return entries.map((entry) => {
     if (status(entry) !== 'ready') {

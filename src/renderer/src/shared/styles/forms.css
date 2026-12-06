@@ -142,7 +142,6 @@
   border-radius: 10px;
   border: 1px solid var(--line2);
   background: #fff;
-  outline: none;
   transition:
     border-color var(--dur-base) var(--ease-out),
     box-shadow var(--dur-base) var(--ease-out);
@@ -227,11 +226,6 @@ input[type='checkbox']:checked {
 input[type='checkbox']:checked::before {
   opacity: 1;
   transform: rotate(-45deg) scale(1);
-}
-
-input[type='checkbox']:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
 }
 
 input[type='checkbox']:disabled {

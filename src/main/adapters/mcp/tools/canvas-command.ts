@@ -12,24 +12,45 @@ import type { Schema } from '../schema'
 
 const id = { type: 'string', minLength: 1, maxLength: 256 }
 const nodeId = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
+// Discovery and runtime rejection use the same action signatures.
+const actionDomains = {
+  窗口与视图: {
+    open_window: [],
+    new_tab: ['title'],
+    switch_tab: ['target_tab_id'],
+    fit_all: [],
+    select_node: ['node_id', 'output_id'],
+    set_ai_drawer: ['open'],
+  },
+  素材与编辑: {
+    place_image: ['image_name'],
+    nudge_node: ['node_id', 'direction', 'large'],
+    undo: [],
+    redo: [],
+    add_ai_reference: ['node_id', 'output_id'],
+    propose_edit: ['message', 'edit', 'references'],
+    apply_proposal: ['proposal_id'],
+  },
+  授权执行: {
+    ask_ai: ['message', 'mode', 'references', 'confirm'],
+    run_operation: ['node_id', 'confirm'],
+  },
+}
 const fields: Record<CanvasCommandAction['kind'], string[]> = {
-  open_window: [],
-  fit_all: [],
-  undo: [],
-  redo: [],
-  new_tab: ['title'],
-  switch_tab: ['target_tab_id'],
-  place_image: ['image_name'],
-  select_node: ['node_id', 'output_id'],
-  add_ai_reference: ['node_id', 'output_id'],
-  nudge_node: ['node_id', 'direction', 'large'],
-  set_ai_drawer: ['open'],
-  ask_ai: ['message', 'mode', 'references', 'confirm'],
-  propose_edit: ['message', 'edit', 'references'],
-  apply_proposal: ['proposal_id'],
-  run_operation: ['node_id', 'confirm'],
+  ...actionDomains.窗口与视图,
+  ...actionDomains.素材与编辑,
+  ...actionDomains.授权执行,
 }
 const optional = new Set(['output_id', 'references', 'large'])
+const signatures = Object.entries(actionDomains)
+  .map(([domain, actions]) => {
+    const names = Object.entries(actions).map(([action, keys]) => {
+      const parameters = keys.map((key: string) => (optional.has(key) ? key + '?' : key))
+      return parameters.length ? `${action}(${parameters.join(',')})` : action
+    })
+    return domain + '：' + names.join('、')
+  })
+  .join('。')
 function actionFrom(args: Record<string, unknown>): CanvasCommandAction {
   const kind = args.action as CanvasCommandAction['kind']
   const allowed = fields[kind]
@@ -134,8 +155,7 @@ export function canvasCommandTool(
   return {
     name: 'ui_infinite_canvas',
     title: '前台 · 操作无限画布',
-    description:
-      'open_window 打开/聚焦，其他动作须提供活动 tab_id 和 expected_revision。fit_all 定位当前标签所有元素；undo 与 redo 撤销、重做当前标签的一次编辑；new_tab(title)、switch_tab(target_tab_id)、place_image(image_name)、select_node(node_id,可选 output_id)、nudge_node(node_id,direction,可选 large)、set_ai_drawer(open)、add_ai_reference(node_id,可选 output_id) 将节点固定到本标签当前对话草稿、propose_edit(message,edit,可选 references)、apply_proposal(proposal_id)、ask_ai(message,mode,confirm:true,可选 references)、run_operation(node_id,confirm:true)。外部 Agent 自行看图并提交 propose_edit，采纳后另行执行。内置 AI 和实际生图遵守用户权限，可能收费。结果用 get_infinite_canvas_context/read_image 核对；operation_id 应于调用前生成，结果未知查询 get_operation。',
+    description: `${signatures}。? 为可选参数。每次先生成 operation_id；除 open_window 外须传活动 tab_id、expected_revision。propose_edit 仅提议，apply_proposal 仅采纳；ask_ai 与 run_operation 单独授权并传 confirm:true。结果未知查询 get_operation。`,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',

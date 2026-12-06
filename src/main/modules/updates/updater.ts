@@ -79,7 +79,9 @@ export class AppUpdateService {
     driver.on('update-downloaded', () =>
       this.patch({ stage: 'ready', percent: 100, error: undefined }),
     )
-    driver.on('error', (error) => this.fail(error))
+    driver.on('error', (error) => {
+      this.fail(error, this.state.stage === 'installing' ? 'ready' : 'error')
+    })
   }
   snapshot(): UpdateInfo {
     return { ...this.state }
@@ -88,9 +90,9 @@ export class AppUpdateService {
     this.state = { ...this.state, ...patch, revision: (this.state.revision ?? 0) + 1 }
     this.publish(this.snapshot())
   }
-  private fail(error: unknown) {
+  private fail(error: unknown, stage: 'ready' | 'error' = 'error') {
     this.patch({
-      stage: 'error',
+      stage,
       error: String(error instanceof Error ? error.message : error).slice(0, 1000),
     })
   }
@@ -162,7 +164,7 @@ export class AppUpdateService {
       })
     return this.downloading
   }
-  install(): void {
+  async install(closeCanvasForQuit: () => Promise<boolean>): Promise<void> {
     if (!this.driver || this.state.stage !== 'ready') {
       throw new Error('更新尚未下载完成')
     }
@@ -171,9 +173,17 @@ export class AppUpdateService {
     }
     this.patch({ stage: 'installing', error: undefined })
     try {
-      this.driver.quitAndInstall(true, true)
+      // The Windows driver launches the installer before Electron emits before-quit.
+      if (!(await closeCanvasForQuit())) {
+        this.patch({ stage: 'ready', error: undefined })
+        return
+      }
+      if (this.isBusy()) {
+        throw new Error('还有任务正在运行，请等任务结束后再更新')
+      }
+      await this.driver.quitAndInstall(true, true)
     } catch (error) {
-      this.fail(error)
+      this.fail(error, 'ready')
       throw error
     }
   }

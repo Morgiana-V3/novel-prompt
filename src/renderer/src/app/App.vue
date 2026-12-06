@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { activeModalDialog, topShortcutOverlay } from '../shared/lib/overlay-guard'
 import { vSegIndicator } from '../shared/lib/seg-indicator'
 import { useDesktopSession } from './desktop/use-desktop-session'
 import {
@@ -17,7 +18,17 @@ import { reportError } from '../shared/lib/notifications'
 import { settingsState } from '../features/settings/state'
 import { tagState } from '../features/tags/state'
 import { shellState } from '../shared/state/shell'
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import {
+  computed,
+  defineComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  provide,
+  ref,
+  watch,
+  type ComponentPublicInstance,
+} from 'vue'
 import { DEFAULT_COLLECTION } from '@shared/images/collections'
 import {
   collections,
@@ -25,7 +36,7 @@ import {
   refreshCollections,
 } from '../features/gallery/collections-state'
 import ImageIntakeDialog from './components/ImageIntakeDialog.vue'
-import { useImageIntake } from './use-image-intake'
+import { useImageIntake, type ImageUse } from './use-image-intake'
 import { refreshDb } from '../features/tags/state'
 import { loadSkills } from '../features/skills/state'
 import { saveSettings, checkUpdate, dismissUpdate, receiveUpdate } from '../features/settings/state'
@@ -150,8 +161,19 @@ watch(
 function navigateCreation(tab: Tab) {
   shellState.tab = tab
 }
-const pageVisible = (tab: Tab) =>
-  creationActive.value ? creationPanel.value === tab : shellState.tab === tab
+const activePage = computed(() => (creationActive.value ? creationPanel.value : shellState.tab))
+const mountedPages = ref(new Set<Tab>())
+// The generator also owns the toolbar and shortcuts visible on the other creation panels.
+const generationControlsMounted = computed(() =>
+  CREATION_PANELS.some((panel) => mountedPages.value.has(panel)),
+)
+watch(
+  activePage,
+  (page) => {
+    mountedPages.value.add(page)
+  },
+  { immediate: true },
+)
 const development = ref(false)
 const cleanup = ref({ pending: 0, message: '' })
 const cleanupBusy = ref(false)
@@ -182,12 +204,55 @@ const generateView = ref<InstanceType<typeof GenerateView>>()
 const aiView = ref<InstanceType<typeof AiView>>()
 const contentEl = ref<HTMLElement>()
 
+function openTagDownloads() {
+  settingsState.settingsAnchor = 'tag-download'
+  shellState.tab = 'settings'
+}
+
+function focusSearchOnMount() {
+  if (shellState.tab === 'search') {
+    contentEl.value?.querySelector<HTMLInputElement>('.search-input')?.focus()
+  }
+}
+
+// Desktop commands can inspect the workspace before navigation, or open a project by id
+// before changing tabs. Only commands that need the editor should mount its actual view.
+async function requireWorkspace() {
+  mountedPages.value.add('workspace')
+  await nextTick()
+  if (!workspaceView.value) {
+    throw new Error('精修页尚未就绪')
+  }
+  return workspaceView.value
+}
+const WorkspacePage = defineComponent({
+  setup() {
+    const actions = {
+      desktopState: () => workspaceView.value?.desktopState() ?? null,
+      isCreating: () => workspaceView.value?.isCreating() ?? false,
+      agentOpen: async (id) => (await requireWorkspace()).agentOpen(id),
+      frontendAction: async (request, context) =>
+        (await requireWorkspace()).frontendAction(request, context),
+      beginRemote: async (id, lease) => workspaceView.value?.beginRemote(id, lease),
+      endRemote: async (id, lease) => workspaceView.value?.endRemote(id, lease),
+      prepareUpdate: async () => (await workspaceView.value?.prepareUpdate()) ?? true,
+      stageImageToImage: async (image) => (await requireWorkspace()).stageImageToImage(image),
+      importDroppedImage: async (file) => (await requireWorkspace()).importDroppedImage(file),
+    } satisfies Omit<InstanceType<typeof WorkspacesView>, keyof ComponentPublicInstance>
+    return actions
+  },
+  render() {
+    return this.$slots.default?.()
+  },
+})
+const workspacePage = ref<InstanceType<typeof WorkspacePage>>()
 function openCanvasWindow() {
   void window.api.openCanvasWindow().catch(reportError)
 }
 
 /** 侧栏选中项的白色高亮块：切换页面时滑到新位置，而不是瞬间跳过去 */
 const navEl = ref<HTMLElement>()
+const sidebarExpanded = ref(false)
 const navMark = ref({ y: 0, height: 0, visible: false, animate: false })
 function placeNavMark() {
   const active = navEl.value?.querySelector<HTMLElement>('.nav-item.active')
@@ -217,25 +282,66 @@ onMounted(() => {
 })
 onBeforeUnmount(() => navObserver?.disconnect())
 
-/** toast 默认贴底居中；当前页面底部有操作栏（data-toast-avoid）时抬到栏上方，避免盖住生成等按钮 */
+// Let Chromium deliver cancel to the front native confirmation, ahead of window-level Esc handlers.
+function guardConfirmationEscape(event: KeyboardEvent) {
+  if (
+    event.key === 'Escape' &&
+    !event.isComposing &&
+    topShortcutOverlay()?.matches('dialog:modal[role="alertdialog"]')
+  ) {
+    event.stopImmediatePropagation()
+  }
+}
+onMounted(() => window.addEventListener('keydown', guardConfirmationEscape, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', guardConfirmationEscape, true))
+
 const toastBottom = ref(28)
+const toastHost = ref<HTMLElement | 'body'>('body')
+const toastElement = ref<HTMLElement>()
 watch(
-  () => shellState.toast,
-  (text) => {
-    // 在 toast 渲染前量好底栏位置，避免先出现在底部再跳上去
-    if (!text) {
+  () => !!shellState.toast,
+  (visible, _, onCleanup) => {
+    if (!visible) {
       return
     }
-    let bottom = 28
-    for (const bar of document.querySelectorAll<HTMLElement>('[data-toast-avoid]')) {
-      const rect = bar.getBoundingClientRect()
-      if (rect.height && rect.bottom >= window.innerHeight - 4) {
-        bottom = Math.max(bottom, Math.round(window.innerHeight - rect.top + 12))
+    function placeToast() {
+      // showModal 的顶层和 inert 边界都不能用 z-index 跨过。
+      const modal = activeModalDialog()
+      toastHost.value = modal ?? 'body'
+      const viewer = document.querySelector('.image-viewer')
+      const surface = modal ?? viewer ?? document
+      let bottom = 28
+      for (const bar of surface.querySelectorAll('[data-toast-avoid]')) {
+        const rect = bar.getBoundingClientRect()
+        if (rect.height && (viewer?.contains(bar) || rect.bottom >= innerHeight - 4)) {
+          bottom = Math.max(bottom, Math.round(innerHeight - rect.top + 12))
+        }
       }
+      toastBottom.value = bottom
     }
-    toastBottom.value = bottom
+    placeToast()
+    const observer = new MutationObserver(placeToast)
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    })
+    window.addEventListener('resize', placeToast)
+    onCleanup(() => {
+      observer.disconnect()
+      window.removeEventListener('resize', placeToast)
+    })
   },
-  { flush: 'pre' },
+)
+watch(
+  [toastElement, toastHost],
+  ([element, host]) => {
+    if (element && host !== 'body' && !element.matches(':popover-open')) {
+      element.showPopover()
+    }
+  },
+  { flush: 'post' },
 )
 
 /** 切页方向：在新视图显示前写入，page-in 动画据此从下方或上方滑入 */
@@ -295,7 +401,7 @@ const {
 } = useDesktopSession({
   confirmation,
   creationPanel,
-  workspaceView,
+  workspaceView: workspacePage,
   generateView,
   aiView,
   reverseView,
@@ -306,7 +412,7 @@ provide(prepareUpdateKey, async () => {
   reverseView.value?.prepareUpdate()
   settingsView.value?.prepareUpdate()
   generateView.value?.prepareUpdate()
-  if (!(await workspaceView.value?.prepareUpdate())) {
+  if ((await workspacePage.value?.prepareUpdate()) === false) {
     throw new Error('请先保存或完成图片精修中的编辑，再重启更新')
   }
   flushWorkspace()
@@ -393,7 +499,10 @@ async function setVersion(modelVersion: NaiVersion) {
 }
 
 async function prepareReferenceCleanup() {
-  if (frontend.value?.status === 'running' || !(await workspaceView.value?.prepareUpdate())) {
+  if (
+    frontend.value?.status === 'running' ||
+    (await workspacePage.value?.prepareUpdate()) === false
+  ) {
     throw new Error('请先完成当前工作台编辑或任务，再回收参考素材')
   }
   generateView.value?.prepareUpdate()
@@ -427,10 +536,8 @@ const {
     shellState.tab = 'reverse'
   },
   workspace: async (file) => {
-    if (!workspaceView.value) {
-      throw new Error('精修页尚未就绪')
-    }
-    await workspaceView.value.importDroppedImage(file)
+    const view = await requireWorkspace()
+    await view.importDroppedImage(file)
     shellState.tab = 'workspace'
     toast('已创建精修项目')
   },
@@ -525,6 +632,13 @@ const {
     })
   },
 })
+async function chooseIncomingImage(action: ImageUse, choice?: string) {
+  if (action === 'reverse' && !reverseView.value) {
+    mountedPages.value.add(action)
+    await nextTick()
+  }
+  await chooseImageUse(action, choice)
+}
 </script>
 
 <template>
@@ -555,7 +669,7 @@ const {
     :collections="collections"
     :default-collection-id="DEFAULT_COLLECTION"
     :model="settingsState.settings?.naiVersion ?? 'v4.5'"
-    @choose="chooseImageUse"
+    @choose="chooseIncomingImage"
     @cancel="closeImageIntake"
   />
   <div
@@ -565,10 +679,22 @@ const {
     @drop="onDrop"
   >
     <aside
+      id="main-sidebar"
       class="sidebar"
+      :class="{ expanded: sidebarExpanded }"
       :inert="frontend?.status === 'running'"
     >
       <div class="brand">
+        <button
+          class="icon-btn sidebar-toggle"
+          aria-controls="main-sidebar"
+          :aria-expanded="sidebarExpanded"
+          :aria-label="sidebarExpanded ? '收起侧栏' : '展开侧栏'"
+          :title="sidebarExpanded ? '收起侧栏' : '展开侧栏'"
+          @click="sidebarExpanded = !sidebarExpanded"
+        >
+          <Icon name="panel" />
+        </button>
         <Mascot
           mood="avatar"
           :size="46"
@@ -604,6 +730,8 @@ const {
           ></div>
           <button
             :class="['nav-item', { active: shellState.tab === t.key }]"
+            :aria-label="t.label"
+            :title="t.label"
             @click="shellState.tab = t.key"
           >
             <Icon :name="t.icon" />
@@ -613,6 +741,7 @@ const {
             v-if="t.key === 'workspace'"
             class="nav-item"
             title="打开无限画布窗口"
+            aria-label="无限画布"
             @click="openCanvasWindow"
           >
             <Icon name="canvas" />
@@ -758,33 +887,58 @@ const {
           :panel="creationPanel"
           @navigate="navigateCreation"
         >
-          <CompareView v-show="pageVisible('compare')" />
+          <CompareView
+            v-if="mountedPages.has('compare')"
+            v-show="activePage === 'compare'"
+          />
           <AiView
-            v-show="pageVisible('ai')"
+            v-if="mountedPages.has('ai')"
+            v-show="activePage === 'ai'"
             ref="aiView"
           />
-          <PreviewView v-show="pageVisible('preview')" />
+          <PreviewView
+            v-if="mountedPages.has('preview')"
+            v-show="activePage === 'preview'"
+          />
           <GenerateView
-            v-show="pageVisible('generate')"
+            v-if="generationControlsMounted"
+            v-show="activePage === 'generate'"
             ref="generateView"
           />
         </CreationLayout>
         <ReverseView
+          v-if="mountedPages.has('reverse')"
           v-show="shellState.tab === 'reverse'"
           ref="reverseView"
         />
-        <ArtistStudio v-show="shellState.tab === 'artists'" />
-        <SearchView v-show="shellState.tab === 'search'" />
-        <WorkspacesView
-          v-show="shellState.tab === 'workspace'"
-          ref="workspaceView"
+        <ArtistStudio
+          v-if="mountedPages.has('artists')"
+          v-show="shellState.tab === 'artists'"
         />
+        <SearchView
+          v-if="mountedPages.has('search')"
+          v-show="shellState.tab === 'search'"
+          @vue:mounted="focusSearchOnMount"
+          @open-tag-downloads="openTagDownloads"
+        />
+        <WorkspacePage ref="workspacePage">
+          <WorkspacesView
+            v-if="mountedPages.has('workspace')"
+            v-show="shellState.tab === 'workspace'"
+            ref="workspaceView"
+          />
+        </WorkspacePage>
         <GalleryView
+          v-if="mountedPages.has('gallery')"
           v-show="shellState.tab === 'gallery'"
           :prepare-reference-cleanup="prepareReferenceCleanup"
         />
-        <FavoritesView v-show="shellState.tab === 'favorites'" />
+        <FavoritesView
+          v-if="mountedPages.has('favorites')"
+          v-show="shellState.tab === 'favorites'"
+        />
         <SettingsView
+          v-if="mountedPages.has('settings')"
           v-show="shellState.tab === 'settings'"
           ref="settingsView"
         />
@@ -806,32 +960,82 @@ const {
       </div>
     </transition>
 
-    <transition name="toast">
-      <div
-        v-if="shellState.toast"
-        class="toast"
-        :style="{ bottom: `${toastBottom}px` }"
-        role="status"
-        aria-live="polite"
-      >
-        <Icon
-          name="paw"
-          :size="16"
-        />
-        <span>{{ shellState.toast }}</span>
-        <button
-          v-if="shellState.toastAction"
-          class="toast-action"
-          @click="runToastAction"
+    <Teleport :to="toastHost">
+      <transition name="toast">
+        <div
+          v-if="shellState.toast"
+          ref="toastElement"
+          class="toast"
+          :popover="toastHost === 'body' ? undefined : 'manual'"
+          :style="{ bottom: `${toastBottom}px` }"
+          role="status"
+          aria-live="polite"
         >
-          {{ shellState.toastAction.label }}
-        </button>
-      </div>
-    </transition>
+          <Icon
+            name="paw"
+            :size="16"
+          />
+          <span>{{ shellState.toast }}</span>
+          <button
+            v-if="shellState.toastAction"
+            class="toast-action"
+            @click="runToastAction"
+          >
+            {{ shellState.toastAction.label }}
+          </button>
+        </div>
+      </transition>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
+.sidebar-toggle {
+  display: none;
+}
+
+@media (width <= 960px) {
+  .layout {
+    padding-left: 64px;
+  }
+
+  .sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 10;
+    width: 64px;
+    padding-inline: 6px;
+  }
+
+  .sidebar.expanded {
+    width: 220px;
+    box-shadow: var(--shadow-pop);
+  }
+
+  .sidebar-toggle {
+    display: inline-grid;
+    flex: none;
+    -webkit-app-region: no-drag;
+  }
+
+  .brand-avatar,
+  .sidebar:not(.expanded) .brand > div,
+  .sidebar:not(.expanded) .nav-label,
+  .sidebar:not(.expanded) .side-bottom {
+    display: none;
+  }
+
+  .sidebar:not(.expanded) .brand,
+  .sidebar:not(.expanded) .nav-item {
+    justify-content: center;
+  }
+}
+
+/* Teleported modal surfaces own focus even when their opener was a page shortcut target. */
+:global(body:has(> .pos-mask, > .position-compare-mask, > .ip-mask, > .pit-mask) #app) {
+  interactivity: inert;
+}
+
 .agent-status-slot {
   margin-left: auto;
   min-width: 0;

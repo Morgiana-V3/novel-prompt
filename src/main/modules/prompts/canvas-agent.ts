@@ -18,7 +18,12 @@ import {
 import { defaultCanvasVersion } from '../../../shared/canvas-project'
 import { CANVAS_EDIT_SCHEMA, parseCanvasProposalEdit } from '../../../shared/canvas-ai-proposal'
 import type { NaiVersion } from '../../../shared/generation/types'
-import type { ChatInputMessage, ChatPart, ToolDef } from '../../providers/chat/client'
+import {
+  paidChatError,
+  type ChatInputMessage,
+  type ChatPart,
+  type ToolDef,
+} from '../../providers/chat/client'
 import { imagePath } from '../images/access'
 import { favoriteImagePath } from '../images/recipes'
 import { composeSkills } from '../skills/service'
@@ -549,7 +554,7 @@ export async function askCanvasAi(
           content: JSON.stringify({ ok: true, proposed: true }),
         })
       } catch (reason) {
-        throw new Error(
+        throw paidChatError(
           `画布方案无效：${reason instanceof Error ? reason.message : String(reason)}`,
         )
       }
@@ -583,7 +588,7 @@ export async function askCanvasAi(
   }
 
   if (!combinedMessage) {
-    throw new Error('模型没有返回可显示的回复，请调整描述后重试。')
+    throw paidChatError('模型没有返回可显示的回复')
   }
 
   return { message: combinedMessage }

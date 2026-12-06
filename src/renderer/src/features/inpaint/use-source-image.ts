@@ -19,26 +19,34 @@ interface SourceImageHost {
   promptNote: Ref<string>
   initialEditor: () => PageEditorState | undefined
   isAlive: () => boolean
-  resetEditor: (readPrompt: boolean) => Promise<void>
+  resetEditor: (readPrompt: boolean, isCurrent: () => boolean) => Promise<void>
 }
 
 /** Owns decoding, metadata import and the lifetime of the source object URL. */
 export function useSourceImage(host: SourceImageHost) {
   const { source, sourceUrl, loading, error, width, height, draft, settings, promptNote } = host
   const sourceHadPreciseReferences = ref(false)
+  let loadSeq = 0
   async function loadSource(image: NaiImage, readPrompt = true) {
+    const requestId = ++loadSeq
+    const isCurrent = () => requestId === loadSeq && host.isAlive()
+    if (!isCurrent()) {
+      return
+    }
     loading.value = true
     error.value = ''
     let url = ''
     try {
       const bytes = await window.api.naiReadImage(image.name)
+      if (!isCurrent()) {
+        return
+      }
       const blob = new Blob([new Uint8Array(bytes)], { type: 'image/png' })
       url = URL.createObjectURL(blob)
       const img = new Image()
       img.src = url
       await img.decode()
-      if (!host.isAlive()) {
-        URL.revokeObjectURL(url)
+      if (!isCurrent()) {
         return
       }
       if (
@@ -51,6 +59,9 @@ export function useSourceImage(host: SourceImageHost) {
       if (readPrompt) {
         try {
           const meta = await readPngPrompt(blob)
+          if (!isCurrent()) {
+            return
+          }
           draft.base = meta.base
           draft.negative = meta.negative
           draft.characters = toDrafts(meta.characters)
@@ -67,33 +78,46 @@ export function useSourceImage(host: SourceImageHost) {
           }
           promptNote.value = ''
         } catch {
+          if (!isCurrent()) {
+            return
+          }
           sourceHadPreciseReferences.value = false
           promptNote.value = '这张图没有生成记录，已带入当前提示词，请核对后修改。'
         }
-      }
-      if (!host.isAlive()) {
-        URL.revokeObjectURL(url)
-        return
+      } else {
+        sourceHadPreciseReferences.value = false
       }
       if (sourceUrl.value) {
         URL.revokeObjectURL(sourceUrl.value)
       }
       sourceUrl.value = url
+      url = '' // The editor now owns the URL until replacement or unmount.
       source.value = image
       width.value = img.naturalWidth
       height.value = img.naturalHeight
-      await host.resetEditor(readPrompt)
-    } catch (error2) {
+      await host.resetEditor(readPrompt, isCurrent)
+    } catch (cause) {
+      if (isCurrent()) {
+        error.value = cleanErr(cause)
+        if (readPrompt && sourceUrl.value) {
+          // A workspace may already have switched owners. Its save must not use the previous mask.
+          URL.revokeObjectURL(sourceUrl.value)
+          sourceUrl.value = ''
+          sourceHadPreciseReferences.value = false
+        }
+      }
+    } finally {
       if (url) {
         URL.revokeObjectURL(url)
       }
-      error.value = cleanErr(error2)
-    } finally {
-      loading.value = false
+      if (isCurrent()) {
+        loading.value = false
+      }
     }
   }
 
   onBeforeUnmount(() => {
+    loadSeq++
     if (sourceUrl.value) {
       URL.revokeObjectURL(sourceUrl.value)
     }

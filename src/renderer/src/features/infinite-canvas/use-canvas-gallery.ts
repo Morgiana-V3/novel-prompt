@@ -1,37 +1,42 @@
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { DEFAULT_COLLECTION, type ImageCollection } from '@shared/images/collections'
-import type { NaiImage } from '@shared/images/types'
-import { cleanErr } from '../../shared/lib/format'
-import { reportError } from '../../shared/lib/notifications'
+import { computed, toRef, watch } from 'vue'
+import { DEFAULT_COLLECTION } from '@shared/images/collections'
+import { createMaterialCache, GALLERY_BATCH, materialViewFor } from './canvas-material-cache'
 import type { CanvasGalleryAsset, CanvasSession } from './session'
 
-const BATCH_SIZE = 24
+const gallery = createMaterialCache(
+  async () => {
+    const [library, collections] = await Promise.all([
+      window.canvasApi.naiList(),
+      window.canvasApi.collectionsList(),
+    ])
+    const images = library.filter((image) => !image.missing)
+    return { images, collections, byName: new Map(images.map((image) => [image.name, image])) }
+  },
+  (changed) => window.canvasApi.onGalleryChanged(changed),
+)
+
+import.meta.hot?.dispose(gallery.dispose)
 
 export function useCanvasGallery(getSession: () => CanvasSession, isBrowsing: () => boolean) {
-  const loading = ref(false)
-  const error = ref('')
-  const images = shallowRef<NaiImage[]>([])
-  const collections = shallowRef<ImageCollection[]>([])
-  const collection = ref('')
-  const visibleCount = ref(BATCH_SIZE)
-  let isActive = true
-  let reloadRequested = false
-  let unsubscribe: (() => void) | undefined
-
+  const view = materialViewFor(getSession())
+  const collection = toRef(view, 'collection')
   const collectionOptions = computed(() => [
     { value: '', label: '全部图集' },
-    ...collections.value.map(({ id, name }) => ({ value: id, label: name })),
+    ...(gallery.snapshot.value?.collections ?? []).map(({ id, name }) => ({
+      value: id,
+      label: name,
+    })),
   ])
-  const filteredImages = computed(() =>
-    images.value.filter(
-      (image) =>
-        !collection.value || (image.collectionId ?? DEFAULT_COLLECTION) === collection.value,
-    ),
-  )
+  const filteredImages = computed(() => {
+    const images = gallery.snapshot.value?.images ?? []
+    return collection.value
+      ? images.filter((image) => (image.collectionId ?? DEFAULT_COLLECTION) === collection.value)
+      : images
+  })
   const totalCount = computed(() => filteredImages.value.length)
-  const hasMore = computed(() => visibleCount.value < filteredImages.value.length)
+  const hasMore = computed(() => view.galleryCount < totalCount.value)
   const displayedAssets = computed(() =>
-    filteredImages.value.slice(0, visibleCount.value).map((image): CanvasGalleryAsset => ({
+    filteredImages.value.slice(0, view.galleryCount).map((image): CanvasGalleryAsset => ({
       kind: 'gallery',
       name: image.name,
       modifiedAt: image.createdAt,
@@ -40,33 +45,36 @@ export function useCanvasGallery(getSession: () => CanvasSession, isBrowsing: ()
     })),
   )
 
+  function versionedAsset(asset: CanvasGalleryAsset) {
+    const modifiedAt = gallery.snapshot.value?.byName.get(asset.name)?.createdAt
+    if (modifiedAt !== undefined && modifiedAt !== asset.modifiedAt) {
+      return { ...asset, modifiedAt }
+    }
+    return asset
+  }
+
+  function selectCollection(id: string) {
+    collection.value = id
+    view.galleryCount = GALLERY_BATCH
+    view.scroll.gallery = 0
+  }
+
   function loadMore() {
-    if (visibleCount.value < filteredImages.value.length) {
-      visibleCount.value = Math.min(filteredImages.value.length, visibleCount.value + BATCH_SIZE)
+    if (hasMore.value) {
+      view.galleryCount += GALLERY_BATCH
     }
   }
 
-  async function refreshGallery() {
-    if (!isActive) {
-      return
-    }
-    if (loading.value) {
-      reloadRequested = true
-      return
-    }
-    loading.value = true
-    error.value = ''
-    try {
-      const [library, imageCollections] = await Promise.all([
-        window.canvasApi.naiList(),
-        window.canvasApi.collectionsList(),
-      ])
-      if (!isActive) {
+  gallery.observe(isBrowsing)
+  watch(
+    gallery.snapshot,
+    (snapshot) => {
+      if (!snapshot) {
         return
       }
-
-      const validImages = library.filter((image) => !image.missing)
-      const byName = new Map(validImages.map((image) => [image.name, image]))
+      if (collection.value && !snapshot.collections.some(({ id }) => id === collection.value)) {
+        selectCollection('')
+      }
       const session = getSession()
       const assets = [
         ...session.images.map((image) => image.asset),
@@ -74,66 +82,26 @@ export function useCanvasGallery(getSession: () => CanvasSession, isBrowsing: ()
       ]
       for (const asset of assets) {
         if (asset.kind === 'gallery') {
-          const record = byName.get(asset.name)
-          asset.modifiedAt = record?.createdAt
-          if (record?.width && record.height) {
-            asset.width = record.width
-            asset.height = record.height
+          const record = snapshot.byName.get(asset.name)
+          if (record) {
+            asset.modifiedAt = record.createdAt
+            if (record.width && record.height) {
+              asset.width = record.width
+              asset.height = record.height
+            }
           }
         }
       }
-      collections.value = imageCollections
-      images.value = validImages
-      if (collection.value && !imageCollections.some(({ id }) => id === collection.value)) {
-        selectCollection('')
-      }
-    } catch (reason) {
-      if (isActive) {
-        error.value = cleanErr(reason)
-      }
-    } finally {
-      if (isActive) {
-        loading.value = false
-        if (reloadRequested) {
-          reloadRequested = false
-          refreshGallery().catch(reportError)
-        }
-      }
-    }
-  }
-
-  function selectCollection(id: string) {
-    collection.value = id
-    visibleCount.value = BATCH_SIZE
-  }
-
-  watch(isBrowsing, (browsing) => {
-    if (browsing) {
-      refreshGallery().catch(reportError)
-    }
-  })
-
-  onMounted(() => {
-    unsubscribe = window.canvasApi.onGalleryChanged(() => {
-      if (
-        isBrowsing() ||
-        getSession().images.some(({ asset }) => asset.kind === 'gallery') ||
-        getSession().operations.some((node) => node.outputs?.length)
-      ) {
-        refreshGallery().catch(reportError)
-      }
-    })
-  })
-
-  onBeforeUnmount(() => {
-    isActive = false
-    unsubscribe?.()
-  })
+    },
+    { immediate: true },
+  )
 
   return {
-    loading,
-    error,
-    refreshGallery,
+    loading: gallery.loading,
+    error: gallery.error,
+    refreshGallery: gallery.invalidate,
+    versionedAsset,
+    galleryRevision: gallery.revision,
     displayedAssets,
     hasMore,
     totalCount,

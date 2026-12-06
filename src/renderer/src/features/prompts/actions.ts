@@ -5,6 +5,7 @@ import type { TagCategory } from '@shared/tags/types'
 import { watch } from 'vue'
 import { toast, reportError } from '../../shared/lib/notifications'
 import { settingsState, saveSettings } from '../settings/state'
+import { creationTabs, switchTab, tabsBlocker } from '../creation/public/navigation'
 import {
   setCreationReferences,
   setCreationVibes,
@@ -227,6 +228,7 @@ export function revertTo(before: Snapshot | null, label: string): boolean {
 
 /** 删除一个角色：有内容时先存历史，并在提示条上提供撤销 */
 export function removeCharacter(i: number): void {
+  const sourceTabId = creationTabs.activeId
   const character = promptState.characters[i]
   if (!character) {
     return
@@ -246,13 +248,27 @@ export function removeCharacter(i: number): void {
   if (!hasContent) {
     return
   }
-  toast(`已删除角色 ${i + 1}`, {
-    label: '撤销',
-    run: () => {
-      promptState.characters.splice(Math.min(i, promptState.characters.length), 0, removed)
-      toast(`已恢复角色 ${i + 1}`)
-    },
-  })
+  function undoRemoval() {
+    const sourceTab = creationTabs.list.find((tab) => tab.id === sourceTabId)
+    if (!sourceTab) {
+      toast('原创作标签已关闭，无法撤销删除')
+      return
+    }
+    if (creationTabs.activeId !== sourceTabId) {
+      switchTab(sourceTabId)
+      if (creationTabs.activeId !== sourceTabId) {
+        toast(`${tabsBlocker() || '暂时无法切回原创作标签'}，请稍后撤销`, {
+          label: '撤销',
+          run: undoRemoval,
+        })
+        return
+      }
+    }
+    const index = Math.min(i, promptState.characters.length)
+    promptState.characters.splice(index, 0, removed)
+    toast(`已恢复角色 ${index + 1} 到原创作标签「${sourceTab.title || '新标签'}」`)
+  }
+  toast(`已删除角色 ${i + 1}`, { label: '撤销', run: undoRemoval })
 }
 
 /** 撤销最近一次整体替换 */

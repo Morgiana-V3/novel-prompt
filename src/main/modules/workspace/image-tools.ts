@@ -90,7 +90,6 @@ export async function runImageTool(
   if (workspace.versions.length >= 1000) {
     throw new Error('此工作区已保留 1000 张候选，请从选定图片新建工作区')
   }
-  const sourceBytes = readFileSync(sourcePath)
   pageLocks.set(id, new AbortController())
   const versionIds: string[] = []
   let outcome: (AnlasOutcome & { stopped?: string }) | undefined
@@ -98,6 +97,10 @@ export async function runImageTool(
   let failure: { error: unknown } | undefined
   try {
     try {
+      if (cancelled()) {
+        throw new Error('已取消')
+      }
+      const sourceBytes = readFileSync(sourcePath)
       const result = await executeTool(workspace, version, tool, sourceBytes, progress, cancelled, {
         ...options,
         onAttempt: () => {
@@ -157,12 +160,13 @@ async function executeTool(
   options: ImageToolOptions & { onAttempt: () => void },
 ): Promise<{ images: NaiImage[]; stopped?: string } & AnlasOutcome> {
   if (tool.kind === 'upscale') {
-    options.onAttempt()
     const result = await upscaleImage(sourceBytes, readImageRecipe(version.image!.name), progress, {
       freeOnly: options.freeOnly,
       workspaceId: workspace.id,
       collectionId: workspace.collectionId,
       temporary: tool.temporary,
+      isCancelled: cancelled,
+      onAttempt: options.onAttempt,
     })
     options.onResult?.(result)
     return { ...result, images: [result.image] }

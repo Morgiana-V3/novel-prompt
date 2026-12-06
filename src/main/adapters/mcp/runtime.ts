@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { TaskKind } from '../../../shared/tasks/model'
-import { listImages } from '../../modules/images/access'
+import { findImageByName } from '../../modules/images/access'
 import type { TaskManager } from '../../modules/tasks/task-manager'
 import type { DesktopBridge } from '../desktop/bridge'
 import type { McpSessionOptions } from './types'
@@ -75,7 +75,7 @@ export function agentExecutor(
               try {
                 const output = JSON.parse(result)
                 const name = output.images?.at(-1)?.name ?? output.image?.name
-                const image = name ? listImages().find((image2) => image2.name === name) : null
+                const image = name ? await findImageByName(name) : null
                 if (image) {
                   await desktop.request('show-image', { image })
                 }

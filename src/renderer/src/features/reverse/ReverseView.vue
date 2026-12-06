@@ -272,9 +272,9 @@ function select(file?: File) {
   }
   if (
     !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
-    file.size > 25 * 1024 * 1024
+    file.size > 40 * 1024 * 1024
   ) {
-    error.value = '请选择不超过 25 MB 的 PNG、JPEG 或 WebP 图片'
+    error.value = '请选择不超过 40 MB 的 PNG、JPEG 或 WebP 图片'
     return
   }
   URL.revokeObjectURL(imageUrl.value)

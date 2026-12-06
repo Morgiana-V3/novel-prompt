@@ -9,7 +9,7 @@ import { testVision } from '../../modules/prompts/vision-test'
 import type { IpcContext } from './context'
 import { handle } from './handle'
 
-export function registerSettingsIpc(_context: IpcContext): void {
+export function registerSettingsIpc(context: IpcContext): void {
   handle('confirmations:reply', (event, id, approved) =>
     replyConfirmation(event.sender, id, approved),
   )
@@ -30,8 +30,15 @@ export function registerSettingsIpc(_context: IpcContext): void {
     }
   })
   handle('snippets:list', listSnippets)
-  handle('snippets:save', (_e, input) => saveSnippet(input))
-  handle('snippets:delete', (_e, id) => deleteSnippet(id))
+  handle('snippets:save', (_e, input) => {
+    const snippet = saveSnippet(input)
+    context.send('snippets:changed', null)
+    return snippet
+  })
+  handle('snippets:delete', (_e, id) => {
+    deleteSnippet(id)
+    context.send('snippets:changed', null)
+  })
   handle('ai:vision-test', (_e, provider) => testVision(provider))
   handle('settings:get', () => {
     return getSettings()

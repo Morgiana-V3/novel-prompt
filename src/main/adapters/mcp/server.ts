@@ -42,7 +42,7 @@ export function createMcpSession(
       name: 'configure_tools',
       title: '选择任务工具组',
       description:
-        '新连接默认只展示核心工具。省略 groups 查看分组；按任务传 groups 加载需要的工具组，替换本连接的可见列表（core 始终保留）。groups:[] 回到核心；查看全部传所有组名。只改变 tools/list，不改变权限或其他连接。切换后发送刷新通知，客户端须重新读取 tools/list 获取参数定义。',
+        '未预选分组时展示 core 和 tags。省略 groups 查看分组；按任务传 groups 加载需要的工具组，替换本连接的可见列表（core 始终保留）。groups:[] 回到核心；查看全部传所有组名。只改变 tools/list，不改变权限或其他连接。切换后发送刷新通知，客户端须重新读取 tools/list 获取参数定义。',
       inputSchema: {
         type: 'object',
         properties: {

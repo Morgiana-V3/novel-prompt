@@ -12,7 +12,7 @@ export const TOOL_GROUPS = {
 export type ToolGroup = keyof typeof TOOL_GROUPS
 export function initialToolGroups(value?: unknown): ToolGroup[] {
   if (value === undefined) {
-    return ['core']
+    return ['core', 'tags']
   }
   if (value === 'all') {
     return Object.keys(TOOL_GROUPS) as ToolGroup[]

@@ -1,3 +1,6 @@
+import { basename, extname } from 'node:path'
+import type { SkillModel, SkillScope } from '../../../../shared/skills/types'
+import { readBoundedFile } from '../file-access'
 import {
   coreText,
   createSkill,
@@ -5,7 +8,7 @@ import {
   duplicateSkill,
   getConfig,
   getSkill,
-  importSkillFile,
+  parseFrontmatter,
   MODEL_LABEL,
   SCOPE_LABEL,
   setConfig,
@@ -147,7 +150,21 @@ export function skillTools(): McpTool[] {
             })
           }
         } else if (str(argumentsRecord.path)) {
-          doc = importSkillFile(str(argumentsRecord.path))
+          const path = str(argumentsRecord.path)
+          if (extname(path).toLowerCase() !== '.md') {
+            throw new Error('只支持导入 .md 文件')
+          }
+          const bytes = readBoundedFile(path, 2 * 1024 * 1024)
+          const { meta, body } = parseFrontmatter(
+            new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+          )
+          doc = createSkill({
+            name: meta.name?.trim() || basename(path, extname(path)),
+            description: meta.description,
+            scope: meta.scope as SkillScope,
+            model: meta.model as SkillModel,
+            content: body,
+          })
         } else {
           doc = createSkill({
             name: str(argumentsRecord.name),

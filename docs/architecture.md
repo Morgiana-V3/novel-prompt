@@ -20,7 +20,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 画布 AI 的会话、草稿和待采纳建议随已打开的项目标签保留。收起抽屉、切换标签时，`ai:canvas-ask` 仍向原会话返回结果，`CanvasAiRequest.requestId` 对应任务的 `targetId`。同一用户的数据目录自动记住打开的标签、活动标签、视口、选择、会话、草稿与待采纳建议；显式关闭标签会将该标签从下次恢复列表移除。引用以节点编号和当时显示的输出编号或底图编号定位，读取历史结果时复用画布的版本信息。编辑建议在用户点击「应用到画布」时统一检查涉及的节点、底图和运行状态，应用到原标签。卡片执行继续使用现有运行入口与费用确认。
 
-前台工具 `ui_infinite_canvas` 可打开画布、创建或切换具名标签、放入图库原图、选择或微调节点、通过 `add_ai_reference` 将节点当前或指定结果固定到活动对话草稿、开合 AI 面板、提出及采纳修改、调用内置 AI 或执行操作卡。每次调用先生成 operation_id，除开窗动作外，须携带当前活动标签和 revision。step_delay_ms 默认 300。收费操作额外要求 confirm:true 和现有 Agent 权限。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。工具不接受本地文件路径。
+前台工具 `ui_infinite_canvas` 保留同一调用名和扁平参数。窗口与视图动作包括 open_window、new_tab、switch_tab、fit_all、select_node 和 set_ai_drawer。素材与编辑动作包括 place_image、nudge_node、undo、redo、add_ai_reference、propose_edit 和 apply_proposal。ask_ai 和 run_operation 属于单独授权执行的动作，须提供 confirm:true 并通过现有 Agent 权限检查。工具描述从与运行校验共用的动作字段表生成，问号表示可选。每次调用先生成 operation_id；除 open_window 外须带活动 tab_id 与 expected_revision，step_delay_ms 默认 300。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。
 
 画布 AI 的本地 PNG、JPEG、WebP 附图复用参考图库导入与哈希去重；Markdown、TXT 作为 UTF-8 正文随对话与本机会话记忆保存。外部附件与显式画布引用每条消息合计最多 6 项，每份文档最多 16,384 个字符，当前请求文档正文预算为 48,000 个字符。前台拖放、粘贴与文件选择使用同一入口。发送后图片经现有视觉路由，文档作为用户引用资料随消息传递。附件只参与讨论。只读 `get_infinite_canvas_context` 的 `chat.draftReferences`、`draftAttachments` 与 `message.attachments` 返回各自归属的引用。附图以 `read_image(name=imageName)` 查看；`include_attachment_text=true` 读取待发送文档，加上 `message_id` 则读取指定消息的文档。
 
@@ -79,6 +79,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | `images:scan-reference-cleanup`                                                                                               | `src/main/adapters/ipc/images.ts`                                                                                                                  |
 | `images:recycle-references`                                                                                                   | `src/main/adapters/ipc/images.ts`                                                                                                                  |
 | `nai:vibe-statuses`                                                                                                           | `src/main/adapters/ipc/images.ts`                                                                                                                  |
+| `nai:vibe-reset`                                                                                                              | `src/main/adapters/ipc/images.ts`                                                                                                                  |
 | `nai:vibe-encode`                                                                                                             | `src/main/adapters/ipc/images.ts`                                                                                                                  |
 | `images:import`                                                                                                               | `src/main/adapters/ipc/images.ts`                                                                                                                  |
 | `collections:list`、`collections:create`、`collections:rename`、`collections:delete`、`collections:assign`                    | `src/main/adapters/ipc/images.ts`                                                                                                                  |
@@ -170,6 +171,10 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 ## 事件与窗口契约
 
+画布 preload 复用经典窗口的事件桥。两个窗口都接收 `ai:step`、`nai:step`、`snippets:changed`、`skills:changed`、`gallery:changed` 和 `favorites:changed`。经典窗口接收完整的 `tasks:changed` 快照；画布接收活动的画布 AI 任务，最后一项结束时收到同一修订号的空快照。
+
+画布在挂载时订阅 `canvas:close-request`，初次恢复结束后通过 `canvas:close-ready` 启用关闭保护。普通退出和安装更新都等待画布实际关闭，`canvas:close-decision` 拒绝或最终卸载被否决时取消退出。
+
 DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate、apply-prompt、workspace-lock、workspace-release、show-image、frontend。FrontendRequest.action 与 DesktopState 见 shared/contracts/desktop.ts；修改要同时核对主进程桥和渲染命令执行器。
 
 | 事件/桥接通道                                                    | 来源                             |
@@ -195,6 +200,12 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 ## MCP 工具名称清单
 
 按源码静态工具定义记录。最终目录由 buildTools、desktopTools、frontendTools 和会话管理工具合成；分组、权限、输入输出模式分别以 tool-groups、contract、output-schemas 和各工具定义为准。注册或迁移时核对完整目录与实际会话初始化结果。
+
+未显式指定 NOVELPROMPT_MCP_GROUPS 或握手 toolGroups 时，首次目录为 core（指南、状态、任务、工具开关及操作查询）和 tags（查词、提示词检查、片段），共 14 个工具。显式 all 返回下表全部 92 个工具；显式分组列表总是附带 core。configure_tools(groups) 替换本连接可见分组，groups:[] 仅保留 core，变更后收到 notifications/tools/list_changed 须重读 tools/list。workspace 提供后台工作台，frontend 提供前台及画布，images 提供图库、收藏、反推及重绘，skills 提供规则，ai 提供内置 AI 分析。设置页生成的全量配置显式传 all。
+
+MCP 文件导入接受本机绝对路径。PNG、JPEG、WebP 按各入口的格式检查扩展名与签名，每个文件最多 40 MiB；Markdown 导入限 2 MiB。读取对照真实路径、常规文件与打开后的文件身份并限长。图库以名称、收藏以编号定位；read_image 的 preview_path 只接受 inpaint-previews 下生成的 UUID 目录内的 mask.png 或 preview.png。
+
+启动及写入时回收临时文件。剪贴板只回收 NovelPrompt-clipboard 中的 SHA-256 命名 PNG，保留有效期 24 小时内的最近 20 份、总量 64 MiB，当前剪贴板快照受保护。重绘预览保留 24 小时内最近使用的 30 组，读取预览刷新期限；仅清理含已知常规文件的 UUID 目录。占用、链接及未知文件跳过。
 
 | 工具名                                                                                                                                     | 定义来源                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
@@ -391,7 +402,7 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 
 `ReversePrompt.vue` 使用 ReversePromptResult 只读展示主提示词、负面词、角色和位置，只有画师选择可调整；本地标签与角色候选同样只读，编辑统一在带入后的生图页。目标模型直接读取全局 naiVersion，没有独立目标模型、要求输入框或生图参数面板。内置反推完成即展示只读结果；外部 Agent 建议先展示再显式采纳。模型在请求中切换时拒绝应用旧模型结果并保留原稿；模型约束不符时提示修改角色数/位置。带入生图通过 openTabForLoad → importGenerationRequest 保留已有创作，用现有生图页执行；反推页没有完整提示词专用生成队列或预览。画幅按参考图比例准备，步数等沿用现有生图参数，默认关闭额外质量词/UC 预设以避免排除文字、分格或像素画。画师串可选择是否包含。
 
-`ai:optimize` 的 AiOptimizeRequest 新增可选 referenceImage（静态 PNG/JPEG/WebP data URL，最多 25 MB），只允许 semantic 模式。主进程解码、去除元数据、等比限制到 2048 边长，使用固定识图任务与目标模型输出协议，保留标签工具及本地格式复查。图片反推不调用 composeSkills、不传 Skill 快照、不开放 read_skill_reference，也不复用文字优化的已采纳审查结果；创作 Skill 的启用、禁用和内容修改均不参与反推请求。普通文字智能优化继续使用原 Skill 流程。requireVision 禁止纯文字降级；返回 warnings 公开未修复的结构问题。负面词是复现建议，位置不保证像素还原。
+`ai:optimize` 的 AiOptimizeRequest 新增可选 referenceImage（静态 PNG/JPEG/WebP data URL，最多 40 MB），只允许 semantic 模式。主进程解码、去除元数据、等比限制到 2048 边长，使用固定识图任务与目标模型输出协议，保留标签工具及本地格式复查。图片反推不调用 composeSkills、不传 Skill 快照、不开放 read_skill_reference，也不复用文字优化的已采纳审查结果；创作 Skill 的启用、禁用和内容修改均不参与反推请求。普通文字智能优化继续使用原 Skill 流程。requireVision 禁止纯文字降级；返回 warnings 公开未修复的结构问题。负面词是复现建议，位置不保证像素还原。
 
 前台 MCP 反推工具共享界面动作与 desktop.reverse 快照（包含 localResult/localError）；load 只允许空页；compose 受 mcpAllowAi 控制，执行与按钮相同的本地识别及完整反推；transfer 只将稿件带入生图页，不生图、不调用供应商。expected_token 保护草稿；step_delay_ms 和取消使用现有前台操作链路。ai:optimize 的可选 actionId 使用一次性 claimFrontend 票据并标记任务 origin=agent。ui_propose_reverse_prompt 可在实际看图和查词后提交外部 Agent 草稿，明确标注来源和未运行内置 AI 复查，仍需显式采纳。
 
@@ -425,4 +436,4 @@ V5 角色参考的 `bindingOverrides.targets[]` 按同一参考已关联的 `cha
 
 `ui_inpaint_creation_image` 通过图库文件名打开创作页现有局部重绘编辑器，使用以原图左上角为原点的像素矩形建立遮罩。`prompt` 只覆盖本次重绘的主提示词，角色和负面沿用编辑器。执行复用 `nai:inpaint`，用前台一次性票据关联 Agent 任务、进度和取消，通过现有生成权限和付费授权处理。已保存结果返回紧凑回执，记录来源、成品、独立的 Anlas 与 V5 免费额度观测和停止原因，由现有操作编号日志持久化。后续可用 `get_operation` 核对。
 
-Vibe Transfer 的配置位于 NaiGenParams.vibeReferences。编码使用官方 image/ai/encode-vibe，结果以原图内容哈希、模型和信息提取量为缓存键，存入 image-library/vibes；强度仅在生成请求中使用。收费前由现有 operation policy 确认，未知写入保留 pending 标志。生图只读已完成缓存，不触发编码。图集素材回收扫描工作台、收藏、图库 PNG 文本和当前渲染草稿，保留近期素材及编码缓存来源。
+Vibe Transfer 的配置位于 NaiGenParams.vibeReferences。编码使用官方 image/ai/encode-vibe，结果以原图内容哈希、模型和信息提取量为缓存键，存入 image-library/vibes；强度仅在生成请求中使用。收费前由现有 operation policy 确认，未知写入保留 pending 标志。经典窗口和画布共用 `nai:vibe-reset(entry)`：用户核对余额与记录并确认后，仅清理该缓存键的不确定状态；正在编码或已有有效缓存时拒绝重置。重试须另行点击编码并经过原收费确认。生图只读已完成缓存，不触发编码。图集素材回收扫描工作台、收藏、图库 PNG 文本和当前渲染草稿，保留近期素材及编码缓存来源。

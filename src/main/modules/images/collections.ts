@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { dataFile } from '../../infrastructure/paths'
 import { writeFileAtomic } from '../../infrastructure/atomic-file'
 import {
@@ -11,11 +11,16 @@ import {
 /** Logical groups only: image paths and workspace ownership never change. */
 export class CollectionStore {
   private state?: ImageCollections
+  private stamp?: string
   constructor(private path: () => string) {}
   private load(): ImageCollections {
-    if (!this.state) {
-      const file = this.path()
-      if (existsSync(file)) {
+    const file = this.path()
+    const stats = statSync(file, { throwIfNoEntry: false })
+    const stamp = stats
+      ? `${file}:${stats.ino}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}`
+      : file
+    if (!this.state || stamp !== this.stamp) {
+      if (stats) {
         const value = JSON.parse(readFileSync(file, 'utf8')) as ImageCollections
         if (
           value.schema !== 1 ||
@@ -34,12 +39,13 @@ export class CollectionStore {
           assignments: {},
         }
       }
+      this.stamp = stamp
     }
     return this.state
   }
   private save(next: ImageCollections): void {
     writeFileAtomic(this.path(), JSON.stringify(next))
-    this.state = next
+    this.state = undefined
   }
   list(): ImageCollection[] {
     return structuredClone(this.load().collections)
@@ -47,13 +53,19 @@ export class CollectionStore {
   resolve(id?: string): string {
     return this.load().collections.some((c) => c.id === id) ? id! : DEFAULT_COLLECTION
   }
-  forImage(name: string): string {
+  /** One consistent membership snapshot per gallery query. */
+  membership(): (name: string) => string {
     try {
-      return this.resolve(this.load().assignments[name])
+      const { assignments, collections } = this.load()
+      const ids = new Set(collections.map(({ id }) => id))
+      return (name) => (ids.has(assignments[name]) ? assignments[name] : DEFAULT_COLLECTION)
     } catch {
       // A damaged grouping index must not hide readable images or their recipes.
-      return DEFAULT_COLLECTION
+      return () => DEFAULT_COLLECTION
     }
+  }
+  forImage(name: string): string {
+    return this.membership()(name)
   }
   create(name: string): ImageCollection {
     const next = structuredClone(this.load())

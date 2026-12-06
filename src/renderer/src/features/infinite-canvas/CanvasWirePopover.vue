@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   hasOutfitPreference,
   REFERENCE_LABELS,
@@ -7,6 +7,7 @@ import {
   type PreciseReference,
 } from '@shared/generation/references'
 import { referenceMatches } from './canvas-reference-bindings'
+import type { EditCanvasRange } from './canvas-history'
 import { cleanErr } from '../../shared/lib/format'
 import { vSegIndicator } from '../../shared/lib/seg-indicator'
 import { snapshotVibeSource } from './canvas-reference-bindings'
@@ -16,6 +17,7 @@ import {
   disconnectImageFromOperation,
   isGenerateKind,
   operationLabel,
+  runningCards,
   setCanvasReferenceMode,
   type CanvasWireRole,
 } from './operations'
@@ -31,6 +33,7 @@ export interface ActiveWireEditor {
 
 const props = defineProps<{
   editor: ActiveWireEditor
+  editRange: EditCanvasRange
   image: CanvasImage
   node: CanvasOperation
   viewportWidth: number
@@ -50,6 +53,14 @@ function focusEditor() {
 defineExpose({ focusEditor })
 const feedback = ref('')
 const error = ref('')
+let editRevision = 0
+onBeforeUnmount(() => {
+  editRevision++
+})
+
+function canApplyEdit(revision: number, editor: ActiveWireEditor) {
+  return revision === editRevision && props.editor === editor && !runningCards.has(card.value)
+}
 
 const isGenerateTarget = computed(() => isGenerateKind(card.value.kind))
 const modes = computed(() => referenceModes(card.value.request.version))
@@ -87,7 +98,9 @@ const popoverStyle = computed(() => {
 })
 
 async function switchRole(nextRole: CanvasWireRole) {
-  if (nextRole === props.editor.role) {
+  const revision = ++editRevision
+  const editor = props.editor
+  if (nextRole === editor.role || runningCards.has(card.value)) {
     return
   }
   feedback.value = ''
@@ -105,6 +118,9 @@ async function switchRole(nextRole: CanvasWireRole) {
       error.value = cleanErr(reason)
       return
     }
+  }
+  if (!canApplyEdit(revision, editor)) {
+    return
   }
   if (nextRole === 'precise' && card.value.request.params.vibeReferences?.length) {
     feedback.value = '已切换为精确参考，原有 Vibe 参考已解除'
@@ -124,14 +140,19 @@ function setPreciseMode(mode: PreciseReference['mode']) {
 }
 
 async function loadSourceRecipe() {
+  const revision = ++editRevision
+  const editor = props.editor
   const asset = props.image.asset
-  if (asset.kind !== 'gallery') {
+  if (asset.kind !== 'gallery' || runningCards.has(card.value)) {
     return
   }
   error.value = ''
   feedback.value = ''
   try {
     const recipe = await window.canvasApi.naiRecipe(asset.name)
+    if (!canApplyEdit(revision, editor)) {
+      return
+    }
     if (!recipe) {
       throw new Error('该图片没有生成记录')
     }
@@ -144,6 +165,9 @@ async function loadSourceRecipe() {
 }
 
 function disconnect() {
+  if (runningCards.has(card.value)) {
+    return
+  }
   disconnectImageFromOperation(card.value, props.image, props.editor.role)
   emit('close')
 }
@@ -226,13 +250,14 @@ function disconnect() {
             <span class="wire-val">{{ card.strength.toFixed(2) }}</span>
           </div>
           <input
-            v-model.number="card.strength"
+            :value="card.strength"
             class="range"
             aria-label="修改强度"
             type="range"
             min="0.01"
             :max="card.kind === 'inpaint' ? 1 : 0.99"
             step="0.01"
+            @input="editRange($event, card, 'strength')"
           />
         </div>
         <div
@@ -244,13 +269,14 @@ function disconnect() {
             <span class="wire-val">{{ card.noise.toFixed(2) }}</span>
           </div>
           <input
-            v-model.number="card.noise"
+            :value="card.noise"
             class="range"
             aria-label="噪声"
             type="range"
             min="0"
             max="0.99"
             step="0.01"
+            @input="editRange($event, card, 'noise')"
           />
         </div>
         <button
@@ -289,13 +315,14 @@ function disconnect() {
             <span class="wire-val">{{ preciseEntry.strength.toFixed(2) }}</span>
           </div>
           <input
-            v-model.number="preciseEntry.strength"
+            :value="preciseEntry.strength"
             class="range"
             aria-label="参考强度"
             type="range"
             min="0"
             :max="isV5 ? 5 : 1"
             step="0.05"
+            @input="editRange($event, preciseEntry, 'strength')"
           />
         </div>
         <div
@@ -307,13 +334,14 @@ function disconnect() {
             <span class="wire-val">{{ (preciseEntry.fidelity ?? 0.8).toFixed(2) }}</span>
           </div>
           <input
-            v-model.number="preciseEntry.fidelity"
+            :value="preciseEntry.fidelity"
             class="range"
             aria-label="还原度"
             type="range"
             min="0"
             max="1"
             step="0.05"
+            @input="editRange($event, preciseEntry, 'fidelity')"
           />
         </div>
         <label
@@ -335,13 +363,14 @@ function disconnect() {
             <span class="wire-val">{{ vibeEntry.strength.toFixed(2) }}</span>
           </div>
           <input
-            v-model.number="vibeEntry.strength"
+            :value="vibeEntry.strength"
             class="range"
             aria-label="Vibe 强度"
             type="range"
             min="0"
             max="1"
             step="0.02"
+            @input="editRange($event, vibeEntry, 'strength')"
           />
         </div>
         <div class="wire-range">
@@ -350,13 +379,14 @@ function disconnect() {
             <span class="wire-val">{{ vibeEntry.information.toFixed(2) }}</span>
           </div>
           <input
-            v-model.number="vibeEntry.information"
+            :value="vibeEntry.information"
             class="range"
             aria-label="信息提取量"
             type="range"
             min="0"
             max="1"
             step="0.02"
+            @input="editRange($event, vibeEntry, 'information')"
           />
         </div>
       </template>

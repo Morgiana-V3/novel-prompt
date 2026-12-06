@@ -51,6 +51,7 @@ import GenerationParameters from './components/GenerationParameters.vue'
 import { PositionEditor } from '../prompts/public/components'
 import InpaintEditor from '../inpaint/components/InpaintEditor.vue'
 import ImageViewer from '../../shared/ui/ImageViewer.vue'
+import { topShortcutOverlay } from '../../shared/lib/overlay-guard'
 import { usePageShortcuts, runKeyLabel } from '../../shared/lib/shortcuts'
 import { usePagePresentation } from '../../shared/lib/page-presentation'
 import { useSettingsPopover } from './use-settings-popover'
@@ -604,7 +605,7 @@ async function cancel() {
   toast('会在当前这张完成后停止')
 }
 
-usePageShortcuts(() => isActive('generate') || isActive('compare'), {
+usePageShortcuts(() => (isActive('generate') || isActive('compare')) && !topShortcutOverlay(), {
   run,
   cancel,
   canCancel: () => running.value && !cancelling.value,

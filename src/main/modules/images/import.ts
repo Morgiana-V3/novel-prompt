@@ -4,7 +4,7 @@ import { IMAGE_IMPORT_LIMIT } from '../../../shared/images/import'
 /** Keep original PNG bytes so embedded generation metadata remains available. */
 export async function importImageAsPng(bytes: Uint8Array, maxPixels = 24_000_000): Promise<Buffer> {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > IMAGE_IMPORT_LIMIT) {
-    throw new Error('请选择不超过 25 MB 的 PNG、JPEG 或 WebP 图片')
+    throw new Error('请选择不超过 40 MB 的 PNG、JPEG 或 WebP 图片')
   }
   const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const image = sharp(source, { limitInputPixels: maxPixels })

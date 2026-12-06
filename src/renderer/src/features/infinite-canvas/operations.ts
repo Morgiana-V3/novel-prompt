@@ -14,6 +14,7 @@ import {
   type PageRegion,
 } from '@shared/workspace/model'
 import { cleanErr } from '../../shared/lib/format'
+import { toast } from '../../shared/lib/notifications'
 import { toolBlockedReason } from '../workspace/image-tool-rules'
 import { DEFAULT_GEN } from '../generation/public'
 import { DEFAULT_PARAMS } from '../prompts/public/draft'
@@ -197,21 +198,46 @@ export const TOOL_TONES = {
 export const runningCards = reactive(new WeakSet<CanvasOperation>())
 export const cardErrors = reactive(new WeakMap<CanvasOperation, string>())
 
+function linkedReferenceRoles(
+  node: CanvasOperation,
+  imageId: number,
+  referenceSource: ReturnType<typeof referenceSourceLookup>,
+) {
+  return (['precise', 'vibe'] as const).filter((role) =>
+    canvasReferenceEntries(node, role).some(
+      (entry) => referenceSource(node, role, entry.imageName)?.id === imageId,
+    ),
+  )
+}
+
+export function canvasNodeRemovalLockReason(session: CanvasSession, id: number | null) {
+  if (id === null) {
+    return
+  }
+  let referenceSource: ReturnType<typeof referenceSourceLookup> | undefined
+  for (const node of session.operations) {
+    if (!runningCards.has(node)) {
+      continue
+    }
+    if (node.id === id) {
+      return `操作卡 #${id} 正在运行，运行结束后可删除`
+    }
+    if (node.sourceId === id) {
+      return `该图片正用作操作卡 #${node.id} 的底图，运行结束后可删除`
+    }
+    referenceSource ??= referenceSourceLookup(session.images)
+    const [role] = linkedReferenceRoles(node, id, referenceSource)
+    if (role) {
+      const label = role === 'precise' ? '精确参考图' : 'Vibe 参考图'
+      return `该图片正用作操作卡 #${node.id} 的${label}，运行结束后可删除`
+    }
+  }
+}
+
 export function removeCanvasNode(session: CanvasSession, id: number) {
-  const referenceSource = referenceSourceLookup(session.images)
-  const linkedRoles = (node: CanvasOperation) =>
-    (['precise', 'vibe'] as const).filter((role) =>
-      canvasReferenceEntries(node, role).some(
-        (entry) => referenceSource(node, role, entry.imageName)?.id === id,
-      ),
-    )
-  if (
-    session.operations.some(
-      (node) =>
-        runningCards.has(node) &&
-        (node.id === id || node.sourceId === id || linkedRoles(node).length),
-    )
-  ) {
+  const reason = canvasNodeRemovalLockReason(session, id)
+  if (reason) {
+    toast(reason)
     return false
   }
   const image = session.images.find((item) => item.id === id)
@@ -221,11 +247,12 @@ export function removeCanvasNode(session: CanvasSession, id: number) {
   }
   session.operations = session.operations.filter((node) => node.id !== id)
   if (image) {
+    const referenceSource = referenceSourceLookup(session.images)
     for (const node of session.operations) {
       if (node.sourceId === id) {
         disconnectImageFromOperation(node, image, 'source')
       }
-      for (const role of linkedRoles(node)) {
+      for (const role of linkedReferenceRoles(node, id, referenceSource)) {
         disconnectImageFromOperation(node, image, role)
       }
     }

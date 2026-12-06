@@ -1,6 +1,10 @@
-import { onBeforeUnmount, onMounted, type Ref } from 'vue'
+import { computed, watch, type Ref } from 'vue'
 import type { ReverseModel, ReverseStatus } from '@shared/reverse/types'
+import { taskIsActive } from '@shared/tasks/model'
 import { cleanErr } from '../../shared/lib/format'
+import { reportError } from '../../shared/lib/notifications'
+import { shellState } from '../../shared/state/shell'
+import { taskState } from '../../shared/state/tasks'
 interface ModelManagerHost {
   status: Ref<ReverseStatus | undefined>
   selection: Ref<ReverseModel[]>
@@ -13,18 +17,23 @@ interface ModelManagerHost {
 export function useModelManager(host: ModelManagerHost) {
   const { status, selection, error, actionBusy, cancelRequested, modelsOpen } = host
   let polling = false
-  let timer: ReturnType<typeof setInterval>
+  let request = 0
   async function refresh() {
-    if (polling) {
-      return
-    }
+    const current = ++request
     polling = true
     try {
-      status.value = await window.api.reverseStatus([...selection.value])
+      const result = await window.api.reverseStatus([...selection.value])
+      if (request === current) {
+        status.value = result
+      }
     } catch (e) {
-      error.value = cleanErr(e)
+      if (request === current) {
+        error.value = cleanErr(e)
+      }
     } finally {
-      polling = false
+      if (request === current) {
+        polling = false
+      }
     }
   }
   async function manage(action: 'install' | 'import' | 'cancel' | 'remove') {
@@ -53,18 +62,27 @@ export function useModelManager(host: ModelManagerHost) {
     }
   }
 
-  onMounted(() => {
-    void refresh().catch((candidate) => {
-      error.value = cleanErr(candidate)
-    })
-    timer = setInterval(() => {
-      if (host.shouldPoll()) {
-        void refresh().catch((candidate) => {
-          error.value = cleanErr(candidate)
-        })
+  const visible = computed(() => shellState.tab === 'reverse' && host.shouldPoll())
+  const hasReverseTask = computed(() =>
+    taskState.tasks.some((task) => task.kind.startsWith('reverse-') && taskIsActive(task)),
+  )
+  watch(
+    [visible, hasReverseTask],
+    ([active, working], [, wasWorking], onCleanup) => {
+      // A task can finish after leaving the page. Clear its busy state from that event.
+      if (active || (wasWorking && !working)) {
+        void refresh().catch(reportError)
       }
-    }, 900)
-  })
-  onBeforeUnmount(() => clearInterval(timer))
+      if (active && working) {
+        const timer = setInterval(() => {
+          if (!polling) {
+            void refresh().catch(reportError)
+          }
+        }, 900)
+        onCleanup(() => clearInterval(timer))
+      }
+    },
+    { immediate: true, flush: 'sync' },
+  )
   return { refresh, manage }
 }

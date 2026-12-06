@@ -4,7 +4,10 @@ import { createAppUpdater, UPDATE_REPO } from '../../modules/updates/service'
 import type { IpcContext } from './context'
 import { handle } from './handle'
 
-export function registerUpdatesIpc(context: IpcContext): void {
+export function registerUpdatesIpc(
+  context: IpcContext,
+  closeCanvasForQuit: () => Promise<boolean>,
+): () => boolean {
   const { send, tasks } = context
   let reportDownload: ((message: string, current?: number, total?: number) => boolean) | undefined
 
@@ -91,7 +94,7 @@ export function registerUpdatesIpc(context: IpcContext): void {
       noLink: true,
     })
     if (result.response === 1) {
-      updater.install()
+      await updater.install(closeCanvasForQuit)
     }
   })
 
@@ -103,4 +106,5 @@ export function registerUpdatesIpc(context: IpcContext): void {
         : `https://github.com/${UPDATE_REPO}/releases/latest`,
     )
   })
+  return () => updater.snapshot().stage === 'installing'
 }

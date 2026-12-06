@@ -1,21 +1,26 @@
-import { encodeReferenceVibe, vibeStatuses } from '../../modules/generation/vibes'
+import {
+  encodeReferenceVibe,
+  resetUncertainVibe,
+  vibeStatuses,
+} from '../../modules/generation/vibes'
 import {
   recycleUnusedReferences,
   scanRecyclableReferences,
 } from '../../modules/images/reference-cleanup'
 import { taskIsActive } from '../../../shared/tasks/model'
 import { queryArtistCatalog } from '../../modules/artists/catalog'
-import { app, clipboard, ClipboardItem, dialog, shell } from 'electron'
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, shell } from 'electron'
+import { copyFileSync, mkdirSync, lstatSync, realpathSync, unlinkSync } from 'node:fs'
+import { lstat, readdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeFileAtomic } from '../../infrastructure/atomic-file'
 import type { NaiGenParams, NaiSubscription, NaiVersion } from '../../../shared/generation/types'
 import { importReferenceImage } from '../../modules/generation/references'
 import { freeCheck } from '../../modules/generation/costs'
 import { getSubscription } from '../../modules/generation/service'
-import { imagePath, listImages } from '../../modules/images/access'
+import { imagePath, listImagesPage } from '../../modules/images/access'
 import {
   clearTemporaryImages,
   imageLibraryDir,
@@ -39,8 +44,97 @@ import type { IpcContext } from './context'
 import { handle } from './handle'
 import { imageCollections } from '../../modules/images/collections'
 
+let copyingSnapshots = 0
+let snapshotRevision = 0
+const snapshotName = /^[a-f0-9]{64}\.png$/
+const snapshotTTL = 24 * 60 * 60 * 1000
+const snapshotLimit = 64 * 1024 * 1024
+
+function clipboardDirectory(create = false) {
+  const path = join(realpathSync.native(app.getPath('temp')), 'NovelPrompt-clipboard')
+  if (create) {
+    mkdirSync(path, { recursive: true })
+  }
+  if (!lstatSync(path).isDirectory() || relative(path, realpathSync.native(path)) !== '') {
+    throw new Error('剪贴板快照目录不能经过链接')
+  }
+  return path
+}
+
+export function cleanClipboardSnapshots(current?: string) {
+  sweepClipboardSnapshots(current).catch(() => {})
+}
+
+async function sweepClipboardSnapshots(current?: string) {
+  const revision = ++snapshotRevision
+  if (copyingSnapshots) {
+    return
+  }
+  const root = clipboardDirectory()
+  const entries = []
+  for (const name of await readdir(root)) {
+    if (!snapshotName.test(name)) {
+      continue
+    }
+    const path = join(root, name)
+    const stat = await lstat(path).catch(() => undefined)
+    if (stat?.isFile()) {
+      entries.push({ path, stat })
+    }
+  }
+  const active = new Set([current])
+  // At startup the OS clipboard may still reference yesterday's snapshot.
+  if (!current && entries.length) {
+    for (const item of await clipboard.read()) {
+      if (item.types.includes('text/uri-list')) {
+        const urls = (await (await item.getType('text/uri-list')).text()).split(/\r?\n/)
+        for (const entry of entries) {
+          if (urls.includes(pathToFileURL(entry.path).href)) {
+            active.add(entry.path)
+          }
+        }
+      }
+    }
+  }
+  entries.sort(
+    (a, b) =>
+      Number(active.has(b.path)) - Number(active.has(a.path)) || b.stat.mtimeMs - a.stat.mtimeMs,
+  )
+  let size = 0
+  let count = 0
+  for (const { path, stat } of entries) {
+    if (
+      active.has(path) ||
+      (Date.now() - stat.mtimeMs <= snapshotTTL && count < 20 && size + stat.size <= snapshotLimit)
+    ) {
+      count++
+      size += stat.size
+      continue
+    }
+    try {
+      if (revision !== snapshotRevision || copyingSnapshots) {
+        return
+      }
+      clipboardDirectory()
+      const latest = lstatSync(path)
+      if (latest.isFile() && latest.ino === stat.ino && latest.mtimeMs === stat.mtimeMs) {
+        unlinkSync(path)
+      }
+    } catch {
+      // Another copy or a file-aware clipboard receiver may still hold this file.
+    }
+  }
+}
+
 export function registerImagesIpc(context: IpcContext): void {
   const { send, notifyAppChanged } = context
+  function chooseSavePath(event: Electron.IpcMainInvokeEvent, options: Electron.SaveDialogOptions) {
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? context.getWindow()
+    if (owner && !owner.isDestroyed()) {
+      return dialog.showSaveDialog(owner, options)
+    }
+    return dialog.showSaveDialog(options)
+  }
   handle('artists:catalog', (_event, query) => queryArtistCatalog(query))
   const collectionsChanged = () => {
     send('gallery:changed', null)
@@ -92,6 +186,7 @@ export function registerImagesIpc(context: IpcContext): void {
   handle('nai:import-reference', (_event, source) => importReferenceImage(source))
   handle('nai:vibe-statuses', (_event, entries) => vibeStatuses(entries))
   handle('nai:vibe-encode', (_event, entry) => encodeReferenceVibe(entry))
+  handle('nai:vibe-reset', (_event, entry) => resetUncertainVibe(entry))
   handle('images:scan-reference-cleanup', (_event, live) => scanRecyclableReferences(live))
   handle('images:recycle-references', (_event, live, requested) => {
     if (context.tasks.snapshot().tasks.some(taskIsActive)) {
@@ -99,8 +194,9 @@ export function registerImagesIpc(context: IpcContext): void {
     }
     return recycleUnusedReferences(live, requested)
   })
-  handle('nai:list', () => {
-    return listImages(10000)
+  handle('nai:list', async () => {
+    const page = await listImagesPage({ limit: 10000 })
+    return page.items.map(({ image }) => image)
   })
 
   handle('nai:retain', (_e, name: string) => {
@@ -120,13 +216,12 @@ export function registerImagesIpc(context: IpcContext): void {
   handle('recipes:list', () => {
     return listRecipes()
   })
-  handle('recipes:export', async (_e, id) => {
+  handle('recipes:export', async (event, id) => {
     const src = favoriteImagePath(id)
-    const win = context.getWindow()
-    if (!src || !win) {
+    if (!src) {
       throw new Error('收藏原图不存在')
     }
-    const result = await dialog.showSaveDialog(win, {
+    const result = await chooseSavePath(event, {
       defaultPath: `favorite-${id}.png`,
       filters: [{ name: 'PNG 图片（含生成记录）', extensions: ['png'] }],
     })
@@ -185,14 +280,12 @@ export function registerImagesIpc(context: IpcContext): void {
     return new Uint8Array(imageBytesWithRecipe(name))
   })
 
-  handle('nai:saveAs', async (_e, name: string) => {
-    const win = context.getWindow()
-
+  handle('nai:saveAs', async (event, name: string) => {
     const src = imagePath(name)
-    if (!src || !win) {
+    if (!src) {
       return false
     }
-    const saveDialogResult = await dialog.showSaveDialog(win, {
+    const saveDialogResult = await chooseSavePath(event, {
       defaultPath: name,
       filters: [{ name: 'PNG 图片', extensions: ['png'] }],
     })
@@ -212,18 +305,30 @@ export function registerImagesIpc(context: IpcContext): void {
     const bytes = imageBytesWithRecipe(name)
     const blob = new Blob([new Uint8Array(bytes)], { type: 'image/png' })
     // A clipboard file snapshot survives deletion/temporary-library cleanup after copying.
-    const directory = join(app.getPath('temp'), 'NovelPrompt-clipboard')
-    mkdirSync(directory, { recursive: true })
+    const directory = clipboardDirectory(true)
     const original = join(directory, `${createHash('sha256').update(bytes).digest('hex')}.png`)
+    const previous = lstatSync(original, { throwIfNoEntry: false })
+    if (previous && !previous.isFile()) {
+      throw new Error('快照路径不是常规文件')
+    }
     writeFileAtomic(original, bytes)
     // Image-only receivers get a compatible bitmap; file-aware receivers get the exact
     // encoded PNG, including text chunks, generation recipe and alpha-channel metadata.
-    await clipboard.write([
-      new ClipboardItem({
-        'image/png': blob,
-        'text/uri-list': new Blob([pathToFileURL(original).href + '\r\n']),
-      }),
-    ])
+    copyingSnapshots++
+    snapshotRevision++
+    let copied = false
+    try {
+      await clipboard.write([
+        new ClipboardItem({
+          'image/png': blob,
+          'text/uri-list': new Blob([pathToFileURL(original).href + '\r\n']),
+        }),
+      ])
+      copied = true
+    } finally {
+      copyingSnapshots--
+      cleanClipboardSnapshots(copied ? original : undefined)
+    }
     return true
   })
 

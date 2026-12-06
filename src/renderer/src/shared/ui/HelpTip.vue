@@ -20,6 +20,10 @@ let timer: ReturnType<typeof setTimeout> | undefined
 
 function close(): void {
   clearTimeout(timer)
+  if (opened.value) {
+    document.removeEventListener('scroll', scroll, true)
+    window.removeEventListener('resize', close)
+  }
   // 不主动 hidePopover：留在顶层播放离场过渡，节点移除时浏览器会自动收起 popover。
   opened.value = false
   pinned.value = false
@@ -32,6 +36,8 @@ async function show(): Promise<void> {
   }
   document.dispatchEvent(new CustomEvent('settings-help-open', { detail: id }))
   opened.value = true
+  document.addEventListener('scroll', scroll, true)
+  window.addEventListener('resize', close)
   position.value.visibility = 'hidden'
   await nextTick()
   if (!opened.value || !trigger.value || !bubble.value) {
@@ -135,8 +141,6 @@ onMounted(() => {
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', key, true)
   document.addEventListener('settings-help-open', otherTip)
-  document.addEventListener('scroll', scroll, true)
-  window.addEventListener('resize', close)
   window.addEventListener('blur', close)
 })
 onBeforeUnmount(() => {
@@ -144,8 +148,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', outside)
   document.removeEventListener('keydown', key, true)
   document.removeEventListener('settings-help-open', otherTip)
-  document.removeEventListener('scroll', scroll, true)
-  window.removeEventListener('resize', close)
   window.removeEventListener('blur', close)
 })
 </script>

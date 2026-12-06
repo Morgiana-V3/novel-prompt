@@ -1,7 +1,8 @@
 import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
 import { nativeImage } from 'electron'
-import { statSync } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { readImageFile } from '../file-access'
+import { readPreview } from '../inpaint-previews'
+import { join } from 'node:path'
 import { APP_TABS, type DesktopState } from '../../../../shared/contracts/desktop'
 import type { NaiGenParams, NaiVersion } from '../../../../shared/generation/types'
 import { NAI_VERSIONS } from '../../../../shared/generation/types'
@@ -610,30 +611,29 @@ export function desktopTools(
       },
       annotations: READ,
       run: async (argumentsRecord) => {
-        if (
-          argumentsRecord.favorite_id !== undefined &&
-          (argumentsRecord.name !== undefined || argumentsRecord.preview_path !== undefined)
-        ) {
-          throw new Error('收藏标识须单独提供')
+        const sources = ['name', 'favorite_id', 'preview_path'].filter(
+          (key) => argumentsRecord[key] !== undefined,
+        )
+        if (sources.length !== 1) {
+          throw new Error('请单独提供图库名称、收藏编号或重绘预览路径')
         }
-        let path = argumentsRecord.name ? imagePath(string(argumentsRecord.name)) : null
-        if (argumentsRecord.favorite_id !== undefined) {
-          path = favoriteImagePath(string(argumentsRecord.favorite_id))
-        }
-        if (!path && argumentsRecord.preview_path) {
-          const candidate = resolve(string(argumentsRecord.preview_path))
-          const allowed = resolve(join(dataDir(), 'inpaint-previews')) + sep
-          if (
-            candidate.toLowerCase().startsWith(allowed.toLowerCase()) &&
-            /\.png$/i.test(candidate)
-          ) {
-            path = candidate
+        let bytes: Buffer
+        if (sources[0] === 'preview_path') {
+          bytes = readPreview(string(argumentsRecord.preview_path))
+        } else if (sources[0] === 'favorite_id') {
+          const path = favoriteImagePath(string(argumentsRecord.favorite_id))
+          if (!path) {
+            throw new Error('收藏图片不存在')
           }
+          bytes = readImageFile(path, 'png', join(dataDir(), 'recipes', 'images'))
+        } else {
+          const path = imagePath(string(argumentsRecord.name))
+          if (!path) {
+            throw new Error('图库图片不存在')
+          }
+          bytes = readImageFile(path, 'png')
         }
-        if (!path || statSync(path).size > 40 * 1024 * 1024) {
-          throw new Error('请选择有效的图库图片、收藏图片或 prepare_inpaint 生成的预览')
-        }
-        let image = nativeImage.createFromPath(path)
+        let image = nativeImage.createFromBuffer(bytes)
         if (image.isEmpty()) {
           throw new Error('无法读取图片')
         }

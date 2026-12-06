@@ -73,14 +73,18 @@ button {
   padding: 0;
 }
 
-/*
- * 桌面应用不显示任何聚焦框：去掉浏览器默认描边（主题光环变量在 variables.css 中为透明）。
- * 例外说明：需要 !important，组件内 scoped 的 :focus-visible 描边规则权重更高。
- * 输入框的激活态由各自的边框颜色表示，不受影响。
- */
-:focus,
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* 部分组件有 scoped 的 outline 重置，键盘焦点仍需在这些控件上可见。 */
 :focus-visible {
-  outline: none !important;
+  outline: 2px solid var(--pink-deep) !important;
+  outline-offset: 2px;
+}
+
+::placeholder {
+  color: var(--muted);
 }
 
 input,

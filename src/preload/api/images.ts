@@ -11,6 +11,7 @@ export const imagesApi = {
     invoke('images:recycle-references', live, requested),
   naiVibeStatuses: (entries: VibeReference[]) => invoke('nai:vibe-statuses', entries),
   naiVibeEncode: (entry: VibeReference) => invoke('nai:vibe-encode', entry),
+  naiVibeReset: (entry: VibeReference) => invoke('nai:vibe-reset', entry),
   artistCatalog: (query: ArtistCatalogQuery): Promise<ArtistCatalogPage> =>
     invoke('artists:catalog', query),
   imagesImport: (bytes: Uint8Array, collectionId: string): Promise<NaiImage> =>

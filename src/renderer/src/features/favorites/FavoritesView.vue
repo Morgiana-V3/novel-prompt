@@ -2,6 +2,7 @@
 import AnimatedNumber from '../../shared/ui/AnimatedNumber.vue'
 import { vSegIndicator } from '../../shared/lib/seg-indicator'
 import { vFadeImg } from '../../shared/lib/fade-image'
+import { thumbnailUrl, useVirtualImages } from '../../shared/lib/virtual-images'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { groupFavorites, type FavoriteGroup } from '@shared/images/favorite-groups'
 import { imageEditSourceLabel } from '@shared/images/metadata'
@@ -26,6 +27,22 @@ const favoriteTab = computed({
   },
 })
 const query = ref('')
+const searchTerm = ref('')
+watch(
+  query,
+  (text, _, onCleanup) => {
+    const term = text.trim().toLowerCase()
+    if (!term || favorites.items.length < 100) {
+      searchTerm.value = term
+      return
+    }
+    const timer = setTimeout(() => {
+      searchTerm.value = term
+    }, 100)
+    onCleanup(() => clearTimeout(timer))
+  },
+  { flush: 'sync' },
+)
 const tag = ref('')
 const selectedId = ref('')
 const selectedGroupKey = ref('')
@@ -46,26 +63,67 @@ const tagOptions = computed(() => [
   ...tags.value.map((label) => ({ value: label, label })),
 ])
 const overview = ref(true)
+const thumbnailRevision = ref(0)
+watch(
+  () => favorites.items,
+  () => {
+    thumbnailRevision.value++
+  },
+)
 const grid = ref<HTMLElement>()
 let browseScroll = 0
+let restoreCardFocus = false
 watch(grid, async (element) => {
   if (element) {
     await nextTick()
     element.scrollTop = browseScroll
+    if (restoreCardFocus) {
+      restoreCardFocus = false
+      groupWindow.reveal(groupIndex.value)
+      await nextTick()
+      element
+        .querySelector<HTMLElement>(`[data-index="${groupIndex.value}"]`)
+        ?.focus({ preventScroll: true })
+    }
   }
 })
 const groups = computed(() => groupFavorites(favorites.items))
-const filtered = computed(() =>
-  groups.value.filter((group) =>
-    group.items.some(
-      (item) =>
-        (!tag.value || item.tags.includes(tag.value)) &&
+const searchIndex = computed(
+  () =>
+    new Map(
+      favorites.items.map((item) => [
+        item.id,
         [item.name, item.note, ...item.tags, sectionText(item.recipe.request)]
           .join(' ')
-          .toLowerCase()
-          .includes(query.value.trim().toLowerCase()),
+          .toLowerCase(),
+      ]),
     ),
-  ),
+)
+const filtered = computed(() => {
+  const index = searchIndex.value
+  const label = tag.value
+  const term = searchTerm.value
+  if (!label && !term) {
+    return groups.value
+  }
+  return groups.value.filter((group) =>
+    group.items.some(
+      (item) =>
+        (!label || item.tags.includes(label)) && (!term || index.get(item.id)!.includes(term)),
+    ),
+  )
+})
+const groupWindow = useVirtualImages(grid, () => filtered.value.length, {
+  minWidth: 168,
+  columnGap: 16,
+  rowGap: 18,
+  cardHeight: (width) => (width * 4) / 3 + 46,
+})
+const visibleGroups = computed(() =>
+  filtered.value.slice(groupWindow.start.value, groupWindow.end.value),
+)
+const visibleItemCount = computed(() =>
+  filtered.value.reduce((total, group) => total + group.items.length, 0),
 )
 const selectedGroup = computed(
   () =>
@@ -82,7 +140,18 @@ const groupIndex = computed(() => filtered.value.indexOf(selectedGroup.value!))
 const variantIndex = computed(
   () => selectedGroup.value?.items.findIndex((item) => item.id === selected.value?.id) ?? 0,
 )
-watch([query, tag], () => {
+const strip = ref<HTMLElement>()
+const variantWindow = useVirtualImages(strip, () => selectedGroup.value?.items.length ?? 0, {
+  itemWidth: 42,
+  gap: 6,
+})
+const visibleVariants = computed(() =>
+  selectedGroup.value?.items.slice(variantWindow.start.value, variantWindow.end.value),
+)
+watch([variantIndex, strip, variantWindow.extent], ([position]) => variantWindow.reveal(position), {
+  flush: 'post',
+})
+watch([searchTerm, tag], () => {
   browseScroll = 0
   if (grid.value) {
     grid.value.scrollTop = 0
@@ -103,6 +172,7 @@ function moveGroup(offset: number) {
   }
 }
 function browse() {
+  restoreCardFocus = true
   overview.value = true
 }
 function moveVariant(offset: number) {
@@ -351,7 +421,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       >
         <button
           :class="{ on: favoriteTab === 'recipes' }"
-          :data-count="favorites.items.length || null"
+          :data-count="visibleItemCount || null"
           @click="favoriteTab = 'recipes'"
         >
           生图配方</button
@@ -403,8 +473,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       >
         <template v-if="overview">
           <span class="muted small"
-            ><AnimatedNumber :value="filtered.length" /> 组 ·
-            <AnimatedNumber :value="favorites.items.length" /> 张</span
+            ><AnimatedNumber :value="filtered.length" /> 组 · 组内共
+            <AnimatedNumber :value="visibleItemCount" /> 张</span
           >
           <button
             v-if="tag"
@@ -471,50 +541,61 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           class="favorites-grid scroll"
           aria-label="收藏配置列表"
         >
-          <button
-            v-for="(group, index) in filtered"
-            :key="group.key"
-            class="favorite-card"
-            :style="{ '--i': Math.min(index, 16) }"
-            :title="group.cover.name"
-            @click="openGroup(group)"
+          <div
+            class="favorite-card-grid"
+            :style="groupWindow.trackStyle.value"
           >
-            <div class="favorite-cover">
-              <img
-                v-if="group.cover.thumbnail"
-                v-fade-img
-                :src="group.cover.thumbnail"
-                alt=""
-                loading="lazy"
-              /><span
-                v-else
-                class="favorite-config-cover"
-                ><Icon
-                  name="sliders"
-                  :size="26"
-                />仅配置</span
-              ><span
-                v-if="group.items.length > 1"
-                class="favorite-count"
-                ><Icon
-                  name="layers"
-                  :size="11"
-                />{{ group.items.length }} 个版本</span
-              ><span
-                v-if="imageEditSourceLabel(group.cover.recipe.sourceKind)"
-                class="favorite-kind"
-                >{{ imageEditSourceLabel(group.cover.recipe.sourceKind) }}</span
-              >
-            </div>
-            <div class="favorite-card-meta">
-              <strong>{{ group.cover.name }}</strong>
-              <small
-                >{{ group.cover.recipe.request.version.toUpperCase() }} ·
-                {{ group.cover.recipe.request.params.width }} ×
-                {{ group.cover.recipe.request.params.height }}</small
-              >
-            </div>
-          </button>
+            <button
+              v-for="(group, index) in visibleGroups"
+              :key="group.key"
+              class="favorite-card"
+              :data-index="groupWindow.start.value + index"
+              :title="group.cover.name"
+              @click="openGroup(group)"
+            >
+              <div class="favorite-cover">
+                <img
+                  v-if="group.cover.imageUrl || group.cover.thumbnail"
+                  v-fade-img
+                  :src="
+                    thumbnailUrl(
+                      group.cover.imageUrl || group.cover.thumbnail,
+                      360,
+                      thumbnailRevision,
+                    )
+                  "
+                  alt=""
+                  loading="lazy"
+                /><span
+                  v-else
+                  class="favorite-config-cover"
+                  ><Icon
+                    name="sliders"
+                    :size="26"
+                  />仅配置</span
+                ><span
+                  v-if="group.items.length > 1"
+                  class="favorite-count"
+                  ><Icon
+                    name="layers"
+                    :size="11"
+                  />{{ group.items.length }} 个版本</span
+                ><span
+                  v-if="imageEditSourceLabel(group.cover.recipe.sourceKind)"
+                  class="favorite-kind"
+                  >{{ imageEditSourceLabel(group.cover.recipe.sourceKind) }}</span
+                >
+              </div>
+              <div class="favorite-card-meta">
+                <strong>{{ group.cover.name }}</strong>
+                <small
+                  >{{ group.cover.recipe.request.version.toUpperCase() }} ·
+                  {{ group.cover.recipe.request.params.width }} ×
+                  {{ group.cover.recipe.request.params.height }}</small
+                >
+              </div>
+            </button>
+          </div>
         </div>
       </div>
       <div
@@ -559,27 +640,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             class="favorite-variants"
           >
             <div
+              ref="strip"
               class="favorite-strip scroll"
               role="listbox"
               aria-label="同配置图片"
             >
-              <button
-                v-for="(item, index) in selectedGroup!.items"
-                :key="item.id"
-                role="option"
-                :aria-selected="item.id === selected.id"
-                :class="{ on: item.id === selected.id }"
-                :title="`种子 ${item.recipe.request.params.seed ?? '随机'}`"
-                @click="selectedId = item.id"
+              <div
+                class="favorite-strip-track"
+                :style="variantWindow.trackStyle.value"
+                role="presentation"
               >
-                <img
-                  v-if="item.thumbnail"
-                  v-fade-img
-                  :src="item.thumbnail"
-                  alt=""
-                  loading="lazy"
-                /><span v-else>{{ index + 1 }}</span>
-              </button>
+                <button
+                  v-for="(item, index) in visibleVariants"
+                  :key="item.id"
+                  role="option"
+                  :aria-posinset="variantWindow.start.value + index + 1"
+                  :aria-setsize="selectedGroup!.items.length"
+                  :aria-selected="item.id === selected.id"
+                  :class="{ on: item.id === selected.id }"
+                  :title="`种子 ${item.recipe.request.params.seed ?? '随机'}`"
+                  @click="selectedId = item.id"
+                >
+                  <img
+                    v-if="item.imageUrl || item.thumbnail"
+                    v-fade-img
+                    :src="thumbnailUrl(item.imageUrl || item.thumbnail, 160, thumbnailRevision)"
+                    alt=""
+                    loading="lazy"
+                  /><span v-else>{{ variantWindow.start.value + index + 1 }}</span>
+                </button>
+              </div>
             </div>
             <div class="favorite-pager">
               <button
@@ -617,6 +707,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           </div>
         </div>
         <SplitHandle
+          class="favorites-divider"
           storage-key="favorites-detail"
           variable="--favorites-detail-width"
           side="end"
@@ -1018,16 +1109,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 
 .favorites-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 18px 16px;
-  align-content: start;
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
 
   /* 滚动区延伸到页面右缘与底边，滚动条贴边，与图集、精修项目一致；4px 留给卡片悬停上浮与焦点环 */
   padding: 4px calc(24px - var(--scrollbar-size)) 24px 4px;
   margin: -4px -24px -20px -4px;
+}
+
+.favorite-card-grid {
+  display: grid;
+  gap: 18px 16px;
+  align-items: start;
 }
 
 .favorite-card {
@@ -1037,8 +1131,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   gap: 9px;
   text-align: left;
   border-radius: 14px;
-  animation: fade-up var(--dur-slow) var(--ease-out) backwards;
-  animation-delay: calc(var(--i, 0) * var(--dur-stagger));
 }
 
 .favorite-cover {
@@ -1132,6 +1224,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 
 .favorite-card strong {
+  line-height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1145,6 +1238,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 
 .favorite-card small {
+  line-height: 16px;
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1224,13 +1318,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 
 .favorite-strip {
-  display: flex;
-  gap: 6px;
+  overflow-anchor: none;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
   scrollbar-gutter: auto;
   padding: 3px;
+}
+
+.favorite-strip-track {
+  display: flex;
+  width: max-content;
+  gap: 6px;
 }
 
 .favorite-strip button {
@@ -1549,6 +1648,37 @@ footer label {
 
   .favorite-variants :deep(.favorite-seed) {
     display: none;
+  }
+}
+
+@media (width <= 960px) {
+  .favorites-toolbar,
+  footer {
+    flex-wrap: wrap;
+  }
+
+  .favorites-search {
+    flex: 1 1 150px;
+    min-width: 0;
+  }
+
+  .favorites-search input {
+    width: 100%;
+  }
+
+  .favorites-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(180px, 38vh) max-content;
+    overflow-y: auto;
+    padding: 4px;
+  }
+
+  .favorites-divider {
+    display: none;
+  }
+
+  .favorite-detail-content {
+    overflow: visible;
   }
 }
 </style>

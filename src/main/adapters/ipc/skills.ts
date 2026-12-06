@@ -19,6 +19,10 @@ import type { IpcContext } from './context'
 import { handle } from './handle'
 
 export function registerSkillsIpc(context: IpcContext): void {
+  function publishSkills<T>(result: T): T {
+    context.send('skills:changed', null)
+    return result
+  }
   /* ---------- Skill ---------- */
   handle('skills:list', () => {
     return getConfig()
@@ -33,23 +37,24 @@ export function registerSkillsIpc(context: IpcContext): void {
   })
 
   handle('skills:setConfig', (_e, entries: SkillEntry[]) => {
-    return setConfig(entries)
+    return publishSkills(setConfig(entries))
   })
 
   handle('skills:create', (_e, input: SkillInput) => {
-    return createSkill(input)
+    return publishSkills(createSkill(input))
   })
 
   handle('skills:update', (_e, id: string, patch: Partial<SkillInput>) => {
-    return updateSkill(id, patch)
+    return publishSkills(updateSkill(id, patch))
   })
 
   handle('skills:delete', (_e, id: string) => {
-    return deleteSkill(id)
+    deleteSkill(id)
+    context.send('skills:changed', null)
   })
 
   handle('skills:duplicate', (_e, id: string) => {
-    return duplicateSkill(id)
+    return publishSkills(duplicateSkill(id))
   })
 
   handle('skills:import-directory', async () => {
@@ -87,6 +92,9 @@ export function registerSkillsIpc(context: IpcContext): void {
       } catch (error) {
         errors.push(`${path}：${error instanceof Error ? error.message : String(error)}`)
       }
+    }
+    if (imported.length) {
+      context.send('skills:changed', null)
     }
     return { imported, errors }
   })

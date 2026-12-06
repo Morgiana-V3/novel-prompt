@@ -9,6 +9,7 @@ import {
   useCanvasProjects,
 } from '../features/infinite-canvas/use-canvas-projects'
 import { useCanvasSubscription } from '../features/infinite-canvas/use-canvas-subscription'
+import { refreshSnippets } from '../features/prompts/public/import-export'
 import { reportError } from '../shared/lib/notifications'
 import { shellState } from '../shared/state/shell'
 import AnimatedNumber from '../shared/ui/AnimatedNumber.vue'
@@ -62,6 +63,7 @@ const {
 const confirmations = ref<ConfirmationRequest[]>([])
 const confirmation = computed(() => confirmations.value[0])
 let offConfirmations: (() => void) | undefined
+let offSnippets: (() => void) | undefined
 
 function replyConfirmation(approved: boolean) {
   if (confirmation.value) {
@@ -73,6 +75,12 @@ const galleryOpen = ref(false)
 const tabStrip = ref<HTMLElement>()
 
 const activeHasUnsaved = computed(() => isCanvasProjectDirty(active.value))
+
+watch(restoring, (isRestoring) => {
+  if (!isRestoring) {
+    void window.canvasApi.notifyCloseReady().catch(reportError)
+  }
+})
 
 watch(
   activeId,
@@ -144,6 +152,9 @@ function handleWindowFocus() {
 }
 
 onMounted(() => {
+  offSnippets = window.canvasApi.onSnippetsChanged(() => {
+    void refreshSnippets().catch(reportError)
+  })
   offConfirmations = window.canvasApi.onConfirmations?.((requests) => {
     confirmations.value = requests
   })
@@ -152,6 +163,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  offSnippets?.()
   offConfirmations?.()
   window.removeEventListener('focus', handleWindowFocus)
 })

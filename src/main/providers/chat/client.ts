@@ -110,67 +110,90 @@ export async function requestChat(
     /* Network layer provides the actionable URL error. */
   }
   const requestSignal = opts.signal ?? operationSignal()
-  for (let attempt = 0; ; attempt++) {
-    await authorizePaidOperation(
-      {
-        kind: 'ai.chat',
-        provider,
-        description: `调用 AI 模型 ${model}`,
-        quantity: 1,
-        unit: 'tokens',
-        confirmManual: false,
-      },
+  await authorizePaidOperation(
+    {
+      kind: 'ai.chat',
+      provider,
+      description: `调用 AI 模型 ${model}`,
+      quantity: 1,
+      unit: 'tokens',
+      confirmManual: false,
+    },
+    requestSignal,
+  )
+  let recorded = false
+  try {
+    const reply = await requestOnce(
+      url,
+      apiKey,
+      payload,
+      limitMs,
       requestSignal,
+      (usage) => {
+        recorded = true
+        reportUsage(provider, model, readTokenUsage(usage))
+      },
+      opts.onDispatch,
     )
-    let recorded = false
-    try {
-      const reply = await requestOnce(
-        url,
-        apiKey,
-        payload,
-        limitMs,
-        requestSignal,
-        (usage) => {
-          recorded = true
-          reportUsage(provider, model, readTokenUsage(usage))
-        },
-        opts.onDispatch,
-      )
-      opts.onResponse?.()
-      return reply
-    } catch (caught) {
-      const error = hasImages(messages) ? visionError(caught, model) : caught
-      // 限流、服务繁忙、网络抖动可以稍后重试；Key 错误、参数错误、超时、用户取消不重试
-      if (
-        !(error instanceof AiServiceError) ||
-        !error.retryable ||
-        attempt >= RETRIES ||
-        requestSignal?.aborted
-      ) {
-        throw error
-      }
-      await wait(error.retryAfterMs ?? 1500 * 2 ** attempt, requestSignal)
-    } finally {
-      if (!recorded) {
-        reportUsage(provider, model, readTokenUsage(undefined))
-      }
+    opts.onResponse?.()
+    validateReply(reply, opts.tools)
+    return reply
+  } catch (error) {
+    throw hasImages(messages) ? visionError(error, model) : error
+  } finally {
+    if (!recorded) {
+      reportUsage(provider, model, readTokenUsage(undefined))
     }
   }
 }
 
-const RETRIES = 2
-
-/** 可读的 AI 服务错误；retryable 表示稍后重试可能成功 */
 export class AiServiceError extends Error {
   constructor(
     message: string,
-    readonly retryable = false,
-    readonly retryAfterMs?: number,
     readonly status?: number,
     readonly detail = '',
   ) {
     super(message)
     this.name = 'AiServiceError'
+  }
+}
+
+export function paidChatError(reason: string): AiServiceError {
+  return new AiServiceError(`${reason}。服务端可能已处理并计费，请核对用量，确认后再手动重试。`)
+}
+
+function validateReply(reply: ChatMessage, tools?: ToolDef[]): void {
+  if (reply.content != null && typeof reply.content !== 'string') {
+    throw paidChatError('AI 返回的消息内容格式无效')
+  }
+  const calls = reply.tool_calls ?? []
+  if (!Array.isArray(calls)) {
+    throw paidChatError('AI 返回的工具调用格式无效')
+  }
+  if (!reply.content?.trim() && !calls.length) {
+    throw paidChatError('AI 返回了空内容')
+  }
+  const ids = new Set<string>()
+  for (const call of calls) {
+    if (
+      typeof call?.id !== 'string' ||
+      !call.id.trim() ||
+      ids.has(call.id) ||
+      call.type !== 'function' ||
+      !tools?.some((tool) => tool.function.name === call.function?.name)
+    ) {
+      throw paidChatError('AI 返回了无效或未提供的工具调用')
+    }
+    ids.add(call.id)
+    let args: unknown
+    try {
+      args = JSON.parse(call.function.arguments)
+    } catch {
+      throw paidChatError('AI 返回的工具参数不是有效 JSON')
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      throw paidChatError('AI 返回的工具参数不是 JSON 对象')
+    }
   }
 }
 
@@ -182,8 +205,6 @@ export class VisionUnsupportedError extends AiServiceError {
   ) {
     super(
       `模型 ${model} 不支持图片输入。图片精修的 AI 讨论和局部重绘方案需要识图：请在「设置 → AI 服务 → 模型接口」改用支持识图的模型，或配置识图模型${detail ? `（服务端说明：${detail}）` : ''}`,
-      false,
-      undefined,
       400,
       detail,
     )
@@ -212,20 +233,6 @@ function visionError(error: unknown, model: string): unknown {
   return error
 }
 
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, Math.min(ms, 20_000))
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        reject(signal.reason ?? new Error('已取消'))
-      },
-      { once: true },
-    )
-  })
-}
-
 /** 从响应体里取出服务端说明，截断并去掉可能回显的 Key */
 function serverDetail(text: string, apiKey: string): string {
   let detail = text
@@ -234,10 +241,12 @@ function serverDetail(text: string, apiKey: string): string {
       error?: { message?: string } | string
       message?: string
     }
-    detail =
+    const message =
       (typeof errorBody.error === 'string' ? errorBody.error : errorBody.error?.message) ??
-      errorBody.message ??
-      text
+      errorBody.message
+    if (typeof message === 'string') {
+      detail = message
+    }
   } catch {
     /* 不是 JSON（如网关返回的 HTML），用原文 */
   }
@@ -251,14 +260,11 @@ function serverDetail(text: string, apiKey: string): string {
   return detail.length > 300 ? detail.slice(0, 300) + '…' : detail
 }
 
-function httpError(status: number, detail: string, retryAfter: string | null): AiServiceError {
+function httpError(status: number, detail: string): AiServiceError {
   const tail = detail ? `：${detail}` : ''
-  const after = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : undefined
   if (status === 401 || status === 403) {
     return new AiServiceError(
       `AI 服务拒绝了 API Key（HTTP ${status}），请在「设置」检查 Key 是否正确、是否过期${tail}`,
-      false,
-      undefined,
       status,
       detail,
     )
@@ -272,26 +278,15 @@ function httpError(status: number, detail: string, retryAfter: string | null): A
     )
   }
   if (status === 429) {
-    return new AiServiceError(
-      `AI 服务请求过于频繁（HTTP 429），已自动重试仍失败，请稍后再试${tail}`,
-      true,
-      after,
-    )
+    return paidChatError(`AI 服务限流（HTTP 429）${tail}`)
+  }
+  if (status === 408 || status === 504) {
+    return paidChatError(`AI 服务请求超时（HTTP ${status}）${tail}`)
   }
   if (status >= 500) {
-    return new AiServiceError(
-      `AI 服务暂时不可用（HTTP ${status}），已自动重试仍失败，请稍后再试${tail}`,
-      true,
-      after,
-    )
+    return paidChatError(`AI 服务暂时不可用（HTTP ${status}）${tail}`)
   }
-  return new AiServiceError(
-    `AI 服务请求失败（HTTP ${status}）${tail}`,
-    false,
-    undefined,
-    status,
-    detail,
-  )
+  return new AiServiceError(`AI 服务请求失败（HTTP ${status}）${tail}`, status, detail)
 }
 
 async function requestOnce(
@@ -317,21 +312,22 @@ async function requestOnce(
   const timeout = AbortSignal.timeout(limitMs)
   onDispatch?.()
   let res: Response
+  let text: string
   try {
     res = await net.fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: payload,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
+    text = await res.text()
   } catch (error) {
     if (signal?.aborted) {
       throw error
     }
     if (timeout.aborted) {
-      throw new AiServiceError(
-        `AI 服务 ${Math.round(limitMs / 1000)} 秒内没有响应，可能是网络不稳定或服务繁忙；可稍后重试，或在设置中调低思考模式`,
-      )
+      throw paidChatError(`AI 请求超时，${Math.round(limitMs / 1000)} 秒内未收到完整响应`)
     }
     const raw = error instanceof Error ? error.message : String(error)
     if (/Failed to parse URL|Invalid URL/i.test(raw)) {
@@ -350,34 +346,32 @@ async function requestOnce(
       return '网络连接失败，请检查网络或代理' as const
     }
     const hint = resolveHint()
-    throw new AiServiceError(`无法连接 AI 服务：${hint}（${raw.slice(0, 120)}）`, true)
+    throw paidChatError(`AI 请求发生网络异常：${hint}（${raw.slice(0, 120)}）`)
   }
   if (!res.ok) {
-    throw httpError(
-      res.status,
-      serverDetail(await res.text().catch(() => ''), apiKey),
-      res.headers.get('retry-after'),
-    )
+    throw httpError(res.status, serverDetail(text, apiKey))
   }
-  const text = await res.text()
+  if (!text.trim()) {
+    throw paidChatError('AI 服务返回了空响应')
+  }
   let data: { choices?: { message?: ChatMessage }[]; usage?: unknown }
   try {
     data = JSON.parse(text)
   } catch {
-    throw new AiServiceError(
+    throw paidChatError(
       `AI 服务返回的不是有效数据，请检查 Base URL 是否指向 OpenAI 兼容接口：${serverDetail(text, apiKey).slice(0, 120)}`,
     )
   }
-  onUsage(data.usage)
-  const msg = data.choices?.[0]?.message
-  if (!msg) {
-    throw new AiServiceError('AI 服务返回为空，请稍后重试', true)
+  onUsage(data?.usage)
+  const msg = data?.choices?.[0]?.message
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    throw paidChatError('AI 服务响应缺少有效消息')
   }
   const out: ChatMessage = { role: 'assistant', content: msg.content ?? null }
   if (msg.reasoning_content) {
     out.reasoning_content = msg.reasoning_content
   }
-  if (msg.tool_calls?.length) {
+  if (msg.tool_calls != null) {
     out.tool_calls = msg.tool_calls
   }
   return out
@@ -386,13 +380,19 @@ async function requestOnce(
 /** 从模型输出中提取 JSON 对象 */
 export function extractJson<T>(text: string): T {
   // A valid JSON reply can itself contain Markdown fences inside string values.
+  let parsed: unknown
   try {
-    return JSON.parse(text) as T
+    parsed = JSON.parse(text)
   } catch {
     /* Also accept prose/fenced wrappers below. */
   }
+  if (parsed !== undefined) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw paidChatError('AI 回复的 JSON 不是约定的对象')
+    }
+    return parsed as T
+  }
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)
-  let error: unknown = new Error('AI 输出中未找到 JSON')
   for (const src of [text, ...(fenced ? [fenced[1]] : [])]) {
     const start = src.indexOf('{')
     const end = src.lastIndexOf('}')
@@ -401,9 +401,9 @@ export function extractJson<T>(text: string): T {
     }
     try {
       return JSON.parse(src.slice(start, end + 1)) as T
-    } catch (error2) {
-      error = error2
+    } catch {
+      /* Try the fenced block before reporting an invalid result. */
     }
   }
-  throw error
+  throw paidChatError('无法从 AI 回复中解析有效 JSON')
 }

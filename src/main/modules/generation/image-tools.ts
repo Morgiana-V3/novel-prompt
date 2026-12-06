@@ -109,8 +109,22 @@ export async function upscaleImage(
   source: Buffer,
   recipe: ImageRecipe | null,
   onStep: (text: string) => void,
-  options: { freeOnly?: boolean; workspaceId?: string; collectionId?: string; temporary?: boolean },
+  options: {
+    freeOnly?: boolean
+    workspaceId?: string
+    collectionId?: string
+    temporary?: boolean
+    isCancelled?: () => boolean
+    onAttempt?: () => void
+  },
 ): Promise<{ image: NaiImage } & AnlasOutcome> {
+  const signal = operationSignal()
+  const checkCancelled = () => {
+    if (signal?.aborted || options.isCancelled?.()) {
+      throw new Error('已取消')
+    }
+  }
+  checkCancelled()
   if (options.freeOnly) {
     throw new Error('放大始终消耗 Anlas，「仅免费生成」开启时不能放大')
   }
@@ -129,18 +143,17 @@ export async function upscaleImage(
     unit: 'Anlas',
     estimatedCost: estimateUpscale(size.width, size.height),
   })
+  checkCancelled()
   onStep('查询会员与额度…')
-  const before = await getSubscription().catch(() => undefined)
+  const before = await getSubscription(signal).catch(() => undefined)
+  checkCancelled()
   onStep(`正在放大 ${size.width}×${size.height} → ${size.width * 2}×${size.height * 2}…`)
-  const signal = operationSignal()
-  if (signal?.aborted) {
-    throw new Error('已取消')
-  }
-  const bytes = await upscaleOne(source.toString('base64'), token(), signal)
-  const after = await getSubscription().catch(() => undefined)
-  const change = anlasChange(before, after)
+  const apiToken = token()
+  checkCancelled()
+  options.onAttempt?.()
+  // 从付费请求发出到图片落盘及余额核对完成，只受供应商请求超时保护。
+  const bytes = await upscaleOne(source.toString('base64'), apiToken)
   const version = recipe?.request.version ?? 'v5'
-  recordAnlas(version, change)
   const actualSize = pngSize(bytes) ?? { width: size.width * 2, height: size.height * 2 }
   const storedRecipe: ImageRecipe = recipe
     ? {
@@ -188,6 +201,9 @@ export async function upscaleImage(
     options.collectionId,
   )
   recordGeneratedImage(version)
+  const after = await getSubscription().catch(() => undefined)
+  const change = anlasChange(before, after)
+  recordAnlas(version, change)
   const result = {
     image,
     anlasDelta: change ? change.fixed + change.purchased : undefined,

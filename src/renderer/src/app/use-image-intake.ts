@@ -99,7 +99,7 @@ export function useImageIntake(handlers: ImageIntakeHandlers) {
       return
     }
     if (!IMAGE_IMPORT_TYPES.some((type) => file.type === type) || file.size > IMAGE_IMPORT_LIMIT) {
-      toast('请选择不超过 25 MB 的 PNG、JPEG 或 WebP 图片')
+      toast('请选择不超过 40 MB 的 PNG、JPEG 或 WebP 图片')
       return
     }
     opening = true

@@ -70,6 +70,7 @@ export interface Api {
   ) => Promise<{ moved: number; failed: string[] }>
   naiVibeStatuses: (entries: VibeReference[]) => Promise<VibeCacheStatus[]>
   naiVibeEncode: (entry: VibeReference) => Promise<{ cached: boolean; charge: number | null }>
+  naiVibeReset: (entry: VibeReference) => Promise<void>
   imagesImport: (bytes: Uint8Array, collectionId: string) => Promise<NaiImage>
   collectionsList: () => Promise<ImageCollection[]>
   collectionsCreate: (name: string) => Promise<ImageCollection>
@@ -269,11 +270,14 @@ export type CanvasWindowApi = Pick<
   | 'imagesImport'
   | 'naiImportReference'
   | 'naiVibeEncode'
+  | 'naiVibeReset'
   | 'naiVibeStatuses'
   | 'onAiStep'
   | 'onConfirmations'
   | 'onFavoritesChanged'
   | 'onGalleryChanged'
+  | 'onNaiStep'
+  | 'onSkillsChanged'
   | 'onSnippetsChanged'
   | 'onTasks'
   | 'openWebUrl'
@@ -322,6 +326,7 @@ export type CanvasWindowApi = Pick<
   askCanvasAi: (req: CanvasAiRequest, canvasRequestId?: string) => Promise<CanvasAiResult>
   focusClassicWindow: () => Promise<void>
   onCloseRequest: (callback: (requestId: string) => void) => () => void
+  notifyCloseReady: () => Promise<void>
   finishCloseRequest: (requestId: string, approved: boolean) => Promise<void>
   canvasWindowAction: (action: CanvasWindowAction) => Promise<void>
 }
@@ -393,6 +398,10 @@ export interface IpcContract {
   'nai:vibe-encode': {
     args: Parameters<Api['naiVibeEncode']>
     result: Awaited<ReturnType<Api['naiVibeEncode']>>
+  }
+  'nai:vibe-reset': {
+    args: Parameters<Api['naiVibeReset']>
+    result: Awaited<ReturnType<Api['naiVibeReset']>>
   }
   'images:import': {
     args: Parameters<Api['imagesImport']>

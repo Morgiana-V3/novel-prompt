@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { topShortcutOverlay } from '../lib/overlay-guard'
 import { enterImagePreview } from './image-preview-state'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { NaiImage } from '@shared/images/types'
 import ImageViewport from './ImageViewport.vue'
 import Icon from './Icon.vue'
 import { imageLabel } from '../lib/image-label'
+import { thumbnailUrl, useVirtualImages } from '../lib/virtual-images'
 import { toast } from '../lib/notifications'
 import { cleanErr } from '../lib/format'
 
@@ -29,14 +31,19 @@ const label = computed(() => imageLabel(props.image))
 const imageIndex = computed(
   () => props.images?.findIndex((image) => image.url === props.image.url) ?? -1,
 )
-const thumbnails = computed(() => {
-  const list = props.images ?? []
-  if (list.length < 2 || imageIndex.value < 0) {
-    return []
-  }
-  const start = Math.max(0, Math.min(imageIndex.value - 4, list.length - 9))
-  return list.slice(start, start + 9).map((image, offset) => ({ image, index: start + offset }))
+const filmstrip = ref<HTMLElement>()
+const filmWindow = useVirtualImages(filmstrip, () => props.images?.length ?? 0, {
+  itemWidth: 50,
+  gap: 10,
 })
+const thumbnails = computed(() => props.images?.slice(filmWindow.start.value, filmWindow.end.value))
+watch(
+  [imageIndex, filmstrip, filmWindow.extent],
+  ([position]) => filmWindow.reveal(position, 'center'),
+  {
+    flush: 'post',
+  },
+)
 const displayed = ref(props.image)
 const loading = ref(false)
 let imageRequest = 0
@@ -172,19 +179,18 @@ function loaded(event2: Event) {
   width.value = image.naturalWidth
   height.value = image.naturalHeight
 }
-function freezeThumbnail(element: Element) {
-  const el = element as HTMLElement
-  el.style.left = `${el.offsetLeft}px`
-  el.style.top = `${el.offsetTop}px`
-  el.style.width = `${el.offsetWidth}px`
-}
 function key(event2: KeyboardEvent) {
-  if (!opened.value) {
+  if (!opened.value || event2.defaultPrevented || event2.isComposing) {
+    return
+  }
+  const overlay = topShortcutOverlay()
+  if (overlay !== dialog.value && overlay !== contextMenu.value) {
     return
   }
   if (menuOpen.value) {
     if (event2.key === 'Escape') {
       event2.preventDefault()
+      event2.stopImmediatePropagation()
       hideMenu()
       dialog.value?.focus({ preventScroll: true })
     }
@@ -203,17 +209,24 @@ function key(event2: KeyboardEvent) {
     dialog.value?.contains(event2.target as Node)
   ) {
     event2.preventDefault()
+    event2.stopImmediatePropagation()
     emit('delete')
   }
   if (event2.key === 'Escape') {
-    close()
+    event2.preventDefault()
+    event2.stopImmediatePropagation()
+    if (!event2.repeat) {
+      close()
+    }
   }
   if (event2.key === 'ArrowLeft' && props.canPrevious) {
     event2.preventDefault()
+    event2.stopImmediatePropagation()
     emit('previous')
   }
   if (event2.key === 'ArrowRight' && props.canNext) {
     event2.preventDefault()
+    event2.stopImmediatePropagation()
     emit('next')
   }
   if (event2.key === 'Tab' && dialog.value) {
@@ -229,12 +242,14 @@ function key(event2: KeyboardEvent) {
         !dialog.value.contains(document.activeElement))
     ) {
       event2.preventDefault()
+      event2.stopImmediatePropagation()
       last?.focus()
     } else if (
       !event2.shiftKey &&
       (document.activeElement === last || !dialog.value.contains(document.activeElement))
     ) {
       event2.preventDefault()
+      event2.stopImmediatePropagation()
       first?.focus()
     }
   }
@@ -269,6 +284,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         aria-label="图片查看器"
+        @keydown="key"
         @pointerdown.capture="startDismiss"
         @pointermove.capture="moveDismiss"
         @pointerup.capture="finishDismiss"
@@ -410,32 +426,40 @@ onBeforeUnmount(() => {
             />复制原图
           </button>
         </div>
-        <TransitionGroup
-          v-if="thumbnails.length"
-          name="iv-thumb"
-          tag="nav"
+        <nav
+          v-if="images && images.length > 1 && imageIndex >= 0"
           class="iv-filmstrip"
+          data-toast-avoid
           aria-label="附近图片"
-          @before-leave="freezeThumbnail"
         >
-          <button
-            v-for="item in thumbnails"
-            :key="item.image.url"
-            class="iv-thumbnail"
-            :class="{ active: item.index === imageIndex }"
-            :aria-current="item.index === imageIndex ? 'true' : undefined"
-            :aria-label="`查看第 ${item.index + 1} 张：${imageLabel(item.image)}`"
-            :disabled="deleting"
-            @click="emit('select', item.image)"
+          <div
+            ref="filmstrip"
+            class="iv-film-scroll"
           >
-            <span class="iv-thumb-image"
-              ><img
-                :src="item.image.url"
-                alt=""
-                draggable="false"
-            /></span>
-          </button>
-        </TransitionGroup>
+            <div
+              class="iv-film-track"
+              :style="filmWindow.trackStyle.value"
+            >
+              <button
+                v-for="(imageItem, offset) in thumbnails"
+                :key="imageItem.url"
+                class="iv-thumbnail"
+                :class="{ active: imageItem.url === image.url }"
+                :aria-current="imageItem.url === image.url ? 'true' : undefined"
+                :aria-label="`查看第 ${filmWindow.start.value + offset + 1} 张：${imageLabel(imageItem)}`"
+                :disabled="deleting"
+                @click="emit('select', imageItem)"
+              >
+                <span class="iv-thumb-image"
+                  ><img
+                    :src="thumbnailUrl(imageItem.url, 160)"
+                    alt=""
+                    draggable="false"
+                /></span>
+              </button>
+            </div>
+          </div>
+        </nav>
         <div
           v-if="failed"
           class="iv-error"
@@ -648,7 +672,6 @@ onBeforeUnmount(() => {
 
 .iv-filmstrip {
   --iv-thumb-size: 50px;
-  --iv-selected-size: 68px;
 
   position: relative;
   display: flex;
@@ -661,21 +684,35 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.iv-film-scroll {
+  max-width: min(100%, 550px);
+  padding: 0 8px;
+  overflow: auto hidden;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+}
+
+.iv-film-track {
+  width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 9px;
+}
+
 .iv-thumbnail {
   position: relative;
-  width: var(--iv-thumb-size);
+  width: 50px;
   height: var(--iv-thumb-size);
   min-width: 0;
-  flex: 0 1 var(--iv-thumb-size);
+  flex: none;
   padding: 3px;
   border: 2px solid transparent;
   border-radius: 12px;
   opacity: 0.52;
   background: rgb(255 255 255 / 6%);
   transition:
-    width var(--dur-slow) ease,
-    height var(--dur-slow) ease,
-    flex-basis var(--dur-slow) ease,
+    transform var(--dur-slow) ease,
     opacity var(--dur-base) ease,
     border-color var(--dur-base) ease,
     background var(--dur-base) ease;
@@ -702,9 +739,7 @@ onBeforeUnmount(() => {
 }
 
 .iv-thumbnail.active {
-  width: var(--iv-selected-size);
-  height: var(--iv-selected-size);
-  flex-basis: var(--iv-selected-size);
+  transform: scale(1.2);
   opacity: 1;
   border-color: var(--pink);
   background: rgb(255 255 255 / 10%);
@@ -721,39 +756,9 @@ onBeforeUnmount(() => {
   object-fit: cover;
 }
 
-.iv-thumb-move {
-  transition:
-    transform var(--dur-slow) cubic-bezier(0.2, 0.7, 0.2, 1),
-    width var(--dur-slow) ease,
-    height var(--dur-slow) ease,
-    flex-basis var(--dur-slow) ease,
-    opacity var(--dur-base) ease;
-}
-
-.iv-thumb-enter-active,
-.iv-thumb-leave-active {
-  transition:
-    opacity var(--dur-base) ease,
-    transform var(--dur-slow) ease;
-}
-
-.iv-thumb-enter-from,
-.iv-thumb-leave-to {
-  opacity: 0;
-  transform: translateY(8px) scale(0.8);
-}
-
-.iv-thumb-leave-active {
-  position: absolute;
-  pointer-events: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .iv-image-enter-active,
   .iv-image-leave-active,
-  .iv-thumb-move,
-  .iv-thumb-enter-active,
-  .iv-thumb-leave-active,
   .iv-thumbnail,
   .iv-thumb-image,
   .iv-step,
@@ -787,7 +792,6 @@ onBeforeUnmount(() => {
 @media (height < 650px) {
   .iv-filmstrip {
     --iv-thumb-size: 44px;
-    --iv-selected-size: 54px;
 
     height: 74px;
   }

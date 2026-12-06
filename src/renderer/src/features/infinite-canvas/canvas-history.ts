@@ -1,6 +1,12 @@
 import { computed, shallowRef, type ComputedRef } from 'vue'
 import type { CanvasImage, CanvasOperation, CanvasSession } from './session'
 
+export type EditCanvasRange = <Field extends string>(
+  event: Event,
+  target: Partial<Record<Field, number>>,
+  field: Field,
+) => void
+
 type Node = CanvasImage | CanvasOperation
 type Snapshot = {
   images: Map<number, string>
@@ -84,6 +90,10 @@ function createHistory(session: CanvasSession) {
   let cursor = 0
   let bytes = 0
   const steps: Step[] = []
+  let coalescing: { key: number | EventTarget; before: Snapshot; time: number } | undefined
+  function endCoalescing() {
+    coalescing = undefined
+  }
   const canUndo = shallowRef(false)
   const canRedo = shallowRef(false)
   function update() {
@@ -98,6 +108,7 @@ function createHistory(session: CanvasSession) {
     const images = compare(last.images, next.images)
     const operations = compare(last.operations, next.operations)
     if (images.nodes.length || images.order || operations.nodes.length || operations.order) {
+      endCoalescing()
       const step: Step = {
         images,
         operations,
@@ -128,13 +139,37 @@ function createHistory(session: CanvasSession) {
     }
     last = next
   }
+  // The latest step stays available for immediate undo, even during a long drag.
+  function coalesce(key: number | EventTarget, edit: () => void, maxGapMs = 700) {
+    if (grouping) {
+      edit()
+      return
+    }
+    capture()
+    edit()
+    const now = performance.now()
+    if (coalescing?.key === key && now - coalescing.time <= maxGapMs) {
+      const previous = steps.pop()!
+      cursor--
+      bytes -= previous.size
+      mark = previous.marks[0]
+      last = coalescing.before
+    }
+    const before = last
+    const startMark = mark
+    capture()
+    coalescing = mark !== startMark && cursor > 0 ? { key, before, time: now } : undefined
+    update()
+  }
   function setGroup(active: boolean) {
     if (grouping !== active) {
+      endCoalescing()
       capture(true)
       grouping = active
     }
   }
   function travel(forward: boolean) {
+    endCoalescing()
     if (grouping) {
       return false
     }
@@ -154,6 +189,7 @@ function createHistory(session: CanvasSession) {
     return true
   }
   function transaction<T>(apply: () => T) {
+    endCoalescing()
     capture(true)
     const before = last
     try {
@@ -177,10 +213,13 @@ function createHistory(session: CanvasSession) {
     canUndo,
     canRedo,
     capture,
+    coalesce,
+    endCoalescing,
     setGroup,
     travel,
     transaction,
     currentMark() {
+      endCoalescing()
       capture(true)
       return mark
     },

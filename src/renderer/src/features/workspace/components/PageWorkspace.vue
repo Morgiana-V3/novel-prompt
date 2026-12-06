@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { topShortcutOverlay } from '../../../shared/lib/overlay-guard'
 import IconSwap from '../../../shared/ui/IconSwap.vue'
 import { vSegIndicator } from '../../../shared/lib/seg-indicator'
 import { displayVersionLabel } from '../labels'
@@ -682,16 +683,26 @@ async function close() {
     error.value = `保存失败，窗口暂未关闭：${cleanErr(error2)}`
   }
 }
-function key(event2: KeyboardEvent) {
-  if (editing.value || shellState.tab !== 'workspace' || document.querySelector('.pos-mask')) {
+function key(event: KeyboardEvent) {
+  if (
+    event.key !== 'Escape' ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.repeat ||
+    shellState.tab !== 'workspace'
+  ) {
     return
   }
-  if (event2.key === 'Escape') {
-    event2.preventDefault()
-    if (historyOpen.value) {
-      historyOpen.value = false
-    }
+  const overlay = topShortcutOverlay()
+  if (clearingImage.value && overlay?.matches('.pw-candidate-delete-confirm')) {
+    clearingImage.value = null
+  } else if (!overlay && !editing.value && !openTool.value && historyOpen.value) {
+    historyOpen.value = false
+  } else {
+    return
   }
+  event.preventDefault()
+  event.stopImmediatePropagation()
 }
 onMounted(() => {
   if (props.initialTool) {

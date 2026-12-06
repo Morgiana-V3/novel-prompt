@@ -1,7 +1,7 @@
-import type { ComputedRef, Ref, WritableComputedRef } from 'vue'
+import type { ComputedRef, Ref } from 'vue'
 import { computed, ref, shallowRef } from 'vue'
 import { toCanvasPoint } from './canvas-engine'
-import { backupRegion } from './history'
+import { backupRegion, type MaskEdit, type useMaskHistory } from './history'
 import type { Point, Region, RegionBackup, Stroke } from './model'
 interface MaskInteractionHost {
   mask: Ref<HTMLCanvasElement | undefined>
@@ -13,15 +13,12 @@ interface MaskInteractionHost {
   editingMaskId: Ref<string | null>
   tool: Ref<Stroke['tool']>
   brush: Ref<number>
-  strokes: WritableComputedRef<Stroke[]>
-  lastRemoval: Ref<{ label: string; restore: () => void } | null>
+  history: ReturnType<typeof useMaskHistory>
   confirmingClose: Ref<boolean>
   startFreshRegion: () => boolean
   invalidateRegion: (region: Region) => void
   renderMask: () => void
   measureMask: () => void
-  restoreRemoval: () => void
-  remember: (label: string, restore: () => void) => void
   restoreRegion: (region: Region, backup: RegionBackup) => void
 }
 export function useMaskInteraction({
@@ -34,15 +31,13 @@ export function useMaskInteraction({
   editingMaskId,
   tool,
   brush,
-  strokes,
-  lastRemoval,
+  history,
   confirmingClose,
   startFreshRegion,
   invalidateRegion,
   renderMask,
   measureMask,
-  restoreRemoval,
-  remember,
+
   restoreRegion,
 }: MaskInteractionHost) {
   const active = shallowRef<Stroke | null>(null)
@@ -88,37 +83,57 @@ export function useMaskInteraction({
     if (!active.value || pointer.value !== pointerEvent.pointerId) {
       return
     }
-    if (pointerEvent.type !== 'pointercancel') {
+    const stroke = active.value
+    const cancelled = pointerEvent.type === 'pointercancel'
+    if (!cancelled) {
       move(pointerEvent)
-      strokes.value.push(active.value)
-      invalidateRegion(selected.value)
-      lastRemoval.value = null
-      confirmingClose.value = false
     }
     active.value = null
     pointer.value = null
     if (mask.value?.hasPointerCapture(pointerEvent.pointerId)) {
       mask.value.releasePointerCapture(pointerEvent.pointerId)
     }
-    renderMask()
-    measureMask()
+    if (cancelled) {
+      renderMask()
+      measureMask()
+    } else {
+      history.apply(strokeEdit(selected.value, stroke))
+      confirmingClose.value = false
+    }
+  }
+
+  function strokeEdit(region: Region, stroke: Stroke): MaskEdit {
+    function refresh() {
+      invalidateRegion(region)
+      renderMask()
+      measureMask()
+    }
+    return {
+      undo() {
+        region.strokes.pop()
+        refresh()
+      },
+      redo() {
+        region.strokes.push(stroke)
+        refresh()
+      },
+    }
   }
 
   function undo() {
     if (!editable.value || active.value) {
       return
     }
-    if (lastRemoval.value) {
-      return restoreRemoval()
+    // A reselected region may still have strokes from this session. Never pop its base mask.
+    const region = selected.value
+    const stroke = region.strokes.at(-1)
+    history.undo(stroke ? strokeEdit(region, stroke) : undefined)
+  }
+
+  function redo() {
+    if (editable.value && !active.value) {
+      history.redo()
     }
-    // 只撤销本次涂抹的笔画；已恢复或拆分得到的底层遮罩（baseMask）不是一笔操作，不能被一次 Ctrl+Z 整块清掉
-    if (!strokes.value.length) {
-      return
-    }
-    strokes.value.pop()
-    invalidateRegion(selected.value)
-    renderMask()
-    measureMask()
   }
 
   function cancelDraw() {
@@ -136,7 +151,7 @@ export function useMaskInteraction({
     if (active.value) {
       return
     }
-    strokes.value = []
+    selected.value.strokes = []
     selected.value.baseMask = null
     invalidateRegion(selected.value)
     renderMask()
@@ -149,12 +164,25 @@ export function useMaskInteraction({
     }
     const region = selected.value
     const saved = backupRegion(region)
-    clearMask()
-    remember(`已清空${region.annotated ? `区域 ${region.label} 的` : '当前'}遮罩`, () =>
-      restoreRegion(region, saved),
-    )
+    history.apply({
+      label: `已清空${region.annotated ? `区域 ${region.label} 的` : '当前'}遮罩`,
+      undo: () => restoreRegion(region, saved),
+      redo: clearMask,
+    })
   }
 
-  const canUndo = computed(() => !!lastRemoval.value || selected.value.strokes.length > 0)
-  return { active, point, down, move, up, undo, cancelDraw, clearMask, userClearMask, canUndo }
+  const canUndo = computed(() => !!history.latest.value || selected.value.strokes.length > 0)
+  return {
+    active,
+    point,
+    down,
+    move,
+    up,
+    undo,
+    redo,
+    cancelDraw,
+    clearMask,
+    userClearMask,
+    canUndo,
+  }
 }

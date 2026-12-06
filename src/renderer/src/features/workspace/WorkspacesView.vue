@@ -13,17 +13,7 @@ import {
 } from '../generation/public'
 import { settingsState } from '../settings/state'
 import { shellState } from '../../shared/state/shell'
-import {
-  computed,
-  inject,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  shallowRef,
-  watch,
-  type Ref,
-} from 'vue'
+import { computed, inject, nextTick, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import type { DesktopState, FrontendRequest, FrontendContext } from '@shared/contracts/desktop'
 import type {
   Img2ImgConfigSource,
@@ -46,6 +36,9 @@ const creating = ref(false)
 const busy = ref(false)
 const error = ref('')
 const deleting = ref<string | null>(null)
+const deletePopover = ref<HTMLElement>()
+const deleteTrigger = ref<HTMLButtonElement>()
+const deleteError = ref('')
 const start = ref('blank')
 const title = ref('')
 const selectedImage = shallowRef<NaiImage | File | null>(null)
@@ -266,7 +259,7 @@ async function stageImageToImage(image: NaiImage | File) {
     image instanceof File &&
     (!IMAGE_IMPORT_TYPES.some((type) => type === image.type) || image.size > IMAGE_IMPORT_LIMIT)
   ) {
-    throw new Error('请选择不超过 25 MB 的 PNG、JPEG 或 WebP 底图')
+    throw new Error('请选择不超过 40 MB 的 PNG、JPEG 或 WebP 底图')
   }
   if (!(await prepareUpdate()) || busy.value) {
     throw new Error('请先保存或完成当前精修项目的编辑')
@@ -307,6 +300,7 @@ watch(
       toast(cleanErr(cause))
     }
   },
+  { immediate: true },
 )
 function initialParams(): NaiGenParams {
   return { ...promptState.params, ...generationParams, count: 1, seed: null }
@@ -407,11 +401,8 @@ async function create() {
     busy.value = false
   }
 }
-const deletePopover = ref<HTMLElement>()
-const deleteTrigger = ref<HTMLButtonElement>()
 const deletePosition = ref({ left: '0px', top: '0px' })
 const deleteAbove = ref(true)
-const deleteError = ref('')
 function dismissDelete(restoreFocus = true) {
   deletePopover.value?.hidePopover()
   deleting.value = null
@@ -463,14 +454,21 @@ watch(
   () => shellState.tab,
   () => dismissDelete(false),
 )
-onMounted(() => {
-  document.addEventListener('scroll', deleteScroll, true)
-  window.addEventListener('resize', deleteResize)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('scroll', deleteScroll, true)
-  window.removeEventListener('resize', deleteResize)
-})
+watch(
+  () => deleting.value !== null,
+  (open, _previous, onCleanup) => {
+    if (!open) {
+      return
+    }
+    document.addEventListener('scroll', deleteScroll, true)
+    window.addEventListener('resize', deleteResize)
+    onCleanup(() => {
+      document.removeEventListener('scroll', deleteScroll, true)
+      window.removeEventListener('resize', deleteResize)
+    })
+  },
+  { flush: 'sync' },
+)
 async function remove(id: string) {
   if (busy.value) {
     return

@@ -115,6 +115,7 @@ const historyOpen = ref(false)
 const picker = ref<Picker | null>(null)
 const skills = ref<SkillConfigItem[]>([])
 const skillLoadError = ref(false)
+let offSkills: (() => void) | undefined
 const skillPicker = computed(
   () => picker.value?.kind === 'skill-slash' || picker.value?.kind === 'skill-search',
 )
@@ -138,6 +139,7 @@ const matchingSkills = computed(() => {
 async function loadSkills() {
   try {
     skills.value = await window.canvasApi.skillsList()
+    skillLoadError.value = false
   } catch {
     skillLoadError.value = true
   }
@@ -841,11 +843,13 @@ watch(
 )
 
 onMounted(() => {
+  offSkills = window.canvasApi.onSkillsChanged(loadSkills)
   document.addEventListener('pointerdown', closePopoversOnOutsidePress)
   return loadSkills()
 })
 
 onBeforeUnmount(() => {
+  offSkills?.()
   document.removeEventListener('pointerdown', closePopoversOnOutsidePress)
 })
 

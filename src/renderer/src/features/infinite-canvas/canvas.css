@@ -73,6 +73,9 @@
 
 /* ---------- 工作流连线层 ---------- */
 .canvas-relations {
+  --wire-idle-color: #6c6c6c;
+  --wire-idle-opacity: 0.4;
+
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -82,91 +85,164 @@
   pointer-events: none;
 }
 
+.wire-source,
+.wire-img2img {
+  --wire-color: var(--pink-deep);
+}
+
+.wire-precise {
+  --wire-color: var(--nl);
+}
+
+.wire-vibe {
+  --wire-color: var(--alias);
+}
+
+.wire-output {
+  --wire-color: var(--ok);
+}
+
+.has-alt-key .can-disconnect:hover {
+  --wire-color: var(--bad);
+}
+
 .canvas-relation-path {
   fill: none;
-  stroke: color-mix(in srgb, var(--text2) 28%, transparent);
-  stroke-width: 1.7px;
+  stroke: var(--wire-idle-color);
+  stroke-opacity: var(--wire-idle-opacity);
+  stroke-width: 1px;
+  pointer-events: none;
   transition:
     stroke var(--dur-fast) var(--ease-out),
+    stroke-opacity var(--dur-fast) var(--ease-out),
     stroke-width var(--dur-fast) var(--ease-out);
 }
 
-.canvas-relation-path.tone-pink {
-  stroke: color-mix(in srgb, var(--pink) 58%, transparent);
+.canvas-relations g.active .canvas-relation-path {
+  stroke: var(--wire-color, var(--pink-deep));
+  stroke-opacity: 0.34;
+  stroke-width: 1px;
 }
 
-.canvas-relation-path.tone-blue {
-  stroke: color-mix(in srgb, var(--nl) 56%, transparent);
+.canvas-wire-flow {
+  fill: none;
+  stroke-width: 1px;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 
-.canvas-relation-path.tone-amber {
-  stroke: color-mix(in srgb, var(--alias) 62%, transparent);
+.canvas-relations g:is(:hover, :focus-within) .canvas-relation-path {
+  stroke: var(--wire-color, var(--pink-deep));
+  stroke-opacity: 1;
+  stroke-width: 1.5px;
 }
 
-.canvas-relation-path.active {
-  stroke-width: 2.3px;
+.canvas-relations g:is(:hover, :focus-within) .canvas-wire-flow {
+  visibility: hidden;
 }
 
-.canvas-relation-path.tone-pink.active,
-.canvas-relation-path.tone-neutral.active {
-  stroke: var(--pink);
-}
-
-.canvas-relation-path.tone-blue.active {
-  stroke: var(--nl);
-}
-
-.canvas-relation-path.tone-amber.active {
-  stroke: var(--alias);
+@media (prefers-reduced-motion: reduce) {
+  .canvas-relations g.active .canvas-relation-path {
+    stroke-opacity: 0.85;
+  }
 }
 
 .canvas-relation-path.is-preview {
-  stroke: var(--pink);
-  stroke-width: 2px;
-  stroke-dasharray: 5 5;
+  stroke: var(--pink-deep);
+  stroke-opacity: 0.9;
+  stroke-width: 1.25px;
+  stroke-dasharray: 5 4;
+}
+
+.canvas-wire-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.canvas-jump-port {
+  position: absolute;
+  z-index: 0;
+  display: grid;
+  gap: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.canvas-jump-stub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 1px solid var(--canvas-dock-border);
+  border-radius: 999px;
+  background: var(--canvas-dock-bg);
+  color: var(--text2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.canvas-jump-port.is-left {
+  justify-items: end;
+}
+
+.canvas-jump-stub::before {
+  flex: 0 0 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--wire-color);
+  content: '';
+}
+
+.canvas-jump-stub:is(:hover, :focus-visible) {
+  border-color: var(--wire-color);
+  color: var(--text);
+}
+
+.wire-output .canvas-wire-hit,
+.wire-output .canvas-wire-pill {
+  cursor: help;
+}
+
+.canvas-wire-hit[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.canvas-wire-label {
+  text-align: center;
+  pointer-events: none;
 }
 
 .canvas-wire-pill {
-  position: absolute;
-  z-index: 3;
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--line2);
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--wire-color) 42%, var(--line2));
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg) 95%, transparent);
-  color: var(--text2);
-  font-size: 10.5px;
-  font-weight: 600;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
   white-space: nowrap;
-  box-shadow: var(--shadow-sm);
-  transform: translate(-50%, -50%);
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+  vertical-align: top;
+  pointer-events: auto;
+  cursor: pointer;
 }
 
-.canvas-wire-pill:hover {
-  transform: translate(-50%, -50%) scale(1.04);
-}
-
-.canvas-wire-pill.tone-pink {
-  border-color: var(--pink-line);
-  background: var(--pink-soft);
-  color: var(--pink-deep);
-}
-
-.canvas-wire-pill.tone-blue {
-  border-color: color-mix(in srgb, var(--nl) 35%, transparent);
-  background: var(--nl-soft);
-  color: var(--nl);
-}
-
-.canvas-wire-pill.tone-amber {
-  border-color: color-mix(in srgb, var(--alias) 35%, transparent);
-  background: var(--alias-soft);
-  color: var(--alias);
+.is-wiring .canvas-wire-hit,
+.is-wiring .canvas-wire-pill {
+  pointer-events: none;
 }
 
 .canvas-node-overlay {
@@ -524,6 +600,10 @@
   padding: 10px 12px 14px;
 }
 
+.canvas-gallery-filter {
+  display: grid;
+}
+
 .canvas-gallery-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -741,6 +821,11 @@
 .canvas-zoom button:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.canvas-zoom button[aria-pressed='true'] {
+  background: var(--pink-soft);
+  color: var(--pink-deep);
 }
 
 .canvas-zoom .canvas-zoom-value {

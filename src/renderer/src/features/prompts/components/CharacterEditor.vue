@@ -6,7 +6,7 @@ import { settingsState } from '../../settings/state'
 import type { AiCharacter } from '@shared/prompts/types'
 import type { NaiImage } from '@shared/images/types'
 import type { NaiVersion } from '@shared/generation/types'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { parsePosition } from '@shared/generation/presets'
 import { toast } from '../../../shared/lib/notifications'
 import { removeCharacter } from '../actions'
@@ -62,7 +62,18 @@ function add() {
  */
 const animateList = ref(false)
 let animateTimer: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(() => clearTimeout(animateTimer))
+let editSession = 0
+watch(
+  [() => props.characters, () => props.disabled],
+  () => {
+    editSession++
+  },
+  { flush: 'sync' },
+)
+onBeforeUnmount(() => {
+  editSession++
+  clearTimeout(animateTimer)
+})
 function remove(i: number) {
   animateList.value = true
   clearTimeout(animateTimer)
@@ -71,12 +82,13 @@ function remove(i: number) {
     return removeCharacter(i)
   }
   const owner = props.characters
+  const session = editSession
   const [removed] = owner.splice(i, 1)
   if (removed) {
     toast(`已删除角色 ${i + 1}（尚未保存）`, {
       label: '撤销',
       run: () => {
-        if (props.characters !== owner || props.disabled) {
+        if (editSession !== session || props.characters !== owner || props.disabled) {
           return toast('编辑已结束，无法撤销')
         }
         owner.splice(Math.min(i, owner.length), 0, removed)

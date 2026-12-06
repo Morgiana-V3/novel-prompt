@@ -15,6 +15,7 @@ const sharedApi = {
   naiSubscription: () => invoke('nai:subscription'),
   naiVibeStatuses: imagesApi.naiVibeStatuses,
   naiVibeEncode: imagesApi.naiVibeEncode,
+  naiVibeReset: imagesApi.naiVibeReset,
   onAiStep: applicationApi.onAiStep,
   onSnippetsChanged: applicationApi.onSnippetsChanged,
   onTasks: applicationApi.onTasks,
@@ -30,6 +31,8 @@ const sharedApi = {
 
 const canvasApi: CanvasWindowApi = {
   ...sharedApi,
+  onNaiStep: applicationApi.onNaiStep,
+  onSkillsChanged: applicationApi.onSkillsChanged,
   skillsList: () => invoke('skills:list'),
   pagesCreate: (image, params, model, draft, source, ticket) =>
     ticket !== undefined
@@ -72,11 +75,8 @@ const canvasApi: CanvasWindowApi = {
   onGalleryChanged: applicationApi.onGalleryChanged,
   onFavoritesChanged: applicationApi.onFavoritesChanged,
   focusClassicWindow: () => invoke('window:focus-classic'),
-  onCloseRequest: (callback) => {
-    const off = on('canvas:close-request', callback)
-    void invoke('canvas:close-ready').catch(console.error)
-    return off
-  },
+  onCloseRequest: (callback) => on('canvas:close-request', callback),
+  notifyCloseReady: () => invoke('canvas:close-ready'),
   finishCloseRequest: (requestId, approved) => invoke('canvas:close-decision', requestId, approved),
   canvasWindowAction: (action) => invoke('window:canvas-action', action),
 }
