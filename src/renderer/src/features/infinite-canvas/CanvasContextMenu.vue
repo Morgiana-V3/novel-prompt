@@ -172,7 +172,7 @@ onBeforeUnmount(() => {
       ref="submenu"
       class="canvas-menu canvas-submenu"
       role="menu"
-      aria-label="新建操作盒"
+      aria-label="新建节点"
       :style="{ left: childPosition.x + 'px', top: childPosition.y + 'px' }"
       @contextmenu.prevent
     >

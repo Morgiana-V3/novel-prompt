@@ -12,7 +12,6 @@ import { refreshSubscription, resetSubscription, subscriptionState } from '../su
 
 const hasToken = computed(() => !!settingsState.settings?.naiToken?.trim())
 const subscription = computed(() => subscriptionState.subscription)
-const isV5 = computed(() => settingsState.settings?.naiVersion === 'v5')
 const label = computed(() => {
   if (!hasToken.value) {
     return '连接 NovelAI'
@@ -171,7 +170,6 @@ onBeforeUnmount(() => {
         <span>Anlas</span><b><AnimatedNumber :value="balance" /></b>
       </div>
       <div
-        v-if="isV5"
         class="subscription-row"
         :title="recovery"
       >
@@ -189,13 +187,6 @@ onBeforeUnmount(() => {
       >
         {{ subscription ? '刷新失败 · 显示上次数据' : '读取失败，请重试' }}
       </div>
-      <button
-        class="subscription-mode"
-        title="在设置中修改额度使用方式"
-        @click="openSettings"
-      >
-        可能扣费时确认
-      </button>
     </template>
   </section>
 </template>
@@ -271,17 +262,6 @@ header strong {
   color: var(--text);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-
-.subscription-mode {
-  align-self: flex-start;
-  padding: 0;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.subscription-mode:hover {
-  color: var(--pink-deep);
 }
 
 .subscription-error {

@@ -38,7 +38,12 @@ async function show(): Promise<void> {
   opened.value = true
   document.addEventListener('scroll', scroll, true)
   window.addEventListener('resize', close)
-  position.value.visibility = 'hidden'
+  position.value = {
+    left: '0px',
+    top: '0px',
+    '--help-arrow-x': '50%',
+    visibility: 'hidden',
+  }
   await nextTick()
   if (!opened.value || !trigger.value || !bubble.value) {
     return
@@ -56,15 +61,23 @@ function place(): void {
     close()
     return
   }
+  bubble.value.style.left = '0px'
+  bubble.value.style.top = '0px'
   const size = bubble.value.getBoundingClientRect()
   const center = anchor.left + anchor.width / 2
   const left = Math.max(12, Math.min(center - size.width / 2, innerWidth - size.width - 12))
+  const roundedLeft = Math.round(left)
+  const border = bubble.value.clientLeft
+  const innerBoxWidth = Math.max(24, size.width - border * 2)
+  const arrowX = Math.round(
+    Math.max(12, Math.min(center - roundedLeft - border, innerBoxWidth - 12)),
+  )
   const fitsBelow = anchor.bottom + size.height + 10 <= innerHeight - 12
   side.value = fitsBelow ? 'bottom' : 'top'
   position.value = {
-    left: `${Math.round(left)}px`,
+    left: `${roundedLeft}px`,
     top: `${Math.round(fitsBelow ? anchor.bottom + 10 : Math.max(12, anchor.top - size.height - 10))}px`,
-    '--help-arrow-x': `${Math.max(12, Math.min(center - left, size.width - 12))}px`,
+    '--help-arrow-x': `${arrowX}px`,
     visibility: 'visible',
   }
 }

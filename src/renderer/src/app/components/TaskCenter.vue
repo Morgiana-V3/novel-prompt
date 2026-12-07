@@ -15,17 +15,44 @@ const opened = ref(false)
 const root = ref<HTMLElement>()
 const panel = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
-/** 箭头对准任务按钮：面板固定在右上角，按打开时按钮的位置算箭头横坐标 */
 const arrowX = ref('50%')
 function togglePanel() {
-  const bounds = trigger.value?.getBoundingClientRect()
-  if (bounds) {
-    const width = Math.min(380, innerWidth - 32)
-    const left = innerWidth - 24 - width
-    arrowX.value = `${Math.max(18, Math.min(bounds.left + bounds.width / 2 - left, width - 18))}px`
-  }
   opened.value = !opened.value
 }
+
+watch(
+  panel,
+  (element, _, onCleanup) => {
+    const button = trigger.value
+    if (!element || !button) {
+      return
+    }
+    const alignArrow = () => {
+      const bounds = button.getBoundingClientRect()
+      const border = element.clientLeft
+      const innerBoxWidth = Math.max(36, element.offsetWidth - border * 2)
+      const center = bounds.left + bounds.width / 2 - element.offsetLeft - border
+      arrowX.value = Math.round(Math.max(18, Math.min(center, innerBoxWidth - 18))) + 'px'
+    }
+    alignArrow()
+    const raf = requestAnimationFrame(alignArrow)
+    const observer = new ResizeObserver(alignArrow)
+    observer.observe(button)
+    if (button.parentElement) {
+      observer.observe(button.parentElement)
+    }
+    observer.observe(element)
+    button.addEventListener('transitionend', alignArrow)
+    window.addEventListener('resize', alignArrow)
+    onCleanup(() => {
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+      button.removeEventListener('transitionend', alignArrow)
+      window.removeEventListener('resize', alignArrow)
+    })
+  },
+  { flush: 'post' },
+)
 const now = ref(Date.now())
 const active = computed(() => taskState.tasks.filter(taskIsActive))
 const recent = computed(() => taskState.tasks.filter((task) => !taskIsActive(task)))
@@ -39,14 +66,17 @@ const activeCount = computed(
 )
 const summary = computed(() => {
   if (trialActivity.running) {
-    return trialActivity.message || '正在准备试图…'
+    return trialActivity.message || '正在准备试画…'
   }
   const task = active.value[0]
   return task ? `${task.label || TASK_LABELS[task.kind]} · ${task.message || '正在处理…'}` : ''
 })
-const triggerLabel = computed(() =>
-  activeCount.value ? `${activeCount.value} 个任务进行中，打开任务详情` : '打开任务详情',
-)
+const triggerLabel = computed(() => {
+  if (!activeCount.value) {
+    return '打开任务详情'
+  }
+  return summary.value || `${activeCount.value} 个任务进行中，打开任务详情`
+})
 // Bridge short gaps between queued tasks instead of repeatedly collapsing the control.
 const visualCount = ref(activeCount.value)
 const lastCount = ref(activeCount.value || 1)
@@ -173,12 +203,6 @@ function closePanel() {
     ref="root"
     class="task-center"
   >
-    <span
-      class="task-summary"
-      role="status"
-      :title="summary"
-      >{{ summary }}</span
-    >
     <button
       ref="trigger"
       class="task-trigger"
@@ -248,7 +272,7 @@ function closePanel() {
                 class="task-cancel"
                 @click="trialActivity.stop?.()"
               >
-                停止试图
+                停止试画
               </button>
             </p>
             <div
@@ -365,21 +389,8 @@ function closePanel() {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
-  flex: 0 1 350px;
-  min-width: 76px;
-  margin-left: auto;
-  -webkit-app-region: no-drag;
-}
-
-.task-summary {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  color: var(--text2);
-  font-size: 11px;
+  -webkit-app-region: no-drag;
 }
 
 .task-count {
@@ -437,47 +448,39 @@ function closePanel() {
 
 .task-trigger {
   position: relative;
-  flex: 0 0 76px;
-  width: 76px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 16px;
-  font-size: 12px;
-  color: var(--text2);
-  background: transparent;
-}
-
-/* Only this inset surface morphs; the header keeps a stable footprint. */
-.task-surface {
-  position: absolute;
-  right: 0;
-  top: 0;
+  flex-shrink: 0;
   width: 32px;
   height: 32px;
-  overflow: hidden;
-  border: 1px solid var(--line2);
+  padding: 0;
+  border: 1px solid var(--chrome-border);
   border-radius: 10px;
-  background: var(--panel);
+  background: var(--chrome-fill);
+  color: var(--text2);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(12px);
   transition:
     width var(--dur-emph) var(--ease-glide),
-    border-radius var(--dur-emph) var(--ease-glide),
-    background-color var(--dur-base) ease,
-    transform var(--dur-base) ease;
+    background-color var(--dur-fast) var(--ease-out);
 }
 
-.task-trigger:hover .task-surface,
-.task-trigger.opened .task-surface {
+.task-surface {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.task-trigger:hover,
+.task-trigger.opened {
   background: var(--hover);
 }
 
-.task-trigger:active .task-surface {
+.task-trigger:active {
   transform: scale(var(--press));
 }
 
-.working .task-surface {
+.task-trigger.working {
   width: 76px;
-  border-radius: 16px;
 }
 
 .task-glyph {
@@ -535,7 +538,7 @@ function closePanel() {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .task-surface,
+  .task-trigger,
   .task-count,
   .task-chevron,
   .task-idle-icon,
@@ -560,8 +563,8 @@ function closePanel() {
 
 .task-panel {
   position: fixed;
-  right: 24px;
-  top: max(64px, calc(var(--titlebar-safe-height) + 12px));
+  right: 12px;
+  top: 52px;
   width: 380px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 90px);

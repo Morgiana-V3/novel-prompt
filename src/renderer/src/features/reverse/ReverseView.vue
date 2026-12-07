@@ -582,7 +582,7 @@ async function copy(text: string) {
 }
 function prepareUpdate() {
   if (busy.value) {
-    throw new Error('请先停止图片识别或组合试图，再重启更新')
+    throw new Error('请先停止图片识别或画风试画，再重启更新')
   }
 }
 async function frontendAction(input: FrontendRequest, context: FrontendContext) {

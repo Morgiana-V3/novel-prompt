@@ -359,7 +359,6 @@ async function confirmReset() {
             <span :title="strengthHint">强度</span>
             <input
               type="range"
-              :title="strengthHint"
               :aria-label="'Vibe ' + (index + 1) + ' 强度'"
               min="0"
               max="1"
@@ -369,13 +368,12 @@ async function confirmReset() {
               :style="{ '--progress': entry.strength * 100 + '%' }"
               @input="changeAmount(index, 'strength', $event)"
             />
-            <output :title="strengthHint">{{ entry.strength.toFixed(2) }}</output>
+            <output>{{ entry.strength.toFixed(2) }}</output>
           </label>
           <label>
             <span :title="informationHint">信息提取量</span>
             <input
               type="range"
-              :title="informationHint"
               :aria-label="'Vibe ' + (index + 1) + ' 信息提取量'"
               min="0"
               max="1"
@@ -385,7 +383,7 @@ async function confirmReset() {
               :style="{ '--progress': entry.information * 100 + '%' }"
               @input="changeAmount(index, 'information', $event)"
             />
-            <output :title="informationHint">{{ entry.information.toFixed(2) }}</output>
+            <output>{{ entry.information.toFixed(2) }}</output>
           </label>
         </div>
       </article>

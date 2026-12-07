@@ -7,7 +7,7 @@ export const AGENT_ENTRY = `NovelPrompt 不只是提示词查询工具，也提�
 未指定 NOVELPROMPT_MCP_GROUPS / toolGroups 时，首次 tools/list 仅加载 core 与 tags。configure_tools() 查看目录；传 groups 替换本连接的分组，收到 notifications/tools/list_changed 后重读 tools/list。规则选 skills，重绘、收藏与反推选 images，画布选 frontend，后台工作台选 workspace，内置 AI 分析选 ai。core 始终保留。设置页全量配置显式传 all；不能刷新目录的客户端可在连接前预选所需组。写入和付费 AI 调用前生成唯一 operation_id，超时先 get_operation(operation_id)，勿盲目重放。
 按用户意图选择执行方式：查词、检查、只要结果用后台；“在软件里操作、每一步可见、演示给我看”用 ui_* 前台工具。前台流程允许后台只读查询及 report_workspace_progress 状态报告（报告后重新读取 token），不要混入后台数据写入来冒充可见步骤。未指定时，纯资料任务走后台；明确操作当前工作台走前台。
 执行方式（前台/后台）与处理者（你自己/内置 AI）独立。用户让你接管时选择 external，由你读取上下文、分析并写回；不要默认转调内置 AI。外部模式提交只保存需求，不会自动唤醒 Agent。
-无限画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 打开后读取 tab_id 与 revision。read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权。不把 ask_ai 当作外部 Agent 的判断。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`
+画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 打开后读取 tab_id 与 revision。read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权（执行结果统一并排输出为独立图片）。不把 ask_ai 当作外部 Agent 的判断。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`
 
 const sections = {
   overview: `# NovelPrompt 外部 Agent 操作指南
@@ -51,7 +51,7 @@ ${AGENT_ENTRY}
 | 前台创作建议 | ui_configure_creation_ai、ui_propose_creation_edit、ui_review_creation_ai | 外部 Agent 填写要求、提交建议并逐项采纳/撤销；不调用内置 AI |
 | 前台创作配置 | ui_creation_config | 设置图生图底图、收藏当前配置或载入收藏，底图与参数见 desktop.creationConfig |
 | 前台独立局部重绘 | ui_inpaint_creation_image | 在生图创作的局部重绘编辑器打开图库图片、显示选区并执行，结果进入预览与图库 |
-| 完整图片反推 | ui_load_reverse_image、ui_compose_reverse_prompt、ui_propose_reverse_prompt、ui_adopt_reverse_prompt、ui_transfer_reverse_prompt | 先取本地标签/身份候选再识图，不依赖创作 Skill；只读结果带入既有生图页，外部建议先审阅采纳。画师试图属于独立的画风对比功能 |
+| 完整图片反推 | ui_load_reverse_image、ui_compose_reverse_prompt、ui_propose_reverse_prompt、ui_adopt_reverse_prompt、ui_transfer_reverse_prompt | 先取本地标签/身份候选再识图，不依赖创作 Skill；只读结果带入既有生图页，外部建议先审阅采纳。画师试画属于独立的画风对比功能 |
 | 前台图生图与局部重绘 | ui_add_workspace_region、ui_update_workspace_region、ui_delete_workspace_region、ui_generate_workspace | 用已采纳稿生成新图、以底稿做整图图生图或按已有区域重绘 |
 | 后台独立生图/重绘 | nai_subscription、generate_image、prepare_inpaint、inpaint_image | 直接处理图片，仍调用 NovelAI；准备遮罩不等于生成，独立结果不自动成为工作台版本 |
 | 内置 AI 委托 | optimize_prompt、preview_prompt、plan_inpaint；internal 模式的 ui_send_workspace_message | 调用配置的内置 AI 并消耗其额度；用户要你自己做时不要用它们代替分析 |

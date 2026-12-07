@@ -2,7 +2,7 @@ import type { ReverseModel, ReverseStatus } from '@shared/reverse/types'
 
 const descriptions: Record<ReverseModel, { name: string; purpose: string }> = {
   wd: { name: 'WD', purpose: '识别服装、动作、场景和角色标签' },
-  k3: { name: 'Kaloscope 3', purpose: '推荐画师，比较试图与参考图的风格' },
+  k3: { name: 'Kaloscope 3', purpose: '推荐画师，比较试画与参考图的风格' },
   k2: { name: 'Kaloscope 2', purpose: '补充另一组画师候选' },
   pixai: { name: 'PixAI', purpose: '识别角色，补充较新的角色标签' },
 }

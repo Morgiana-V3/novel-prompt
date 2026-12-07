@@ -81,7 +81,7 @@ export function createWindowManager(onClosed: () => void) {
   }
 
   const WINDOW_TITLE = app.isPackaged ? 'NovelPrompt' : 'NovelPrompt · 开发版'
-  const CANVAS_TITLE = 'NovelPrompt · 无限画布'
+  const CANVAS_TITLE = 'NovelPrompt · 画布'
 
   function createWindow(): void {
     if (win && !win.isDestroyed()) {
@@ -121,7 +121,7 @@ export function createWindowManager(onClosed: () => void) {
       icon: appWindowIcon(),
       autoHideMenuBar: true,
       titleBarStyle: 'hidden',
-      titleBarOverlay: { color: '#00000000', symbolColor: '#6b6c75', height: 40 },
+      trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 15 } : undefined,
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
         sandbox: false,

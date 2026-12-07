@@ -1032,7 +1032,7 @@ async function translate() {
                   v-model="form.visionModel"
                   aria-label="识图模型名称"
                   class="input"
-                  :placeholder="visionSuggestion ? `如 ${visionSuggestion}` : '模型 ID'"
+                  placeholder="输入识图模型 ID"
                 />
               </div>
               <div class="form-field">

@@ -882,7 +882,6 @@ function openImageToImage(image: NaiImage | File) {
                 <button
                   class="btn ghost small ml-auto"
                   :disabled="savingRecipe"
-                  title="保存当前提示词、模型和全部生成参数，无需先出图"
                   @click="saveRecipe"
                 >
                   <Icon
@@ -893,7 +892,6 @@ function openImageToImage(image: NaiImage | File) {
                 <button
                   class="btn ghost small"
                   :disabled="running"
-                  title="在收藏页挑选配置并载入"
                   @click="shellState.tab = 'favorites'"
                 >
                   <Icon
@@ -904,7 +902,6 @@ function openImageToImage(image: NaiImage | File) {
                 <button
                   class="btn ghost small"
                   :disabled="running || isDefault"
-                  title="步数、Guidance、采样器、画幅等全部恢复默认"
                   @click="resetDefaults"
                 >
                   <Icon

@@ -166,7 +166,7 @@ function copyText(item: PromptSnippet) {
               v-model="draft.name"
               class="input"
               maxlength="120"
-              placeholder="片段名称，例如：暖色电影光影"
+              placeholder="输入片段名称"
               aria-label="片段名称"
               required
             /><SnippetCategoryInput

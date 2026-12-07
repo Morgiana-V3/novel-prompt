@@ -753,7 +753,7 @@ function commandReferences(references?: CanvasAiNodeReference[]) {
         item.kind !== 'operation' ||
         (item.operation.sourceId !== reference.sourceId && !historical)
       ) {
-        throw new Error('指定的底图与引用卡片不匹配')
+        throw new Error('指定的底图与引用节点不匹配')
       }
     }
     if (reference.outputId === undefined && reference.sourceId === undefined) {
@@ -1176,7 +1176,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
             ref="searchInputRef"
             v-model="picker.query"
             type="search"
-            :placeholder="skillPicker ? '搜索技能' : '搜索当前画布图片或盒子'"
+            :placeholder="skillPicker ? '搜索技能' : '搜索当前画布图片或节点'"
             :aria-label="skillPicker ? '搜索技能' : '搜索当前画布元素'"
             :aria-controls="listboxId"
             :aria-activedescendant="highlightedOptionId"
@@ -1213,7 +1213,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
           v-else-if="!skillPicker && !pickerOptions.length"
           class="ai-reference-empty"
         >
-          {{ canvasItems.length ? '没有可添加的匹配元素' : '当前画布还没有图片或盒子' }}
+          {{ canvasItems.length ? '没有可添加的匹配元素' : '当前画布还没有图片或节点' }}
         </p>
 
         <div

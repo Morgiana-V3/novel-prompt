@@ -151,14 +151,19 @@ function place() {
   const maxHeight = Math.max(80, Math.min(420, upwards ? above : below))
   const height = Math.min(panel.value.scrollHeight, maxHeight)
   panel.value.dataset.side = upwards ? 'top' : 'bottom'
-  const left = Math.max(12, Math.min(rect.right - width, innerWidth - width - 12))
+  const left = Math.round(Math.max(12, Math.min(rect.right - width, innerWidth - width - 12)))
+  const border = panel.value.clientLeft
+  const innerBoxWidth = Math.max(32, width - border * 2)
+  const arrowX = Math.round(
+    Math.max(16, Math.min(rect.left + rect.width / 2 - left - border, innerBoxWidth - 16)),
+  )
   position.value = {
     left: `${left}px`,
-    top: `${upwards ? rect.top - height - 10 : rect.bottom + 10}px`,
+    top: `${Math.round(upwards ? rect.top - height - 10 : rect.bottom + 10)}px`,
     width: `${width}px`,
     maxHeight: `${maxHeight}px`,
     // 箭头对准星标按钮
-    '--arrow-x': `${Math.max(16, Math.min(rect.left + rect.width / 2 - left, width - 16))}px`,
+    '--arrow-x': `${arrowX}px`,
   }
 }
 function onScroll(event: Event) {

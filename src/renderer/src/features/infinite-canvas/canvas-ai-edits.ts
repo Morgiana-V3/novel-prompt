@@ -58,12 +58,6 @@ export function canvasAiNodeReference(session: CanvasSession, id: number): Canva
   if (!node) {
     return { id }
   }
-  if (node.outputMode !== 'branch') {
-    const output = activeOperationOutput(node, allOperationOutputs(session, node))
-    if (output) {
-      return { id, outputId: output.id }
-    }
-  }
   return node.sourceId === null ? { id } : { id, sourceId: node.sourceId }
 }
 
@@ -123,7 +117,7 @@ export function buildCanvasAiSnapshot(
         pinned.has(output.id),
     )
     return {
-      outputMode: node.outputMode ?? 'inline',
+      outputMode: 'branch',
       activeOutputId,
       outputCount: outputs.length,
       outputs: history.map((output) => ({
@@ -295,7 +289,7 @@ function operationTarget(
     nodeKind: 'operation',
     action,
     title: `${operationLabel(node.kind)} #${node.id}`,
-    summary: action === 'removed' ? '盒子已从画布移除' : summary.join(' · '),
+    summary: action === 'removed' ? '节点已从画布移除' : summary.join(' · '),
     icon: TOOL_ICONS[node.kind],
     openTab: action === 'removed' ? undefined : openTab,
   }

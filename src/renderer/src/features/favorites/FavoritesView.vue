@@ -738,7 +738,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 >标签<input
                   v-model="draft.tags"
                   class="input"
-                  placeholder="用逗号分隔，例如：漫画, 黑白"
+                  placeholder="输入标签，多个用逗号分隔"
               /></label>
               <label
                 >备注<textarea
@@ -801,7 +801,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 <button
                   class="icon-btn sm"
                   aria-label="导出收藏原图"
-                  title="导出原图与生成记录"
+                  title="导出原图"
                   :disabled="busy || !selected.imageUrl"
                   @click="exportImage"
                 >
@@ -813,7 +813,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 <button
                   class="icon-btn sm"
                   aria-label="编辑收藏名称备注和标签"
-                  title="编辑名称、标签和备注"
+                  title="编辑信息"
                   @click="startEdit"
                 >
                   <Icon
@@ -923,7 +923,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <button
               class="btn primary"
               :disabled="busy"
-              title="在新标签中载入提示词、模型和全部生成参数，并前往生图创作"
               @click="load"
             >
               载入配置

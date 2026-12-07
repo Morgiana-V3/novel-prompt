@@ -1,7 +1,10 @@
+import type { NaiVersion } from '@shared/generation/types'
+import { saveSettings, settingsState } from '../settings/state'
 import type { AiPreviewResult } from '@shared/prompts/types'
 import type { NaiImage } from '@shared/images/types'
 import {
   computed,
+  watch,
   reactive,
   ref,
   shallowReactive,
@@ -9,7 +12,8 @@ import {
   type Ref,
   type WritableComputedRef,
 } from 'vue'
-import { toast } from '../../shared/lib/notifications'
+import { shellState } from '../../shared/state/shell'
+import { toast, reportError } from '../../shared/lib/notifications'
 import {
   DEFAULT_PARAMS,
   promptState,
@@ -40,6 +44,7 @@ import {
 
 /** 会写进本地存储的部分 */
 interface TabContent {
+  modelVersion?: NaiVersion
   prompt: string
   negative: string
   characters: CharDraft[]
@@ -60,6 +65,7 @@ interface TabSession {
 }
 
 interface TabEntry {
+  modelVersion?: NaiVersion
   id: string
   /** 用户自己起的名字；为空时按主提示词自动显示 */
   title: string
@@ -75,7 +81,7 @@ export const MAX_TABS = 10
 
 interface PersistedTabs {
   activeId: string
-  tabs: { id: string; title: string; content: TabContent | null }[]
+  tabs: { id: string; title: string; modelVersion?: NaiVersion; content: TabContent | null }[]
 }
 
 /* ---------- 各分页的标签内状态 ---------- */
@@ -141,6 +147,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 function blankContent(): TabContent {
   return {
+    modelVersion: settingsState.settings?.naiVersion ?? 'v5',
     prompt: '',
     negative: '',
     characters: [],
@@ -157,6 +164,10 @@ function blankSession(): TabSession {
 function capture(): { content: TabContent; session: TabSession } {
   return {
     content: clone({
+      modelVersion:
+        shellState.tab === 'creation'
+          ? (settingsState.settings?.naiVersion ?? 'v5')
+          : tabModelVersion(creationTabs.activeId),
       prompt: promptState.prompt,
       negative: promptState.negative,
       characters: promptState.characters,
@@ -222,9 +233,13 @@ function loadTabs(): { activeId: string; list: TabEntry[] } {
         activeId: saved.activeId,
         list: saved.tabs.map((tab) => ({
           id: tab.id,
+          modelVersion: tab.modelVersion ?? tab.content?.modelVersion,
           title: tab.title ?? '',
           // 当前标签的内容沿用原来的存储（np-workspace-v1 / np-gen-params）
-          content: tab.id === saved.activeId ? null : { ...blankContent(), ...tab.content },
+          content:
+            tab.id === saved.activeId
+              ? null
+              : { ...blankContent(), ...tab.content, modelVersion: tab.content?.modelVersion },
           session: null,
         })),
       }
@@ -256,13 +271,114 @@ function saveTabs(): void {
     tabs: creationTabs.list.map((tab) => ({
       id: tab.id,
       title: tab.title,
+      modelVersion: tab.modelVersion,
       content: tab.id === creationTabs.activeId ? null : tab.content,
     })),
   }
-  localStorage.setItem(TABS_KEY, JSON.stringify(data))
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify(data))
+  } catch (error) {
+    reportError(error)
+  }
 }
 
 const activeEntry = () => creationTabs.list.find((tab) => tab.id === creationTabs.activeId)!
+
+// Model saves are shared by the topbar and both tabbed editors. Rapid switches keep
+// the latest selection visible while the host acknowledges earlier writes.
+let modelWrite: Promise<void> | undefined
+let desiredVersion: NaiVersion | undefined
+export function syncTabModel(version: NaiVersion): Promise<void> {
+  const settings = settingsState.settings
+  if (!settings || (settings.naiVersion === version && !modelWrite)) {
+    return Promise.resolve()
+  }
+  desiredVersion = version
+  if (modelWrite) {
+    settings.naiVersion = version
+    return modelWrite
+  }
+  let confirmed = settings.naiVersion
+  async function write() {
+    try {
+      while (desiredVersion) {
+        const requested = desiredVersion
+        if (settingsState.settings) {
+          settingsState.settings.naiVersion = requested
+        }
+        try {
+          await saveSettings({ naiVersion: requested })
+          confirmed = requested
+        } catch (error) {
+          if (requested === desiredVersion) {
+            if (settingsState.settings) {
+              settingsState.settings.naiVersion = confirmed
+            }
+            throw error
+          }
+        }
+        if (desiredVersion === requested) {
+          break
+        }
+      }
+    } finally {
+      modelWrite = undefined
+      desiredVersion = undefined
+    }
+  }
+  modelWrite = write()
+  return modelWrite
+}
+
+export function tabModelVersion(id: string): NaiVersion {
+  const entry = creationTabs.list.find((tab) => tab.id === id)
+  const vibes = id === creationTabs.activeId ? referenceDraft.vibes : entry?.content?.vibeReferences
+  if (vibes?.length) {
+    return 'v4.5'
+  }
+  return (
+    entry?.content?.modelVersion ??
+    entry?.modelVersion ??
+    settingsState.settings?.naiVersion ??
+    'v5'
+  )
+}
+
+export async function setCreationModel(version: NaiVersion) {
+  const selected = referenceDraft.vibes.length ? 'v4.5' : version
+  const entry = activeEntry()
+  const previous = entry.modelVersion
+  entry.modelVersion = selected
+  saveTabs()
+  try {
+    await syncTabModel(selected)
+  } catch (error) {
+    if (entry === activeEntry() && entry.modelVersion === selected) {
+      entry.modelVersion = previous
+      saveTabs()
+    }
+    throw error
+  }
+}
+
+// Recipe imports also change the model through the existing settings entry point.
+watch(
+  () => settingsState.settings?.naiVersion,
+  (version, previous) => {
+    if (!version || desiredVersion) {
+      return
+    }
+    if (!previous) {
+      for (const entry of creationTabs.list) {
+        entry.modelVersion ??= tabModelVersion(entry.id)
+      }
+    } else {
+      activeEntry().modelVersion = version
+    }
+    saveTabs()
+  },
+  { flush: 'sync' },
+)
 
 function leaveActive(): boolean {
   const reason = blocker()
@@ -278,11 +394,14 @@ function leaveActive(): boolean {
 }
 
 function enter(entry: TabEntry): void {
+  const version = tabModelVersion(entry.id)
   restore(entry.content ?? blankContent(), entry.session ?? blankSession())
   entry.content = null
   entry.session = null
   creationTabs.activeId = entry.id
+  entry.modelVersion = version
   saveTabs()
+  syncTabModel(version).catch(reportError)
 }
 
 export function switchTab(id: string): void {
@@ -305,6 +424,7 @@ export function createTab(title = ''): boolean {
   creationTabs.list.push({
     id: newId(),
     title: title.trim().slice(0, 40),
+    modelVersion: settingsState.settings?.naiVersion ?? 'v5',
     content: null,
     session: null,
   })
@@ -328,8 +448,10 @@ export function openTabForLoad(title = ''): boolean {
   }
   if (title) {
     activeEntry().title = title.trim().slice(0, 40)
-    saveTabs()
   }
+  // An imported recipe can already match the global model while this blank tab remembers another.
+  activeEntry().modelVersion = settingsState.settings?.naiVersion ?? 'v5'
+  saveTabs()
   return true
 }
 

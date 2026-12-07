@@ -57,26 +57,33 @@ const loadingHelp = computed(() =>
 
 /* ---------- 浮层位置 ---------- */
 const trigger = ref<HTMLElement>()
+const panel = ref<HTMLElement>()
 const pos = ref({ left: 0, bottom: 0, width: 360, maxHeight: 600, arrowBottom: 24 })
 function place() {
   const bounds = trigger.value?.getBoundingClientRect()
   if (!bounds) {
     return
   }
-  const left = bounds.right + 14
-  const bottom = Math.max(12, window.innerHeight - bounds.bottom - 8)
+  const sidebar = trigger.value?.closest('.sidebar') ?? document.getElementById('main-sidebar')
+  const sidebarRect = sidebar?.getBoundingClientRect()
+  const left = Math.round((sidebarRect?.right ?? bounds.right) + 14)
+  const bottom = Math.round(Math.max(12, window.innerHeight - bounds.bottom - 8))
   const safeTop = Math.max(
     20,
     parseFloat(
       getComputedStyle(document.documentElement).getPropertyValue('--titlebar-safe-height'),
-    ) || 40,
+    ) || 46,
   )
+  const maxHeight = Math.round(Math.max(120, window.innerHeight - bottom - safeTop - 12))
+  const panelHeight = Math.min(panel.value?.offsetHeight || maxHeight, maxHeight)
+  const rawArrow = window.innerHeight - bounds.top - bounds.height / 2 - bottom
+  const arrowBottom = Math.round(Math.max(20, Math.min(rawArrow, Math.max(20, panelHeight - 20))))
   pos.value = {
     left,
     bottom,
-    width: Math.min(360, window.innerWidth - left - 12),
-    maxHeight: Math.max(120, window.innerHeight - bottom - safeTop - 12),
-    arrowBottom: Math.max(20, window.innerHeight - bounds.top - bounds.height / 2 - bottom),
+    width: Math.round(Math.min(360, window.innerWidth - left - 12)),
+    maxHeight,
+    arrowBottom,
   }
 }
 watch(
@@ -85,14 +92,25 @@ watch(
     if (!open) {
       return
     }
+    const observer = new ResizeObserver(place)
+    const sidebar = trigger.value?.closest('.sidebar') ?? document.getElementById('main-sidebar')
+    if (sidebar) {
+      observer.observe(sidebar)
+    }
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     onCleanup(() => {
+      observer.disconnect()
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     })
+    place()
+    await nextTick()
+    if (panel.value) {
+      observer.observe(panel.value)
+    }
     place()
     await loadSkills()
     await nextTick()
@@ -182,11 +200,10 @@ onMounted(() => {
 
 <template>
   <div>
-    <div class="side-label">Skill</div>
     <button
       ref="trigger"
       :class="['skill-trigger', { on: skillsState.skillPanel }]"
-      title="选择启用的 Skill 与优先级"
+      aria-label="管理启用的 Skill"
       @click="skillsState.skillPanel = !skillsState.skillPanel"
     >
       <span class="st-icon"
@@ -212,6 +229,7 @@ onMounted(() => {
           @pointerdown.self="close"
         >
           <div
+            ref="panel"
             class="sp-pop modal-panel"
             :style="{
               left: pos.left + 'px',

@@ -11,23 +11,13 @@ import {
   TOOL_ICONS,
   TOOL_TONES,
 } from './operations'
-import {
-  activeOperationOutput,
-  allOperationOutputs,
-  type CanvasOperation,
-  type CanvasSession,
-  type CanvasAsset,
-} from './session'
+import { allOperationOutputs, type CanvasOperation, type CanvasSession } from './session'
 import type { CanvasPreview } from './use-canvas-previews'
-import type { WorkflowConnection } from './canvas-wire-layout'
 
 const props = defineProps<{
   node: CanvasOperation
   session: CanvasSession
   sourcePreview?: CanvasPreview
-  imagePreview?: (asset: CanvasAsset) => CanvasPreview | undefined
-  referenceBadges?: WorkflowConnection[]
-  badgePreview?: (asset: CanvasAsset) => CanvasPreview | undefined
   selected: boolean
   preview?: boolean
   wireHovered?: boolean
@@ -40,8 +30,6 @@ const emit = defineEmits<{
   nudge: [event: KeyboardEvent]
   select: []
   openPrimary: []
-  locateReference: [image: WorkflowConnection['image']]
-  disconnectReference: [edge: WorkflowConnection]
 }>()
 
 const busy = computed(() => runningCards.has(props.node))
@@ -51,9 +39,6 @@ const sourceImage = computed(() =>
 )
 const sourceAsset = computed(() => sourceImage.value?.asset)
 const outputs = computed(() => allOperationOutputs(props.session, props.node))
-const inlineOutput = computed(() =>
-  props.node.outputMode === 'branch' ? undefined : activeOperationOutput(props.node, outputs.value),
-)
 const generate = computed(() => isGenerateKind(props.node.kind))
 const preciseCount = computed(() => props.node.request.params.preciseReferences?.length ?? 0)
 const vibeCount = computed(() => props.node.request.params.vibeReferences?.length ?? 0)
@@ -123,21 +108,6 @@ const outpaintInsetStyle = computed(() => {
 function handlePointerDown(event: PointerEvent) {
   emit('drag', event)
 }
-
-function referenceHint(edge: WorkflowConnection) {
-  const action = busy.value ? '点击定位原图 · 运行中' : '点击定位原图 · Alt+点击断开'
-  return `${edge.label} · 图#${edge.image.id}（${action}）`
-}
-
-function activateReference(event: MouseEvent, edge: WorkflowConnection) {
-  if (event.altKey) {
-    if (!busy.value) {
-      emit('disconnectReference', edge)
-    }
-  } else {
-    emit('locateReference', edge.image)
-  }
-}
 </script>
 
 <template>
@@ -186,16 +156,7 @@ function activateReference(event: MouseEvent, edge: WorkflowConnection) {
     </header>
 
     <div class="op-box-surface">
-      <div
-        v-if="inlineOutput"
-        class="op-box-media"
-      >
-        <CanvasThumbnail
-          :preview="imagePreview?.(inlineOutput.asset)"
-          show-error
-        />
-      </div>
-      <template v-else-if="sourceAsset">
+      <template v-if="sourceAsset">
         <div
           v-if="node.kind === 'outpaint' && !outputs.length && outpaintInsetStyle"
           class="op-box-outpaint-stage"
@@ -291,16 +252,13 @@ function activateReference(event: MouseEvent, edge: WorkflowConnection) {
       </div>
 
       <span
-        v-if="outputs.length && !inlineOutput && !busy"
+        v-if="outputs.length && !busy"
         class="op-box-result-badge"
       >
         已出 {{ outputs.length }} 张
       </span>
 
-      <footer
-        v-if="!inlineOutput || errorMessage"
-        class="op-box-meta-bar"
-      >
+      <footer class="op-box-meta-bar">
         <span
           v-if="errorMessage"
           class="op-box-chip is-error"
@@ -317,28 +275,6 @@ function activateReference(event: MouseEvent, edge: WorkflowConnection) {
         </span>
       </footer>
     </div>
-    <div
-      v-if="referenceBadges?.length"
-      class="op-reference-badges"
-      role="group"
-      aria-label="公共参考图"
-    >
-      <button
-        v-for="edge in referenceBadges"
-        :key="edge.id"
-        type="button"
-        class="op-reference-badge"
-        :class="{ 'is-vibe': edge.role === 'vibe' }"
-        :data-wire-preview="edge.id"
-        :aria-label="referenceHint(edge)"
-        :title="referenceHint(edge)"
-        @pointerdown.stop
-        @dblclick.stop
-        @click.stop="activateReference($event, edge)"
-      >
-        <CanvasThumbnail :preview="badgePreview?.(edge.image.asset)" />
-      </button>
-    </div>
     <span
       v-if="busy"
       class="op-busy-ring"
@@ -349,7 +285,7 @@ function activateReference(event: MouseEvent, edge: WorkflowConnection) {
       class="canvas-resize-handle"
       type="button"
       role="slider"
-      aria-label="操作盒尺寸，方向键调整，Shift 加速"
+      aria-label="节点尺寸，方向键调整，Shift 加速"
       :aria-valuenow="Math.round(node.width)"
       :aria-valuetext="`${Math.round(node.width)} × ${Math.round(node.height)}`"
       :aria-valuemin="180"
@@ -667,35 +603,5 @@ function activateReference(event: MouseEvent, edge: WorkflowConnection) {
   border-color: color-mix(in srgb, var(--bad) 30%, transparent);
   background: var(--bad-soft);
   color: var(--bad);
-}
-
-.op-reference-badges {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  max-width: 100%;
-}
-
-.op-reference-badge {
-  width: 24px;
-  height: 24px;
-  padding: 1px;
-  overflow: hidden;
-  border: 1.5px solid var(--nl);
-  border-radius: 6px;
-  background: var(--bg);
-  cursor: pointer;
-}
-
-.op-reference-badge.is-vibe {
-  border-color: var(--alias);
-}
-
-.op-reference-badge :deep(.canvas-thumbnail) {
-  border-radius: 3px;
-  object-fit: cover;
 }
 </style>

@@ -7,6 +7,9 @@ export {
   openTabForLoad,
   switchTab,
   tabSummaries,
+  tabModelVersion,
+  syncTabModel,
+  setCreationModel,
   tabsBlocker,
   creationSnapshots,
 } from '../tabs'

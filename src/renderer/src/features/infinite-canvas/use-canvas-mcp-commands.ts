@@ -24,7 +24,7 @@ const stepLabels = {
   propose_edit: '向画布提交方案',
   apply_proposal: '应用画布方案',
   ask_ai: '询问画布 AI',
-  run_operation: '执行画布操作卡',
+  run_operation: '执行画布节点',
 }
 
 export function useCanvasMcpCommands(

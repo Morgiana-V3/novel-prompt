@@ -15,14 +15,12 @@ import {
   allOperationOutputs,
   ensureOutputBranch,
   extractOutputAsCanvasImage,
-  fitInlineOutput,
   type CanvasOperationOutput,
 } from './session'
 import {
   cardErrors,
   connectImageToOperation,
   executeCard,
-  fitOperationBoxToImage,
   isGenerateKind,
   operationLabel,
   OperationInputError,
@@ -297,12 +295,6 @@ const activeOutput = computed(
   () => operation.value && activeOperationOutput(operation.value, outputs.value),
 )
 const newestFirst = computed(() => [...outputs.value].reverse())
-const inline = computed(() => operation.value?.outputMode !== 'branch')
-const modeTitle = computed(() =>
-  inline.value
-    ? '结果显示在操作盒内，点击切换为并排输出'
-    : '结果作为独立图片放在操作盒旁，点击切换为盒内输出',
-)
 const historyAssets = computed(() => {
   if (activePopover.value !== 'history') {
     return []
@@ -330,27 +322,6 @@ function chooseWireFromKeyboard(event: MouseEvent, image: CanvasImage) {
   }
 }
 
-function toggleMode() {
-  const node = operation.value
-  if (!node) {
-    return
-  }
-  const session = props.session
-  const output = activeOutput.value ?? undefined
-  node.outputMode = inline.value ? 'branch' : 'inline'
-  if (node.outputMode === 'inline') {
-    fitInlineOutput(node, output)
-    return
-  }
-  const source = session.images.find((image) => image.id === node.sourceId)
-  if (source) {
-    fitOperationBoxToImage(node, source)
-  }
-  if (output) {
-    ensureOutputBranch(session, node, output)
-  }
-}
-
 function dragVersion(event: DragEvent, output: CanvasOperationOutput) {
   event.dataTransfer?.setData(DRAG_ASSET_MIME, JSON.stringify(output.asset))
   writeCanvasDrag(event, { kind: 'gallery', asset: output.asset })
@@ -361,18 +332,14 @@ function selectVersion(output: CanvasOperationOutput) {
   if (node) {
     node.outputs = outputs.value
     node.activeOutputId = output.id
-    node.outputMode = 'inline'
-    fitInlineOutput(node, output)
+    const image = ensureOutputBranch(props.session, node, output)
+    if (image) {
+      emit('extracted', image)
+    }
   }
 }
 
 async function revealVersion(output: CanvasOperationOutput) {
-  if (inline.value) {
-    if (activeOutput.value?.id !== output.id) {
-      selectVersion(output)
-    }
-    return
-  }
   openHistory()
   await nextTick()
   const versionButton = panelRef.value?.querySelector<HTMLButtonElement>(
@@ -562,7 +529,7 @@ async function runOperation(canvasRequestId?: string) {
   const card = operation.value
   if (!card || busy.value) {
     if (canvasRequestId) {
-      throw new Error('该卡片不可执行或已有任务运行')
+      throw new Error('该节点不可执行或已有任务运行')
     }
     return
   }
@@ -644,7 +611,7 @@ defineExpose({
         <button
           class="ctx-btn"
           type="button"
-          title="拖线连接到画布上的操作盒（设为图生图 / 精确参考 / Vibe）"
+          title="拖线连接到画布上的节点（设为图生图 / 精确参考 / Vibe）"
           @pointerdown.stop.prevent="emit('startWire', target.image, $event)"
           @click.stop="chooseWireFromKeyboard($event, target.image)"
         >
@@ -703,22 +670,6 @@ defineExpose({
           aria-hidden="true"
         />
 
-        <button
-          class="ctx-btn"
-          type="button"
-          :class="{ active: !inline }"
-          :title="modeTitle"
-          :aria-label="modeTitle"
-          :aria-pressed="!inline"
-          :disabled="busy"
-          @click="toggleMode"
-        >
-          <Icon
-            :name="inline ? 'image' : 'link'"
-            :size="16"
-          />
-          <span>{{ inline ? '盒内输出' : '并排输出' }}</span>
-        </button>
         <button
           v-if="outputs.length"
           class="ctx-btn"
@@ -805,7 +756,7 @@ defineExpose({
         </section>
 
         <button
-          v-if="hasResults && !inline"
+          v-if="hasResults"
           class="ctx-btn"
           type="button"
           title="定位到生成结果"
@@ -905,7 +856,7 @@ defineExpose({
               v-if="activePopover === 'history'"
               class="history-summary"
             >
-              共 {{ outputs.length }} 版 · {{ inline ? '容器内展示' : '连线输出' }}
+              共 {{ outputs.length }} 版
             </p>
             <div
               v-if="activePopover === 'history'"
@@ -915,16 +866,15 @@ defineExpose({
                 v-for="(output, index) in newestFirst"
                 :key="output.id"
                 class="history-card"
-                :class="{ 'is-active': inline && output.id === activeOutput?.id }"
+                :class="{ 'is-active': output.id === activeOutput?.id }"
                 draggable="true"
-                title="点击切换版本，或直接拖到画布中"
                 @dragstart="dragVersion($event, output)"
               >
                 <button
                   class="history-version"
                   :data-output-id="output.id"
                   type="button"
-                  :aria-pressed="inline && output.id === activeOutput?.id"
+                  :aria-pressed="output.id === activeOutput?.id"
                   @click="selectVersion(output)"
                 >
                   <span class="history-thumb"

@@ -1,17 +1,46 @@
-import { app, clipboard, shell } from 'electron'
+import { app, clipboard, shell, type BrowserWindow } from 'electron'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { CanvasWindowAction } from '../../../shared/contracts/api'
 import type { McpInfo } from '../../../shared/contracts/mcp'
 import { isWebUrl } from '../../../shared/web-url'
 import { readLog } from '../mcp/call-log'
 import type { IpcContext } from './context'
 import { handle } from './handle'
-import { setImagePreviewActive } from './image-preview'
+import { isImagePreviewActive, setImagePreviewActive } from './image-preview'
+
+function applyWindowAction(win: BrowserWindow, action: CanvasWindowAction) {
+  if (action === 'minimize') {
+    win.minimize()
+  } else if (action === 'toggle-maximized') {
+    if (win.isMaximized()) {
+      win.unmaximize()
+    } else {
+      win.maximize()
+    }
+  } else if (action === 'close') {
+    win.close()
+  }
+}
 
 export function registerApplicationIpc(context: IpcContext): void {
   const { runtimeInfo } = context
   const runtimeData = context.runtimeData
   const bridgeProfile = context.bridgeProfile
+
+  handle('window:main-action', (event, action) => {
+    const win = context.getWindow()
+    if (
+      !win ||
+      event.sender !== win.webContents ||
+      event.senderFrame !== win.webContents.mainFrame
+    ) {
+      throw new Error('仅允许主窗口控制自身状态')
+    }
+    if (!isImagePreviewActive(win)) {
+      applyWindowAction(win, action)
+    }
+  })
 
   handle('window:open-canvas', async (event) => {
     if (event.sender !== context.getWindow()?.webContents) {
@@ -55,17 +84,7 @@ export function registerApplicationIpc(context: IpcContext): void {
     if (!win || event.sender !== win.webContents) {
       throw new Error('仅允许无限画布窗口控制自身状态')
     }
-    if (action === 'minimize') {
-      win.minimize()
-    } else if (action === 'toggle-maximized') {
-      if (win.isMaximized()) {
-        win.unmaximize()
-      } else {
-        win.maximize()
-      }
-    } else if (action === 'close') {
-      win.close()
-    }
+    applyWindowAction(win, action)
   })
 
   handle('window:image-preview', (event, active: boolean) => {

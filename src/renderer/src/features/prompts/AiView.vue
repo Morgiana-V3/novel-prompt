@@ -296,7 +296,7 @@ const cheerTitle = computed(() => {
     return '本轮无需修改'
   }
   if (result.value?.invalid.length) {
-    return '大部分搞定了，还有几个 tag 要你看看'
+    return '已完成大部分整理，仍有几个词条待确认'
   }
   return resultSource.value === 'external' ? '外部 Agent 的建议' : '优化好啦！'
 })

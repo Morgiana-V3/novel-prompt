@@ -183,7 +183,6 @@ onBeforeUnmount(() => {
         <button
           class="chrome-btn chrome-back"
           type="button"
-          title="切回主窗口"
           aria-label="切回主窗口"
           @click="focusClassicWindow"
         >
@@ -199,7 +198,6 @@ onBeforeUnmount(() => {
           class="chrome-btn chrome-materials"
           :class="{ active: galleryOpen }"
           type="button"
-          title="打开或收起素材库"
           aria-label="素材库"
           :aria-expanded="galleryOpen"
           @click="toggleMaterials"
@@ -284,7 +282,7 @@ onBeforeUnmount(() => {
           <button
             class="chrome-action"
             type="button"
-            title="打开画布项目 (Ctrl+O)"
+            title="打开 (Ctrl+O)"
             @click="openProjectFile"
           >
             <Icon
@@ -301,7 +299,7 @@ onBeforeUnmount(() => {
             class="chrome-action"
             :class="{ 'is-dirty': activeHasUnsaved }"
             type="button"
-            title="保存布局、节点、项目图片和历史结果 (Ctrl+S)。AI 对话与草稿保存在本机。"
+            title="保存 (Ctrl+S)"
             :disabled="active.saving"
             @click="saveProjectFile(false)"
           >
@@ -315,7 +313,7 @@ onBeforeUnmount(() => {
           <button
             class="chrome-action chrome-save-as"
             type="button"
-            title="另存布局、节点和项目图片 (Ctrl+Shift+S)。AI 对话与草稿保存在本机。"
+            title="另存为 (Ctrl+Shift+S)"
             :disabled="active.saving"
             @click="saveProjectFile(true)"
           >

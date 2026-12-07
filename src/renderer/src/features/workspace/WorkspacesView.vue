@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TopbarTabs from '../../shared/ui/TopbarTabs.vue'
+import { registerWorkspaceSource, workspaceSummary, type WorkspaceSummary } from './public'
 import AnimatedNumber from '../../shared/ui/AnimatedNumber.vue'
 import { detachLeaving } from '../../shared/lib/list-motion'
 import { backdropCloser, closeDialogThen } from '../../shared/lib/dialog-motion'
@@ -13,7 +15,17 @@ import {
 } from '../generation/public'
 import { settingsState } from '../settings/state'
 import { shellState } from '../../shared/state/shell'
-import { computed, inject, nextTick, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  watch,
+  type Ref,
+} from 'vue'
 import type { DesktopState, FrontendRequest, FrontendContext } from '@shared/contracts/desktop'
 import type {
   Img2ImgConfigSource,
@@ -105,6 +117,60 @@ watch([creating, () => shellState.tab], async () => {
   }
 })
 const workspace = ref<InstanceType<typeof PageWorkspace>>()
+const topbarReady = ref(false)
+const openTabIds = ref<string[]>([])
+const summaries = ref(new Map<string, WorkspaceSummary>())
+const openProjects = computed(() => openTabIds.value.flatMap((id) => summaries.value.get(id) ?? []))
+const projectTabs = computed(() =>
+  openProjects.value.map((project) => ({
+    id: project.id,
+    title: project.title,
+    badge: project.model === 'v5' ? 'V5' : '4.5',
+    closable: true,
+  })),
+)
+function remember(project: Session) {
+  if (!openTabIds.value.includes(project.id)) {
+    openTabIds.value.push(project.id)
+  }
+  const existing = summaries.value.get(project.id)
+  if (!existing || existing.revision <= project.revision) {
+    summaries.value.set(project.id, workspaceSummary(project))
+  }
+}
+watch(
+  current,
+  (project) => {
+    if (project) {
+      remember(project)
+    }
+  },
+  { flush: 'sync' },
+)
+
+async function refreshSummary(id: string) {
+  if (!openTabIds.value.includes(id)) {
+    return
+  }
+  const project = await window.api.pagesRead(id)
+  if (openTabIds.value.includes(id)) {
+    remember(project)
+  }
+}
+function forget(id: string) {
+  openTabIds.value = openTabIds.value.filter((tabId) => tabId !== id)
+  summaries.value.delete(id)
+}
+onMounted(() => {
+  topbarReady.value = true
+})
+onBeforeUnmount(
+  registerWorkspaceSource({
+    currentId: () => current.value?.id,
+    projects: () => openProjects.value,
+    open,
+  }),
+)
 async function prepareUpdate(): Promise<boolean> {
   if (busy.value || modalOpen()) {
     return false
@@ -129,12 +195,17 @@ async function beginRemote(id: string, lease: string) {
 }
 async function endRemote(id: string, lease: string) {
   await refresh()
-  if (current.value?.id === id) {
-    if (!sessions.value.some((image) => image.id === id)) {
+  if (!error.value && !sessions.value.some((project) => project.id === id)) {
+    forget(id)
+    if (current.value?.id === id) {
       current.value = null
-    } else {
-      await workspace.value?.endRemote(lease)
     }
+    return
+  }
+  if (current.value?.id === id) {
+    await workspace.value?.endRemote(lease)
+  } else {
+    await refreshSummary(id)
   }
 }
 const desktopState = () => workspace.value?.desktopState() ?? null
@@ -184,6 +255,7 @@ async function frontendAction(request: FrontendRequest, ctx: FrontendContext) {
         await ctx.step('已显示目标项目与图片清理提示')
         busy.value = true
         await window.api.pagesDelete(doc.id, doc.revision)
+        forget(doc.id)
         dismissDelete(false)
         await refresh()
         await ctx.step('项目已归档，所属图片已清理')
@@ -224,20 +296,55 @@ watch(
   },
 )
 onMounted(refresh)
-async function open(id: string) {
-  if (busy.value) {
-    return
+// Hold the navigation lock through the editor's asynchronous notes flush and the read.
+async function changeProject(action: () => void | Promise<void>): Promise<boolean> {
+  if (busy.value || frontendRunning.value || creating.value) {
+    return false
   }
-  dismissDelete(false)
   busy.value = true
+  dismissDelete(false)
   error.value = ''
   try {
-    current.value = await window.api.pagesRead(id)
-  } catch (error2) {
-    error.value = cleanErr(error2)
+    if (current.value && !(await workspace.value?.prepareLeave())) {
+      return false
+    }
+    await action()
+    return true
+  } catch (cause) {
+    error.value = cleanErr(cause)
+    toast(error.value)
+    return false
   } finally {
     busy.value = false
   }
+}
+async function open(id: string) {
+  if (current.value?.id === id) {
+    return true
+  }
+  return changeProject(async () => {
+    current.value = await window.api.pagesRead(id)
+  })
+}
+function allProjects() {
+  return changeProject(close)
+}
+function startProject() {
+  return changeProject(() => newSession())
+}
+async function closeTab(id: string) {
+  if (frontendRunning.value || busy.value || creating.value) {
+    return
+  }
+  if (current.value?.id === id) {
+    const index = openTabIds.value.indexOf(id)
+    const adjacent = openTabIds.value[index + 1] ?? openTabIds.value[index - 1]
+    const left = adjacent ? await open(adjacent) : await allProjects()
+    if (!left) {
+      return
+    }
+  }
+  forget(id)
 }
 function newSession(image?: NaiImage | File) {
   dismissDelete(false)
@@ -401,7 +508,7 @@ async function create() {
     busy.value = false
   }
 }
-const deletePosition = ref({ left: '0px', top: '0px' })
+const deletePosition = ref({ left: '0px', top: '0px', '--arrow-x': '50%' })
 const deleteAbove = ref(true)
 function dismissDelete(restoreFocus = true) {
   deletePopover.value?.hidePopover()
@@ -424,14 +531,32 @@ async function confirmDelete(id: string, event: MouseEvent) {
   if (!popup || !trigger) {
     return
   }
+  popup.style.left = '0px'
+  popup.style.top = '0px'
   popup.showPopover()
   const bounds = trigger.getBoundingClientRect()
   const bounds2 = popup.getBoundingClientRect()
-  deleteAbove.value = bounds.top - bounds2.height - 9 >= 48
-  const top = deleteAbove.value ? bounds.top - bounds2.height - 9 : bounds.bottom + 9
+  const safeTop = Math.max(
+    48,
+    parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--titlebar-safe-height'),
+    ) || 48,
+  )
+  deleteAbove.value = bounds.top - bounds2.height - 9 >= safeTop
+  const rawTop = deleteAbove.value ? bounds.top - bounds2.height - 9 : bounds.bottom + 9
+  const left = Math.round(
+    Math.max(8, Math.min(bounds.right - bounds2.width, innerWidth - bounds2.width - 8)),
+  )
+  const top = Math.round(Math.max(safeTop, Math.min(rawTop, innerHeight - bounds2.height - 8)))
+  const border = popup.clientLeft
+  const innerBoxWidth = Math.max(24, bounds2.width - border * 2)
+  const arrowX = Math.round(
+    Math.max(12, Math.min(bounds.left + bounds.width / 2 - left - border, innerBoxWidth - 12)),
+  )
   deletePosition.value = {
-    left: `${Math.max(8, Math.min(bounds.right - bounds2.width, innerWidth - bounds2.width - 8))}px`,
-    top: `${Math.max(48, Math.min(top, innerHeight - bounds2.height - 8))}px`,
+    left: `${left}px`,
+    top: `${top}px`,
+    '--arrow-x': `${arrowX}px`,
   }
   await nextTick()
   popup.querySelector<HTMLButtonElement>('.delete-cancel')?.focus({ preventScroll: true })
@@ -485,6 +610,7 @@ async function remove(id: string) {
     } else {
       const doc = await window.api.pagesRead(id)
       await window.api.pagesDelete(id, doc.revision)
+      forget(id)
       toast('项目已删除，所属图片已清理；其他项目引用的图片保留')
     }
     dismissDelete(false)
@@ -509,12 +635,40 @@ async function close() {
 
 <template>
   <div class="sessions-view">
+    <Teleport
+      v-if="shellState.tab === 'workspace' && topbarReady"
+      to="#app-topbar-tabs"
+    >
+      <TopbarTabs
+        label="精修项目标签"
+        :tabs="projectTabs"
+        :active-id="current?.id"
+        add-title="新建精修项目"
+        :add-disabled="frontendRunning || busy || creating"
+        @add="startProject"
+        @select="open"
+        @close="closeTab"
+      >
+        <template #before
+          ><button
+            class="all-projects"
+            :aria-pressed="!current"
+            :disabled="frontendRunning || busy || creating"
+            @click="allProjects"
+          >
+            全部项目
+          </button></template
+        >
+      </TopbarTabs>
+    </Teleport>
     <PageWorkspace
       v-if="current"
       ref="workspace"
       :key="current.id"
       :workspace="current"
+      :inert="busy"
       :initial-tool="initialTool?.id === current.id ? initialTool.kind : null"
+      @updated="refreshSummary(current.id).catch(reportError)"
       @close="close"
     />
     <section
@@ -707,7 +861,7 @@ async function close() {
             v-model="title"
             class="input"
             maxlength="100"
-            placeholder="给这次尝试起个名字"
+            placeholder="输入项目名称"
             :disabled="busy"
         /></label>
         <label v-if="!img2imgConfig"
@@ -807,6 +961,21 @@ async function close() {
 </template>
 
 <style scoped>
+.all-projects {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--text2);
+  font-size: 12px;
+}
+
+.all-projects[aria-pressed='true'] {
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+}
+
 .delete-project-detail {
   display: block;
   color: var(--muted);
@@ -1202,14 +1371,14 @@ async function close() {
 .session-delete-popover::after {
   content: '';
   position: absolute;
-  right: 8px;
+  left: var(--arrow-x, 50%);
   bottom: -5px;
   width: 8px;
   height: 8px;
   background: var(--bg);
   border-right: 1px solid var(--line2);
   border-bottom: 1px solid var(--line2);
-  transform: rotate(45deg);
+  transform: translateX(-50%) rotate(45deg);
 }
 
 .session-delete-popover[data-above='false']::after {

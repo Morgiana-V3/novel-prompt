@@ -185,7 +185,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                   v-model="form.name"
                   class="input"
                   :readonly="readonly"
-                  placeholder="如：我的厚涂风格"
+                  placeholder="输入 Skill 名称"
                 />
               </div>
               <div class="form-field grow2">
@@ -194,7 +194,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                   v-model="form.description"
                   class="input"
                   :readonly="readonly"
-                  placeholder="一句话说明这份 Skill 管什么，会出现在给 AI 的清单里"
+                  placeholder="简要说明用途（提供给 AI 参考）"
                 />
               </div>
               <div class="form-field">

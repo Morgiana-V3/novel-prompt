@@ -21,20 +21,20 @@ const emit = defineEmits<{ comment: []; mask: []; deleteAnnotation: []; remove: 
       role="menuitem"
       @click="emit('mask')"
     >
-      编辑此区域遮罩
+      编辑遮罩
     </button>
     <button
       v-if="annotated"
       role="menuitem"
       @click="emit('deleteAnnotation')"
     >
-      删除批注（保留选区）
+      清空批注
     </button>
     <button
       role="menuitem"
       @click="emit('remove')"
     >
-      删除此区域
+      删除区域
     </button>
   </div>
 </template>
@@ -43,7 +43,8 @@ const emit = defineEmits<{ comment: []; mask: []; deleteAnnotation: []; remove: 
 .ip-context-menu {
   position: absolute;
   z-index: 6;
-  width: 220px;
+  width: max-content;
+  min-width: 148px;
   padding: 6px;
   border: 1px solid var(--line2);
   border-radius: 12px;

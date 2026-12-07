@@ -49,16 +49,16 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
       throw new Error(`图片 #${id} 不在当前画布，请重新读取画布上下文`)
     }
     if (image.asset.kind !== 'gallery') {
-      throw new Error(`图片 #${id} 尚未载入图库，不能用作操作卡的底图或参考`)
+      throw new Error(`图片 #${id} 尚未载入图库，不能用作节点的底图或参考`)
     }
   }
   for (const id of targets.operationIds) {
     const node = operations.get(id)
     if (!node) {
-      throw new Error(`操作卡 #${id} 不在当前画布，请重新读取画布上下文`)
+      throw new Error(`节点 #${id} 不在当前画布，请重新读取画布上下文`)
     }
     if (runningCards.has(node)) {
-      throw new Error(`操作卡 #${id} 正在执行，请在任务完成后重新读取画布`)
+      throw new Error(`节点 #${id} 正在执行，请在任务完成后重新读取画布`)
     }
   }
   const targetModels = new Map<
@@ -80,7 +80,7 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
       assertPreciseReferenceModel(version, ref)
     }
     if (spec.vibeReferences?.length && version !== 'v4.5') {
-      throw new Error('Vibe 参考需要 V4.5 操作卡')
+      throw new Error('Vibe 参考需要 V4.5 节点')
     }
     if (spec.tempId !== undefined) {
       targetModels.set(spec.tempId, { kind: spec.kind, version })
@@ -89,10 +89,10 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
   for (const wire of edit.connectWires ?? []) {
     const target = targetModels.get(wire.operationId ?? wire.operationTempId!)
     if (!target || (wire.role !== 'source' && !isGenerateKind(target.kind))) {
-      throw new Error('连线用途与目标操作卡不符')
+      throw new Error('连线用途与目标节点不符')
     }
     if (wire.role === 'vibe' && target.version !== 'v4.5') {
-      throw new Error('Vibe 连线需要 V4.5 操作卡')
+      throw new Error('Vibe 连线需要 V4.5 节点')
     }
     if (wire.role === 'precise') {
       assertPreciseReferenceModel(target.version, wire)
@@ -131,7 +131,7 @@ export function assertCanvasAiEditCurrent(session: CanvasSession, guard: CanvasA
       throw new CanvasEditStaleError(`画布元素 #${id} 已更改或移除，请根据最新画布重新提问。`)
     }
     if ('request' in node && runningCards.has(node)) {
-      throw new Error(`卡片 #${id} 正在执行，请等待任务完成后再核对方案。`)
+      throw new Error(`节点 #${id} 正在执行，请等待任务完成后再核对方案。`)
     }
   }
 }

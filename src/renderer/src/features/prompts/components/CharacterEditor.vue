@@ -155,7 +155,7 @@ function remove(i: number) {
             :class="['input sm', { 'pos-bad': badPos(character.position) }]"
             :readonly="disabled"
             spellcheck="false"
-            :placeholder="isV5 ? '位置，如 0.3,0.5 或 B3（可空）' : '位置，如 B3（可空）'"
+            :placeholder="isV5 ? '输入坐标或网格位置（可选）' : '输入网格位置（可选）'"
             :title="badPos(character.position) ? '这个写法无法解析，生图时会被忽略' : ''"
           />
           <button

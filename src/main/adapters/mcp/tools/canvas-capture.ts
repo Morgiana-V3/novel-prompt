@@ -8,7 +8,7 @@ export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpToo
   function visibleCanvas() {
     const win = getWindow()
     if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) {
-      throw new Error('无限画布窗口未显示，请先打开画布窗口')
+      throw new Error('画布窗口未显示，请先打开画布窗口')
     }
     const rendererUrl = process.env.ELECTRON_RENDERER_URL
     const expected = rendererUrl
@@ -23,9 +23,9 @@ export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpToo
   }
   return {
     name: 'ui_capture_infinite_canvas',
-    title: '查看无限画布窗口',
+    title: '查看画布窗口',
     description:
-      '读取当前可见无限画布窗口的截图，包含画布节点、抽屉和对话。只读取应用自身的画布页面，不切换标签。',
+      '读取当前可见画布窗口的截图，包含画布节点、抽屉和对话。只读取应用自身的画布页面，不切换标签。',
     inputSchema: {
       type: 'object',
       properties: { max_edge: { type: 'integer', minimum: 512, maximum: 2560 } },

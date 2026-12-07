@@ -7,7 +7,6 @@
 @import url('./shared/styles/groups.css');
 @import url('./features/tags/styles/tag-card.css');
 @import url('./features/prompts/styles/comparison.css');
-@import url('./features/tags/styles/search.css');
 @import url('./features/prompts/styles/ai.css');
 @import url('./features/prompts/styles/preview.css');
 @import url('./features/prompts/styles/evidence.css');

@@ -1460,7 +1460,7 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                     v-autosize
                     class="input ip-textarea"
                     spellcheck="false"
-                    placeholder="描述完成后的画面，例如 white shirt, long sleeves…"
+                    placeholder="描述完成后的画面"
                   ></textarea>
                   <label
                     class="field-label"

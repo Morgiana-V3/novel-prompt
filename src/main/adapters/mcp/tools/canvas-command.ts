@@ -154,7 +154,7 @@ export function canvasCommandTool(
 ): McpTool {
   return {
     name: 'ui_infinite_canvas',
-    title: '前台 · 操作无限画布',
+    title: '前台 · 操作画布',
     description: `${signatures}。? 为可选参数。每次先生成 operation_id；除 open_window 外须传活动 tab_id、expected_revision。propose_edit 仅提议，apply_proposal 仅采纳；ask_ai 与 run_operation 单独授权并传 confirm:true。结果未知查询 get_operation。`,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {

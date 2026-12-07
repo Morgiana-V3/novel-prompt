@@ -8,26 +8,54 @@ const id = useId()
 const trigger = ref<HTMLButtonElement>()
 const menu = ref<HTMLElement>()
 const opened = ref(false)
+const side = ref<'top' | 'bottom'>('bottom')
 const position = ref({ left: '0px', top: '0px', '--arrow-x': '50%' })
 
-function toggle() {
+function place() {
   const bounds = trigger.value?.getBoundingClientRect()
-  if (!bounds) {
+  const pop = menu.value
+  if (!bounds || !pop) {
     return
   }
-  const left = Math.max(8, Math.min(bounds.left, innerWidth - 220))
+  pop.style.left = '0px'
+  pop.style.top = '0px'
+  const width = pop.offsetWidth || 212
+  const height = pop.offsetHeight || 96
+  const border = pop.clientLeft
+  const safeTop = Math.max(
+    12,
+    parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--titlebar-safe-height'),
+    ) || 46,
+  )
+  const left = Math.round(Math.max(8, Math.min(bounds.left, innerWidth - width - 8)))
+  const fitsBelow = bounds.bottom + 10 + height <= innerHeight - 8
+  side.value = fitsBelow ? 'bottom' : 'top'
+  const top = Math.round(
+    fitsBelow
+      ? Math.max(safeTop, Math.min(bounds.bottom + 10, innerHeight - height - 8))
+      : Math.max(safeTop, bounds.top - height - 10),
+  )
+  const innerBoxWidth = Math.max(32, width - border * 2)
+  const arrowX = Math.round(
+    Math.max(16, Math.min(bounds.left + bounds.width / 2 - left - border, innerBoxWidth - 16)),
+  )
   position.value = {
     left: `${left}px`,
-    top: `${Math.max(48, Math.min(bounds.bottom + 10, innerHeight - 104))}px`,
+    top: `${top}px`,
     // 箭头对准导入按钮
-    '--arrow-x': `${Math.max(16, Math.min(bounds.left + bounds.width / 2 - left, 196))}px`,
+    '--arrow-x': `${arrowX}px`,
   }
+}
+
+function toggle() {
   menu.value?.togglePopover()
 }
 
 async function onToggle(event: ToggleEvent) {
   opened.value = event.newState === 'open'
   if (opened.value) {
+    place()
     await nextTick()
     menu.value?.querySelector('button')?.focus()
   }
@@ -65,7 +93,7 @@ function select(kind: 'file' | 'directory') {
     ref="menu"
     popover="auto"
     class="skill-import-menu pop-arrow pop-motion"
-    data-side="bottom"
+    :data-side="side"
     :style="position"
     role="group"
     aria-label="选择导入类型"

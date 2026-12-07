@@ -22,10 +22,8 @@ import {
   CANVAS_TOOLS,
   defaultCanvasVersion,
   isGenerateKind,
-  activeOperationOutput,
   allOperationOutputs,
   ensureOutputBranch,
-  fitInlineOutput,
   type CanvasAsset,
   type CanvasImage,
   type CanvasOperation,
@@ -84,12 +82,7 @@ export function connectImageToOperation(
   if (role === 'source' || role === 'img2img') {
     const sourceChanged = node.sourceId !== image.id
     node.sourceId = image.id
-    const output = activeOperationOutput(node)
-    if (node.outputMode !== 'branch' && output) {
-      fitInlineOutput(node, output)
-    } else {
-      fitOperationBoxToImage(node, image)
-    }
+    fitOperationBoxToImage(node, image)
     if (node.kind === 'inpaint') {
       if (sourceChanged) {
         node.strokes = []
@@ -220,16 +213,16 @@ export function canvasNodeRemovalLockReason(session: CanvasSession, id: number |
       continue
     }
     if (node.id === id) {
-      return `操作卡 #${id} 正在运行，运行结束后可删除`
+      return `节点 #${id} 正在运行，运行结束后可删除`
     }
     if (node.sourceId === id) {
-      return `该图片正用作操作卡 #${node.id} 的底图，运行结束后可删除`
+      return `该图片正用作节点 #${node.id} 的底图，运行结束后可删除`
     }
     referenceSource ??= referenceSourceLookup(session.images)
     const [role] = linkedReferenceRoles(node, id, referenceSource)
     if (role) {
       const label = role === 'precise' ? '精确参考图' : 'Vibe 参考图'
-      return `该图片正用作操作卡 #${node.id} 的${label}，运行结束后可删除`
+      return `该图片正用作节点 #${node.id} 的${label}，运行结束后可删除`
     }
   }
 }
@@ -362,7 +355,7 @@ export function newOperation(kind: CanvasTool, id: number, source?: CanvasImage)
     scale: 1,
     margins: { left: 0, right: 0, top: 0, bottom: 0 },
     strokes: [],
-    outputMode: source || kind !== 'generate' ? 'branch' : 'inline',
+    outputMode: 'branch',
     outputs: [],
   }
   if (isGenerateKind(kind)) {
@@ -578,11 +571,7 @@ export async function executeCard(
       }
       node.outputs.push(output)
       node.activeOutputId = output.id
-      if (node.outputMode === 'branch') {
-        ensureOutputBranch(session, node, output)
-      } else {
-        fitInlineOutput(node, output)
-      }
+      ensureOutputBranch(session, node, output)
     }
     node.lastRun.message = workspace.messages.at(-1)?.text ?? '执行完成'
     return workspace.id

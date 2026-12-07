@@ -12,6 +12,8 @@ import {
 import { MAX_REFERENCES } from '@shared/generation/references'
 import { MAX_VIBES } from '@shared/generation/vibes'
 import ConfirmDialog from '../shared/ui/ConfirmDialog.vue'
+import { isMac } from '../shared/lib/shortcuts'
+import type { CanvasWindowAction } from '@shared/contracts/api'
 import type { ConfirmationRequest } from '@shared/contracts/confirmation'
 
 import { reportError } from '../shared/lib/notifications'
@@ -46,17 +48,25 @@ import {
   refreshSnippets,
 } from '../features/prompts/public/import-export'
 import { refreshFavorites } from '../features/favorites/public'
-import { creationTabs, openTabForLoad, tabsBlocker } from '../features/creation/public/navigation'
+import {
+  creationTabs,
+  openTabForLoad,
+  tabsBlocker,
+  tabModelVersion,
+  setCreationModel,
+  syncTabModel,
+} from '../features/creation/public/navigation'
 import { cleanErr } from '../shared/lib/format'
 import { toast, runToastAction } from '../shared/lib/notifications'
 import { type Tab } from '../shared/state/shell'
 import { CompareView, AiView, PreviewView } from '../features/prompts/public/views'
 import { CreationLayout } from '../features/creation/public/views'
-import SearchView from '../features/tags/SearchView.vue'
+import TagSearchPopover from '../features/tags/TagSearchPopover.vue'
 import GenerateView from '../features/generation/GenerateView.vue'
 import GalleryView from '../features/gallery/GalleryView.vue'
 import FavoritesView from '../features/favorites/FavoritesView.vue'
 import ReverseView from '../features/reverse/ReverseView.vue'
+import { useArtistWorkspace } from '../features/artists/public/studio'
 import { ArtistStudio } from '../features/artists/public/views'
 import SubscriptionStatus from '../features/generation/components/SubscriptionStatus.vue'
 import WorkspacesView from '../features/workspace/WorkspacesView.vue'
@@ -69,7 +79,7 @@ import type { NaiVersion } from '@shared/generation/types'
 import TaskCenter from './components/TaskCenter.vue'
 import UpdateAction from '../features/settings/components/UpdateAction.vue'
 import { prepareUpdateKey, updateLabel } from '../features/settings/updates'
-import { connectTasks, cancelTask } from '../shared/state/tasks'
+import { activeTask, connectTasks, cancelTask } from '../shared/state/tasks'
 
 const confirmations = ref<ConfirmationRequest[]>([])
 const confirmation = computed(() => confirmations.value[0])
@@ -88,12 +98,6 @@ function replyConfirmation(approved: boolean) {
  * 图集、收藏、设置是工具。
  */
 const tabs: { key: Tab; label: string; icon: IconName; desc: string; tool?: boolean }[] = [
-  {
-    key: 'search',
-    label: '词库检索',
-    icon: 'tag',
-    desc: '检索本地 Danbooru 词库：中文、英文、拼音首字母都能搜，单击加到最近编辑的输入框',
-  },
   {
     key: 'creation',
     label: '生图创作',
@@ -140,7 +144,8 @@ const tabs: { key: Tab; label: string; icon: IconName; desc: string; tool?: bool
     tool: true,
   },
 ]
-const current = computed(() => tabs.find((tab) => tab.key === shellState.tab)!)
+const current = computed(() => tabs.find((tab) => tab.key === shellState.tab) ?? tabs[0])
+const tagSearchOpen = ref(false)
 const creationPanel = ref<Tab>('compare')
 const creationActive = computed(() => shellState.tab === 'creation')
 /**
@@ -150,7 +155,15 @@ const creationActive = computed(() => shellState.tab === 'creation')
 const CREATION_PANELS: Tab[] = ['compare', 'ai', 'preview', 'generate']
 watch(
   () => shellState.tab,
-  (tab) => {
+  (tab, previous) => {
+    if (tab === 'search') {
+      tagSearchOpen.value = true
+      shellState.tab =
+        previous && previous !== 'search' && !CREATION_PANELS.includes(previous)
+          ? previous
+          : 'creation'
+      return
+    }
     if (CREATION_PANELS.includes(tab)) {
       creationPanel.value = tab
       shellState.tab = 'creation'
@@ -209,11 +222,25 @@ function openTagDownloads() {
   shellState.tab = 'settings'
 }
 
-function focusSearchOnMount() {
-  if (shellState.tab === 'search') {
-    contentEl.value?.querySelector<HTMLInputElement>('.search-input')?.focus()
+function handleTagSearchShortcut(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.shiftKey ||
+    !(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
+    event.key.toLowerCase() !== 'k'
+  ) {
+    return
   }
+  if (frontend.value?.status === 'running' || activeModalDialog()) {
+    return
+  }
+  event.preventDefault()
+  tagSearchOpen.value = !tagSearchOpen.value
 }
+onMounted(() => window.addEventListener('keydown', handleTagSearchShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', handleTagSearchShortcut))
 
 // Desktop commands can inspect the workspace before navigation, or open a project by id
 // before changing tabs. Only commands that need the editor should mount its actual view.
@@ -246,6 +273,14 @@ const WorkspacePage = defineComponent({
   },
 })
 const workspacePage = ref<InstanceType<typeof WorkspacePage>>()
+function runWindowAction(action: CanvasWindowAction) {
+  if (typeof window.api.windowAction === 'function') {
+    window.api.windowAction(action).catch(reportError)
+  } else if (action === 'close') {
+    window.close()
+  }
+}
+
 function openCanvasWindow() {
   void window.api.openCanvasWindow().catch(reportError)
 }
@@ -482,14 +517,54 @@ onMounted(async () => {
   updateTimer = setTimeout(() => void checkUpdate().catch(reportError), 3000)
 })
 
+const artistWorkspace = useArtistWorkspace()
 const switchingVersion = ref(false)
+const generationRunning = computed(
+  () =>
+    !!(
+      imageState.generating ||
+      activeTask('generate') ||
+      activeTask('page-generate') ||
+      activeTask('inpaint')
+    ),
+)
+const modelHint = computed(() =>
+  creationActive.value || shellState.tab === 'artists' ? '切换当前标签模型' : '默认目标模型',
+)
+const vibeLocked = computed(() => creationActive.value && !!referenceDraft.vibes.length)
+watch(
+  [() => shellState.tab, () => !!settingsState.settings, generationRunning],
+  ([page, ready, running]) => {
+    if (!ready || running) {
+      return
+    }
+    if (page === 'creation') {
+      syncTabModel(tabModelVersion(creationTabs.activeId)).catch(reportError)
+    } else if (page === 'artists') {
+      syncTabModel(artistWorkspace.version.value).catch(reportError)
+    }
+  },
+  { immediate: true },
+)
+
 async function setVersion(modelVersion: NaiVersion) {
-  if (switchingVersion.value || settingsState.settings?.naiVersion === modelVersion) {
+  if (
+    switchingVersion.value ||
+    generationRunning.value ||
+    (vibeLocked.value && modelVersion === 'v5') ||
+    settingsState.settings?.naiVersion === modelVersion
+  ) {
     return
   }
   switchingVersion.value = true
   try {
-    await saveSettings({ naiVersion: modelVersion })
+    if (creationActive.value) {
+      await setCreationModel(modelVersion)
+    } else if (shellState.tab === 'artists') {
+      await artistWorkspace.setModel(modelVersion)
+    } else {
+      await syncTabModel(modelVersion)
+    }
     toast(`已切换至 NovelAI ${modelVersion.toUpperCase()}`)
   } catch (error) {
     reportError(error)
@@ -674,6 +749,7 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
   />
   <div
     class="layout"
+    :class="{ 'layout-mac': isMac }"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
@@ -702,7 +778,9 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
         />
         <div>
           <div class="brand-name">Novel<b>Prompt</b></div>
-          <div class="brand-sub">{{ development ? '开发版 · 独立数据' : 'tag 小助手' }}</div>
+          <div class="brand-sub">
+            {{ development ? '开发版 · 独立数据' : 'NovelAI 创作工作台' }}
+          </div>
         </div>
       </div>
 
@@ -737,16 +815,6 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
             <Icon :name="t.icon" />
             <span class="nav-label">{{ t.label }}</span>
           </button>
-          <button
-            v-if="t.key === 'workspace'"
-            class="nav-item"
-            title="打开无限画布窗口"
-            aria-label="无限画布"
-            @click="openCanvasWindow"
-          >
-            <Icon name="canvas" />
-            <span class="nav-label">无限画布</span>
-          </button>
         </template>
       </nav>
 
@@ -772,96 +840,160 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
             </button>
           </div>
         </div>
+        <TagSearchPopover
+          v-model:open="tagSearchOpen"
+          @open-tag-downloads="openTagDownloads"
+        />
         <SkillPicker v-if="settingsState.settings" />
-        <div v-if="settingsState.settings">
-          <div class="side-label">目标模型</div>
-          <div
-            v-seg-indicator
-            class="seg block"
-          >
-            <button
-              :class="{ on: settingsState.settings.naiVersion === 'v4.5' }"
-              :disabled="switchingVersion || imageState.generating"
-              @click="setVersion('v4.5')"
-            >
-              V4.5
-            </button>
-            <button
-              :class="{ on: settingsState.settings.naiVersion === 'v5' }"
-              :disabled="switchingVersion || imageState.generating"
-              @click="setVersion('v5')"
-            >
-              V5
-            </button>
-          </div>
-        </div>
         <SubscriptionStatus v-if="settingsState.settings" />
       </div>
     </aside>
 
     <main class="main">
       <header class="topbar">
-        <div class="topbar-title">
-          <Icon
-            :name="current.icon"
-            :size="17"
-          />
-          {{ current.label }}
-        </div>
+        <span class="topbar-title sr-only">{{ current.label }}</span>
         <div
-          class="agent-status-slot"
-          aria-live="polite"
-        >
-          <Transition
-            name="status-pill"
-            mode="out-in"
+          id="app-topbar-tabs"
+          class="topbar-tabs-host"
+          :inert="frontend?.status === 'running'"
+        />
+        <div
+          class="topbar-drag-area"
+          aria-hidden="true"
+        />
+        <div class="topbar-end">
+          <div
+            class="agent-status-slot"
+            aria-live="polite"
           >
-            <div
-              v-if="agentOperating"
-              class="agent-operating"
-              role="status"
-              :title="agentStage"
+            <Transition
+              name="status-pill"
+              mode="out-in"
             >
-              <Icon
-                name="agent"
-                :size="14"
-                class="spin-slow"
-              /><b>外部 Agent 正在操作</b><span>{{ agentStage }}</span
-              ><button
-                class="btn ghost small"
-                @click="
-                  frontend?.status === 'running'
-                    ? stopFrontend()
-                    : agentTask && cancelTask(agentTask.id)
-                "
+              <div
+                v-if="agentOperating"
+                class="agent-operating"
+                role="status"
+                :title="agentStage"
               >
-                停止
-              </button>
-            </div>
-            <details
-              v-else-if="frontend?.status === 'error'"
-              class="agent-error"
-            >
-              <summary class="disclosure">Agent 操作未完成</summary>
-              <div role="alert">
-                {{ frontend.stage
-                }}<button
+                <Icon
+                  name="agent"
+                  :size="14"
+                  class="spin-slow"
+                /><b>外部 Agent 正在操作</b><span>{{ agentStage }}</span
+                ><button
                   class="btn ghost small"
-                  @click="frontend = null"
+                  @click="
+                    frontend?.status === 'running'
+                      ? stopFrontend()
+                      : agentTask && cancelTask(agentTask.id)
+                  "
                 >
-                  关闭
+                  停止
                 </button>
               </div>
-            </details>
-            <span
-              v-else-if="showAgentResult"
-              class="muted small"
-              role="status"
-              >Agent 操作已完成</span
+              <details
+                v-else-if="frontend?.status === 'error'"
+                class="agent-error"
+              >
+                <summary class="disclosure">Agent 操作未完成</summary>
+                <div role="alert">
+                  {{ frontend.stage
+                  }}<button
+                    class="btn ghost small"
+                    @click="frontend = null"
+                  >
+                    关闭
+                  </button>
+                </div>
+              </details>
+              <span
+                v-else-if="showAgentResult"
+                class="muted small"
+                role="status"
+                >Agent 操作已完成</span
+              >
+            </Transition>
+          </div>
+          <button
+            type="button"
+            class="topbar-canvas-btn"
+            aria-label="画布"
+            @click="openCanvasWindow"
+          >
+            <Icon
+              name="canvas"
+              :size="14"
+            />
+            <span>画布</span>
+          </button>
+          <div
+            v-if="settingsState.settings"
+            v-seg-indicator
+            class="topbar-model"
+            role="group"
+            :aria-label="modelHint"
+            :title="modelHint"
+          >
+            <button
+              v-for="model in ['v4.5', 'v5'] as const"
+              :key="model"
+              :aria-pressed="settingsState.settings.naiVersion === model"
+              :title="vibeLocked && model === 'v5' ? 'Vibe 标签使用 V4.5' : modelHint"
+              :disabled="
+                switchingVersion ||
+                generationRunning ||
+                frontend?.status === 'running' ||
+                (vibeLocked && model === 'v5')
+              "
+              @click="setVersion(model)"
             >
-          </Transition>
+              {{ model.toUpperCase() }}
+            </button>
+          </div>
+          <TaskCenter />
+          <div
+            v-if="!isMac"
+            class="window-actions"
+            role="group"
+            aria-label="窗口操作"
+          >
+            <button
+              type="button"
+              title="最小化"
+              aria-label="最小化"
+              @click="runWindowAction('minimize')"
+            >
+              <Icon
+                name="minus"
+                :size="14"
+              />
+            </button>
+            <button
+              type="button"
+              title="最大化 / 还原"
+              aria-label="最大化 / 还原"
+              @click="runWindowAction('toggle-maximized')"
+            >
+              <span
+                class="window-maximize-glyph"
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              type="button"
+              class="window-close"
+              title="关闭窗口"
+              aria-label="关闭窗口"
+              @click="runWindowAction('close')"
+            >
+              <Icon
+                name="x"
+                :size="14"
+              />
+            </button>
+          </div>
         </div>
-        <TaskCenter />
       </header>
       <div
         v-if="cleanup.message"
@@ -914,12 +1046,6 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
         <ArtistStudio
           v-if="mountedPages.has('artists')"
           v-show="shellState.tab === 'artists'"
-        />
-        <SearchView
-          v-if="mountedPages.has('search')"
-          v-show="shellState.tab === 'search'"
-          @vue:mounted="focusSearchOnMount"
-          @open-tag-downloads="openTagDownloads"
         />
         <WorkspacePage ref="workspacePage">
           <WorkspacesView
@@ -1037,7 +1163,6 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
 }
 
 .agent-status-slot {
-  margin-left: auto;
   min-width: 0;
   max-width: 470px;
   -webkit-app-region: no-drag;
@@ -1048,8 +1173,10 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 2px 3px 2px 10px;
-  border-radius: 999px;
+  height: 32px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--pink-line);
+  border-radius: 10px;
   font-size: 11px;
   color: var(--pink-deep);
   background: var(--pink-soft);

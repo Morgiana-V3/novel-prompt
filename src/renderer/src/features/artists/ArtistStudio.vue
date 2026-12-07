@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { backdropCloser } from '../../shared/lib/dialog-motion'
 import { detachLeaving } from '../../shared/lib/list-motion'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { copy as copyText } from '../../shared/lib/notifications'
 import Icon from '../../shared/ui/Icon.vue'
 import AnimatedNumber from '../../shared/ui/AnimatedNumber.vue'
@@ -10,7 +10,8 @@ import ImageViewer from '../../shared/ui/ImageViewer.vue'
 import { shellState } from '../../shared/state/shell'
 import { reportError, toast } from '../../shared/lib/notifications'
 import type { NaiImage } from '@shared/images/types'
-import { artistString, useArtistStudio } from './studio'
+import TopbarTabs from '../../shared/ui/TopbarTabs.vue'
+import { artistString, MAX_ARTIST_TABS, useArtistStudio } from './studio'
 import ArtistBlueprintPicker from './ArtistBlueprintPicker.vue'
 import ArtistCatalog from './ArtistCatalog.vue'
 import { vTagComplete, type TagCompleteOptions } from '../prompts/public/components'
@@ -19,6 +20,10 @@ import { artistInbox } from './handoff'
 /** 添加画师输入框：沿用提示词的自动补全，但只在画师分类里搜索 */
 const ARTIST_COMPLETION: TagCompleteOptions = { single: true, category: 1 }
 
+const topbarReady = ref(false)
+onMounted(() => {
+  topbarReady.value = true
+})
 const studio = useArtistStudio()
 const { state, selected, busy, trials, persistenceError } = studio
 
@@ -32,12 +37,13 @@ function receiveBlueprint() {
     return
   }
   artistInbox.value = null
+  const targetId = studio.activeTabId.value
   const before = JSON.parse(JSON.stringify(state)) as typeof state
   studio.useBlueprint(blueprint)
   toast(`已载入「${blueprint.title}」作为底稿`, {
     label: '撤销',
     run: () => {
-      if (!busy.value) {
+      if (!busy.value && studio.activeTabId.value === targetId) {
         Object.assign(state, before)
       }
     },
@@ -157,7 +163,7 @@ function openPaste() {
 }
 function applyPaste() {
   try {
-    selected.value.artists = studio.parseArtists(pasted.value)
+    studio.workspace.pasteArtists(pasted.value)
     pasteDialog.value?.close()
   } catch (error) {
     pasteError.value = error instanceof Error ? error.message : String(error)
@@ -232,6 +238,25 @@ function addFromCatalog(name: string) {
 
 <template>
   <div class="artist-studio">
+    <Teleport
+      v-if="shellState.tab === 'artists' && topbarReady"
+      to="#app-topbar-tabs"
+    >
+      <TopbarTabs
+        label="画师调试标签"
+        :tabs="studio.tabs.value"
+        :active-id="studio.activeTabId.value"
+        :add-disabled="studio.tabs.value.length >= MAX_ARTIST_TABS"
+        :add-title="
+          studio.tabs.value.length >= MAX_ARTIST_TABS ? '最多同时打开 8 个标签' : '新建画师调试标签'
+        "
+        renamable
+        @select="studio.switchTab"
+        @rename="studio.renameTab"
+        @close="studio.closeTab"
+        @add="studio.createTab"
+      />
+    </Teleport>
     <div class="artist-studio-body">
       <section class="artist-editor">
         <header class="artist-section-heading">
@@ -272,7 +297,6 @@ function addFromCatalog(name: string) {
           <div class="artist-catalog-entry">
             <button
               class="btn small"
-              title="打开画师图鉴，挑选画师加入"
               @click="catalog?.open()"
             >
               <Icon
@@ -658,13 +682,13 @@ function addFromCatalog(name: string) {
           >
           <RunButton
             label="生成对照"
-            running-label="试图中"
+            running-label="试画中"
             :running="trials.running"
             :stopping="trials.stopRequested"
             :disabled="busy || !studio.hasContent.value || !studio.pendingCount.value"
             :current="finishedTrials"
             :total="trials.running ? trials.trials.length : undefined"
-            stop-title="当前这张完成后停止试图"
+            stop-title="当前这张完成后停止试画"
             @run="studio.generate"
             @stop="studio.stop"
           />
@@ -696,7 +720,7 @@ function addFromCatalog(name: string) {
           v-model="pasted"
           aria-label="画师串原文"
           rows="7"
-          placeholder="0.8::artist:wlop::, 0.6::artist:rella::"
+          placeholder="粘贴画师串，多个画师用逗号分隔"
         />
         <p
           v-if="pasteError"

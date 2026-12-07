@@ -108,6 +108,7 @@ export interface Api {
   tasksCancel: (id: string) => Promise<void>
   tasksClear: () => Promise<void>
   onTasks: (cb: (snapshot: TaskSnapshot) => void) => () => void
+  windowAction: (action: CanvasWindowAction) => Promise<void>
   openCanvasWindow: () => Promise<void>
   pagesList: () => Promise<PageWorkspaceSummary[]>
   pagesRemoved: () => Promise<{ token: string; title: string; removedAt: number }[]>
@@ -373,6 +374,7 @@ export interface IpcContract {
     args: [CanvasAiRequest]
     result: Awaited<ReturnType<CanvasWindowApi['askCanvasAi']>>
   }
+  'window:main-action': { args: Parameters<Api['windowAction']>; result: void }
   'window:open-canvas': { args: Parameters<Api['openCanvasWindow']>; result: void }
   'window:focus-classic': { args: Parameters<CanvasWindowApi['focusClassicWindow']>; result: void }
   'canvas:close-ready': { args: []; result: void }

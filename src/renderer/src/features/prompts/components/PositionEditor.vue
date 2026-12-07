@@ -539,7 +539,7 @@ onBeforeUnmount(() => {
                       v-model="character.position"
                       class="input sm pos-input"
                       spellcheck="false"
-                      :placeholder="isV5 ? '0.3,0.5 或 B3' : 'B3'"
+                      :placeholder="isV5 ? '坐标或网格' : '网格位置'"
                       @click.stop
                     />
                     <button

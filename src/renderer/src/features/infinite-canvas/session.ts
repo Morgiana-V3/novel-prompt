@@ -41,13 +41,6 @@ export function activeOperationOutput(node: CanvasOperation, outputs = node.outp
   return outputs.find((output) => output.id === node.activeOutputId) ?? outputs.at(-1)
 }
 
-export function fitInlineOutput(node: CanvasOperation, output?: CanvasOperationOutput) {
-  const asset = output?.asset
-  if (node.outputMode !== 'branch' && asset?.width && asset.height) {
-    node.height = (node.width * asset.height) / asset.width
-  }
-}
-
 export function extractOutputAsCanvasImage(
   session: CanvasSession,
   node: CanvasOperation,
@@ -82,8 +75,8 @@ export function ensureOutputBranch(
   session: CanvasSession,
   node: CanvasOperation,
   output: CanvasOperationOutput,
-) {
-  const linked = session.images.some(
+): CanvasImage | undefined {
+  const existing = session.images.find(
     (image) =>
       image.operationId === node.id &&
       image.asset.kind === 'gallery' &&
@@ -91,12 +84,14 @@ export function ensureOutputBranch(
       image.versionId === output.versionId &&
       image.workspaceId === output.workspaceId,
   )
-  if (!linked) {
-    const image = extractOutputAsCanvasImage(session, node, output)
-    if (image) {
-      image.operationId = node.id
-    }
+  if (existing) {
+    return existing
   }
+  const image = extractOutputAsCanvasImage(session, node, output)
+  if (image) {
+    image.operationId = node.id
+  }
+  return image
 }
 
 export type CanvasClipboardItem =

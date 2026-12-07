@@ -1,4 +1,4 @@
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, readonly, ref, shallowReactive, watch } from 'vue'
 import { artistNameKey } from '@shared/artists/catalog'
 import { parsePrompt } from '@shared/prompts/parser'
 import { mixString } from '@shared/reverse/candidates'
@@ -12,7 +12,12 @@ import { applyWorkspace, revertTo } from '../prompts/public/editing'
 import { importGenerationRequest } from '../prompts/public/import-export'
 import { shellState } from '../../shared/state/shell'
 import { settingsState } from '../settings/state'
-import { creationTabs, switchTab, openTabForLoad } from '../creation/public/navigation'
+import {
+  creationTabs,
+  switchTab as switchCreationTab,
+  openTabForLoad,
+  syncTabModel,
+} from '../creation/public/navigation'
 import { toast, reportError } from '../../shared/lib/notifications'
 import { blueprintKey, creationBlueprints, type ArtistBlueprint } from './blueprints'
 
@@ -77,10 +82,9 @@ function validScheme(value: ArtistScheme): boolean {
     typeof value?.id === 'string' &&
     typeof value.name === 'string' &&
     Array.isArray(value.artists) &&
-    value.artists.length <= 100 &&
     value.artists.every(
       (artist) =>
-        typeof artist.id === 'string' &&
+        typeof artist?.id === 'string' &&
         typeof artist.name === 'string' &&
         Number.isFinite(artist.weight) &&
         typeof artist.enabled === 'boolean' &&
@@ -89,74 +93,114 @@ function validScheme(value: ArtistScheme): boolean {
   )
 }
 
-function loadState(version?: NaiVersion, fallback?: StudioState): StudioState {
-  try {
-    const versionDraft = version ? localStorage.getItem(`${STORE_KEY}-${version}`) : null
-    const saved = JSON.parse(
-      versionDraft ?? localStorage.getItem(STORE_KEY) ?? 'null',
-    ) as StudioState
-    const current = saved?.draft ?? saved?.schemes?.find((scheme) => scheme.id === saved.selectedId)
-    if (
-      (!version || saved?.context?.version === version) &&
-      validScheme(saved?.baseline) &&
-      Array.isArray(saved.schemes) &&
-      saved.schemes.length <= 20 &&
-      saved.schemes.every(validScheme) &&
-      validScheme(current!) &&
-      typeof saved.context?.base === 'string' &&
-      typeof saved.context.negative === 'string' &&
-      Array.isArray(saved.context.characters) &&
-      ['v4.5', 'v5'].includes(saved.context.version) &&
-      saved.context.params &&
-      Number.isInteger(saved.context.params.seed)
-    ) {
-      saved.weightRange = {
-        min: Number.isFinite(saved.weightRange?.min)
-          ? Math.min(0, Math.floor(saved.weightRange.min))
-          : 0,
-        max:
-          Number.isFinite(saved.weightRange?.max) && saved.weightRange.max > 0
-            ? saved.weightRange.max
-            : 2,
-      }
-      saved.draft = clone(current!)
-      saved.sourceId ||= ''
-      saved.sourceTitle ||= ''
-      if (saved.revision !== 2 && saved.revision !== 3) {
-        saved.context.base = withoutArtists(saved.context.base)
-        saved.context.characters = saved.context.characters.map((character) => ({
-          ...character,
-          prompt: withoutArtists(character.prompt),
-        }))
-        saved.source = 'legacy'
-        saved.sourceKey = ''
-      }
-      const reference = saved.baselineImage
-      if (
-        !reference ||
-        typeof reference.key !== 'string' ||
-        typeof reference.image?.url !== 'string' ||
-        typeof reference.image.name !== 'string' ||
-        !['v4.5', 'v5'].includes(reference.version) ||
-        !['blueprint', 'generated'].includes(reference.origin)
-      ) {
-        saved.baselineImage = null
-      }
-      saved.revision = 3
-      saved.favoriteArtists = Array.isArray(saved.favoriteArtists)
-        ? saved.favoriteArtists.filter((name) => typeof name === 'string').slice(0, 100)
-        : []
-      return saved
+function decodeState(saved: StudioState | null): StudioState | null {
+  const schemes = Array.isArray(saved?.schemes) ? saved.schemes : []
+  const current = saved?.draft ?? schemes.find((scheme) => scheme?.id === saved?.selectedId)
+  if (
+    saved &&
+    validScheme(saved.baseline) &&
+    Array.isArray(saved.schemes) &&
+    saved.schemes.every(validScheme) &&
+    validScheme(current!) &&
+    typeof saved.context?.base === 'string' &&
+    typeof saved.context.negative === 'string' &&
+    Array.isArray(saved.context.characters) &&
+    saved.context.characters.every((character) => typeof character?.prompt === 'string') &&
+    ['v4.5', 'v5'].includes(saved.context.version) &&
+    saved.context.params
+  ) {
+    if (!Number.isInteger(saved.context.params.seed)) {
+      saved.context.params.seed = initialState().context.params.seed
     }
-  } catch {
-    // A missing or unreadable draft starts with the editable example.
+    saved.weightRange = {
+      min: Number.isFinite(saved.weightRange?.min)
+        ? Math.min(0, Math.floor(saved.weightRange.min))
+        : 0,
+      max:
+        Number.isFinite(saved.weightRange?.max) && saved.weightRange.max > 0
+          ? saved.weightRange.max
+          : 2,
+    }
+    saved.draft = clone(current!)
+    saved.sourceId ||= ''
+    saved.sourceTitle ||= ''
+    if (saved.revision !== 2 && saved.revision !== 3) {
+      saved.context.base = withoutArtists(saved.context.base)
+      saved.context.characters = saved.context.characters.map((character) => ({
+        ...character,
+        prompt: withoutArtists(character.prompt),
+      }))
+      saved.source = 'legacy'
+      saved.sourceKey = ''
+    }
+    const reference = saved.baselineImage
+    if (
+      !reference ||
+      typeof reference.key !== 'string' ||
+      typeof reference.image?.url !== 'string' ||
+      typeof reference.image.name !== 'string' ||
+      !['v4.5', 'v5'].includes(reference.version) ||
+      !['blueprint', 'generated'].includes(reference.origin)
+    ) {
+      saved.baselineImage = null
+    }
+    saved.revision = 3
+    saved.favoriteArtists = Array.isArray(saved.favoriteArtists)
+      ? saved.favoriteArtists.filter((name) => typeof name === 'string')
+      : []
+    return saved
   }
-  const draft = fallback ? clone(fallback) : initialState()
-  if (version) {
-    draft.context.version = version
+  return null
+}
+
+interface StudioTab {
+  id: string
+  title: string
+  snapshot: StudioState | null
+}
+const TABS_KEY = 'np-artist-studio-tabs-v1'
+export const MAX_ARTIST_TABS = 8
+
+function readStudioTabs() {
+  function stored<T>(key: string): T | null {
+    try {
+      return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null
+    } catch {
+      return null
+    }
   }
-  draft.baselineImage = null
-  return draft
+  const saved = stored<{ activeId: string; tabs: StudioTab[] }>(TABS_KEY)
+  const entries: StudioTab[] = []
+  if (Array.isArray(saved?.tabs)) {
+    for (const tab of saved.tabs.slice(0, MAX_ARTIST_TABS)) {
+      if (
+        typeof tab?.id === 'string' &&
+        typeof tab.title === 'string' &&
+        decodeState(tab.snapshot)
+      ) {
+        entries.push(tab)
+      }
+    }
+    if (entries.length) {
+      const activeId = entries.find((tab) => tab.id === saved.activeId)?.id ?? entries[0].id
+      return { entries, activeId, fresh: false }
+    }
+  }
+  // Earlier releases stored both a primary draft and drafts keyed by model.
+  for (const key of [STORE_KEY, STORE_KEY + '-v5', STORE_KEY + '-v4.5']) {
+    const snapshot = decodeState(stored<StudioState>(key))
+    if (
+      snapshot &&
+      !entries.some((tab) => JSON.stringify(tab.snapshot) === JSON.stringify(snapshot))
+    ) {
+      entries.push({ id: crypto.randomUUID(), title: `调试 ${entries.length + 1}`, snapshot })
+    }
+  }
+  const fresh = !entries.length
+  if (fresh) {
+    entries.push({ id: crypto.randomUUID(), title: '调试 1', snapshot: initialState() })
+  }
+  return { entries, activeId: entries[0].id, fresh }
 }
 
 function withoutArtists(text: string): string {
@@ -166,12 +210,40 @@ function withoutArtists(text: string): string {
   )
 }
 
-export function useArtistStudio() {
-  const state = reactive(loadState(settingsState.settings?.naiVersion ?? 'v5'))
-  const { state: trials, run, stop } = useReverseTrials()
+function createArtistStudio() {
+  const restored = readStudioTabs()
+  const entries = ref(restored.entries)
+  const activeTabId = ref(restored.activeId)
+  const activeEntry = () => entries.value.find((tab) => tab.id === activeTabId.value)!
+  const state = reactive(activeEntry().snapshot!)
+  activeEntry().snapshot = null
+  if (restored.fresh && settingsState.settings) {
+    state.context.version = settingsState.settings.naiVersion
+  } else if (restored.fresh) {
+    watch(
+      () => settingsState.settings?.naiVersion,
+      (version) => {
+        if (version) {
+          state.context.version = version
+        }
+      },
+      { once: true, flush: 'sync' },
+    )
+  }
+  const { state: trials, run, stop, clear } = useReverseTrials()
   const selected = computed(() => state.draft)
   const busy = computed(() => trials.running || imageState.generating)
-  const results = reactive<Record<string, NaiImage>>({})
+  // Candidate images live only in their own open tab and are indexed by request.
+  const tabResults = new Map<string, Map<string, NaiImage>>()
+  function results() {
+    const id = activeTabId.value
+    let images = tabResults.get(id)
+    if (!images) {
+      images = shallowReactive(new Map<string, NaiImage>())
+      tabResults.set(id, images)
+    }
+    return images
+  }
   const persistenceError = ref('')
   const sourceTab = computed(() =>
     creationBlueprints(state.context.version).find((tab) => tab.id === state.sourceId),
@@ -188,7 +260,16 @@ export function useArtistStudio() {
   )
   function persist() {
     try {
-      localStorage.setItem(`${STORE_KEY}-${state.context.version}`, JSON.stringify(state))
+      localStorage.setItem(
+        TABS_KEY,
+        JSON.stringify({
+          activeId: activeTabId.value,
+          tabs: entries.value.map((tab) => ({
+            ...tab,
+            snapshot: tab.id === activeTabId.value ? state : tab.snapshot,
+          })),
+        }),
+      )
       persistenceError.value = ''
     } catch {
       persistenceError.value = '本地保存失败，请先复制画师串留存。'
@@ -206,7 +287,7 @@ export function useArtistStudio() {
     },
     { immediate: true },
   )
-  watch(state, persist, { deep: true })
+  watch([state, entries, activeTabId], persist, { deep: true })
 
   // Images are keyed by their conditions; changing parameters keeps the selected artist string.
   watch(
@@ -219,19 +300,96 @@ export function useArtistStudio() {
     { flush: 'sync' },
   )
 
-  watch(
-    [() => settingsState.settings?.naiVersion, busy],
-    ([version, running]) => {
-      if (!version || running || version === state.context.version) {
-        return
-      }
-      persist()
-      Object.assign(state, loadState(version, state))
-      trials.error = ''
-    },
-    { immediate: true },
+  const tabs = computed(() =>
+    entries.value.map((tab) => ({
+      id: tab.id,
+      title: tab.title,
+      badge: (tab.snapshot ?? state).context.version === 'v5' ? 'V5' : '4.5',
+      closable: entries.value.length > 1,
+    })),
   )
-
+  function allowTabChange() {
+    if (busy.value) {
+      toast('正在生成，完成后再操作画师标签')
+      return false
+    }
+    return true
+  }
+  function switchTab(id: string) {
+    const target = entries.value.find((tab) => tab.id === id)
+    if (!target?.snapshot || !allowTabChange()) {
+      return
+    }
+    activeEntry().snapshot = clone(state)
+    Object.assign(state, target.snapshot)
+    target.snapshot = null
+    activeTabId.value = id
+    clear()
+    syncTabModel(state.context.version).catch(reportError)
+  }
+  function createTab() {
+    if (!allowTabChange() || entries.value.length >= MAX_ARTIST_TABS) {
+      return
+    }
+    const snapshot = initialState()
+    snapshot.context.version = settingsState.settings?.naiVersion ?? state.context.version
+    const id = crypto.randomUUID()
+    entries.value.push({ id, title: `调试 ${entries.value.length + 1}`, snapshot })
+    switchTab(id)
+  }
+  function closeTab(id: string) {
+    if (!allowTabChange() || entries.value.length < 2) {
+      return
+    }
+    const index = entries.value.findIndex((tab) => tab.id === id)
+    if (index < 0) {
+      return
+    }
+    if (id === activeTabId.value) {
+      switchTab((entries.value[index + 1] ?? entries.value[index - 1]).id)
+    }
+    entries.value.splice(index, 1)
+    tabResults.delete(id)
+  }
+  function renameTab(id: string, title: string) {
+    const entry = entries.value.find((tab) => tab.id === id)
+    if (entry && title.trim()) {
+      entry.title = title.trim().slice(0, 40)
+    }
+  }
+  async function setModel(version: NaiVersion) {
+    if (!allowTabChange()) {
+      return
+    }
+    const id = activeTabId.value
+    const previous = state.context.version
+    state.context.version = version
+    try {
+      await syncTabModel(version)
+    } catch (error) {
+      if (id === activeTabId.value && state.context.version === version) {
+        state.context.version = previous
+      }
+      throw error
+    }
+  }
+  function pasteArtists(text: string) {
+    if (allowTabChange()) {
+      state.draft.artists = text.trim() ? parseArtists(text) : []
+    }
+  }
+  const workspace = {
+    tabs,
+    activeTabId: readonly(activeTabId),
+    busy,
+    version: computed(() => state.context.version),
+    setModel,
+    artists: computed(() => readonly(state.draft.artists)),
+    artistText: computed(() => artistString(state.draft.artists)),
+    switchTab,
+    pasteArtists,
+    addArtist,
+  }
   const hasChanges = computed(
     () => artistString(state.baseline.artists) !== artistString(selected.value.artists),
   )
@@ -277,7 +435,7 @@ export function useArtistStudio() {
       .filter((scheme) => !result(scheme))
       .map(request)
     const unique = new Map(requests.map((entry) => [JSON.stringify(entry), entry]))
-    return [...unique].filter(([key]) => !results[key]).map(([, entry]) => entry)
+    return [...unique].filter(([key]) => !results().has(key)).map(([, entry]) => entry)
   }
 
   function request(scheme: ArtistScheme): NaiGenRequest {
@@ -329,12 +487,12 @@ export function useArtistStudio() {
     if (state.baselineImage?.key === key) {
       return state.baselineImage.image
     }
-    return results[key]
+    return results().get(key)
   }
 
   function invalidateImage(scheme: ArtistScheme) {
     const key = JSON.stringify(request(scheme))
-    delete results[key]
+    results().delete(key)
     if (state.baselineImage?.key === key) {
       state.baselineImage = null
     }
@@ -421,7 +579,7 @@ export function useArtistStudio() {
     if (busy.value || !sourceTab.value) {
       return
     }
-    switchTab(state.sourceId)
+    switchCreationTab(state.sourceId)
     if (creationTabs.activeId === state.sourceId) {
       shellState.tab = 'creation'
     }
@@ -442,7 +600,7 @@ export function useArtistStudio() {
       }
       return
     }
-    switchTab(state.sourceId)
+    switchCreationTab(state.sourceId)
     if (creationTabs.activeId !== state.sourceId) {
       return
     }
@@ -469,7 +627,7 @@ export function useArtistStudio() {
           toast('来源标签已关闭，请从历史中找回')
           return
         }
-        switchTab(targetId)
+        switchCreationTab(targetId)
         if (creationTabs.activeId === targetId) {
           revertTo(before, '撤销画师串前')
         }
@@ -493,12 +651,24 @@ export function useArtistStudio() {
     await run(candidates)
     trials.trials.forEach((trial) => {
       if (trial.image) {
-        results[JSON.stringify(trial.request)] = trial.image
+        const images = results()
+        images.set(JSON.stringify(trial.request), trial.image)
+        if (images.size > 64) {
+          images.delete(images.keys().next().value!)
+        }
       }
     })
   }
 
   return {
+    tabs,
+    activeTabId,
+    createTab,
+    switchTab,
+    closeTab,
+    renameTab,
+    setModel,
+    workspace,
     state,
     selected,
     busy,
@@ -526,4 +696,18 @@ export function useArtistStudio() {
     generate,
     stop,
   }
+}
+
+let studio: ReturnType<typeof createArtistStudio> | undefined
+export function useArtistStudio() {
+  if (!studio) {
+    studio = createArtistStudio()
+    onScopeDispose(() => {
+      studio = undefined
+    })
+  }
+  return studio
+}
+export function useArtistWorkspace() {
+  return useArtistStudio().workspace
 }

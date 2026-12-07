@@ -50,7 +50,7 @@ const isMember = (name: string) =>
             :class="{ selected: selected(artist.name) }"
             :disabled="busy"
             :aria-pressed="selected(artist.name)"
-            :title="selected(artist.name) ? '已选，点击取消' : '点击选中，加入试图'"
+            :title="selected(artist.name) ? '已选，点击取消' : '点击选中，加入试画'"
             @click="emit('toggle', artist.name)"
           >
             <span class="recommendation-rank">{{ index + 1 }}</span>

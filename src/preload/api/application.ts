@@ -1,3 +1,4 @@
+import type { CanvasWindowAction } from '../../shared/contracts/api'
 import type { ConfirmationRequest } from '../../shared/contracts/confirmation'
 import type { McpInfo } from '../../shared/contracts/mcp'
 import type { Settings, VisionTestResult } from '../../shared/settings/types'
@@ -30,6 +31,7 @@ export const applicationApi = {
   onSnippetsChanged: (cb: () => void) => on('snippets:changed', cb),
   onTasks: (cb: (snapshot: TaskSnapshot) => void) => on('tasks:changed', cb),
   onAgentConnections: (cb: (agents: PageAgentIdentity[]) => void) => on('agents:changed', cb),
+  windowAction: (action: CanvasWindowAction) => invoke('window:main-action', action),
   openCanvasWindow: () => invoke('window:open-canvas'),
   setImagePreviewActive: (active: boolean): Promise<void> => invoke('window:image-preview', active),
   cancelTask: (): Promise<void> => invoke('task:cancel'),

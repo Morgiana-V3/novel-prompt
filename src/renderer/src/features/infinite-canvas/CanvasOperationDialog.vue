@@ -147,7 +147,7 @@ const backdrop = backdropCloser(() => emit('close'))
   <dialog
     ref="dialogRef"
     class="op-dialog"
-    aria-label="编辑盒子配置"
+    aria-label="编辑节点配置"
     @cancel.self.prevent="emit('close')"
     @keydown.esc.stop
     @pointerdown="backdrop.onPointerdown"
@@ -285,7 +285,7 @@ const backdrop = backdropCloser(() => emit('close'))
       </div>
 
       <footer class="op-dialog-footer">
-        <span class="op-dialog-hint">修改会自动同步到画布盒子</span>
+        <span class="op-dialog-hint">修改会自动同步到画布节点</span>
         <button
           class="btn small accent"
           type="button"

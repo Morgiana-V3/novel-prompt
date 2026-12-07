@@ -60,20 +60,32 @@ async function activate() {
   if (selected.value) {
     pending.value = selected.value
     const rect = trigger.value!.getBoundingClientRect()
-    const left = Math.max(8, Math.min(rect.right - 232, window.innerWidth - 240))
+    const pop = bubble.value
+    if (!pop) {
+      return
+    }
+    position.value = { left: '0px', top: '0px', '--arrow-x': '50%' }
+    pop.style.left = '0px'
+    pop.style.top = '0px'
+    pop.showPopover()
+    const width = pop.offsetWidth || 232
+    const height = pop.offsetHeight || 0
+    const border = pop.clientLeft
+    const left = Math.round(
+      Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+    )
+    const fitsBelow = rect.bottom + 10 + height <= window.innerHeight - 8
+    side.value = fitsBelow ? 'bottom' : 'top'
+    const top = Math.round(fitsBelow ? rect.bottom + 10 : Math.max(8, rect.top - height - 10))
+    const innerBoxWidth = Math.max(28, width - border * 2)
+    const arrowX = Math.round(
+      Math.max(14, Math.min(rect.left + rect.width / 2 - left - border, innerBoxWidth - 14)),
+    )
     position.value = {
       left: `${left}px`,
-      top: `${rect.bottom + 10}px`,
+      top: `${top}px`,
       // 箭头对准星标中心
-      '--arrow-x': `${Math.max(14, Math.min(rect.left + rect.width / 2 - left, 218))}px`,
-    }
-    side.value = 'bottom'
-    bubble.value?.showPopover()
-    // 下方放不下时翻到上方，按实际高度贴住星标
-    const height = bubble.value?.offsetHeight ?? 0
-    if (rect.bottom + 10 + height > window.innerHeight - 8) {
-      side.value = 'top'
-      position.value = { ...position.value, top: `${Math.max(8, rect.top - height - 10)}px` }
+      '--arrow-x': `${arrowX}px`,
     }
     return
   }

@@ -11,6 +11,7 @@ import SplitHandle from '../../shared/ui/SplitHandle.vue'
 
 const props = defineProps<{ active: boolean; panel: string }>()
 const emit = defineEmits<{ navigate: [panel: Tab] }>()
+const topbarReady = ref(false)
 const editor = ref<HTMLElement>()
 const tabs = ref<HTMLElement>()
 const indicator = ref<{ x: number; y: number; width: number }>()
@@ -28,6 +29,7 @@ function updateIndicator() {
   }
 }
 onMounted(() => {
+  topbarReady.value = true
   tabObserver = new ResizeObserver(updateIndicator)
   if (tabs.value) {
     tabObserver.observe(tabs.value)
@@ -78,13 +80,17 @@ watch(
 
 <template>
   <div :class="['creation-layout', { 'creation-active': active }]">
+    <Teleport
+      v-if="active && topbarReady"
+      to="#app-topbar-tabs"
+      ><CreationTabs
+    /></Teleport>
     <section
       v-show="active"
       id="creation-editor"
       ref="editor"
       class="creation-editor scroll"
     >
-      <CreationTabs />
       <WorkspaceBar />
       <PromptEditor show-presets />
     </section>

@@ -136,7 +136,6 @@ function onPreviewLoad(event: Event) {
     <div class="img2img-actions">
       <button
         class="btn small"
-        :title="entry ? '替换底图，沿用当前强度和噪声。' : '选择一张本地图片作为重绘底图。'"
         :disabled="disabled || busy"
         @click="fileInput?.click()"
       >
@@ -148,7 +147,6 @@ function onPreviewLoad(event: Event) {
       </button>
       <button
         class="btn small"
-        :title="entry ? '用图库中的图片替换底图。' : '从图库选择一张重绘底图。'"
         :disabled="disabled || busy"
         aria-haspopup="dialog"
         :aria-expanded="galleryOpen"
@@ -163,7 +161,6 @@ function onPreviewLoad(event: Event) {
       <button
         v-if="current && !current.missing"
         class="btn small"
-        title="将当前预览图用作下一次重绘的底图。"
         :disabled="disabled || busy"
         @click="setBase(current.name)"
       >
@@ -201,21 +198,19 @@ function onPreviewLoad(event: Event) {
           <span
             v-if="naturalSize"
             class="pill"
-            title="底图的原始宽度和高度，单位为像素。"
             >{{ naturalSize.width }} × {{ naturalSize.height }}</span
           >
           <button
             v-if="canMatchSize && suggestedSize"
             class="btn ghost small img2img-match"
             :disabled="disabled"
-            title="按底图比例调整输出尺寸，减少拉伸。"
             @click="emit('matchSize', suggestedSize)"
           >
             匹配画幅 {{ suggestedSize.width }}×{{ suggestedSize.height }}
           </button>
           <button
             class="img2img-remove"
-            title="清除底图，恢复文生图。"
+            title="移除底图"
             aria-label="移除图生图底图"
             :disabled="disabled || busy"
             @click="emit('change', null)"
@@ -232,7 +227,6 @@ function onPreviewLoad(event: Event) {
             <input
               type="range"
               aria-label="图生图重绘强度"
-              :title="strengthHint"
               min="0.01"
               max="0.99"
               step="0.01"
@@ -241,14 +235,13 @@ function onPreviewLoad(event: Event) {
               :style="{ '--progress': ((entry.strength - 0.01) / 0.98) * 100 + '%' }"
               @input="update({ strength: Number(($event.target as HTMLInputElement).value) })"
             />
-            <output :title="strengthHint">{{ entry.strength.toFixed(2) }}</output>
+            <output>{{ entry.strength.toFixed(2) }}</output>
           </label>
           <label>
             <span :title="noiseHint">额外噪声</span>
             <input
               type="range"
               aria-label="图生图额外噪声"
-              :title="noiseHint"
               min="0"
               max="0.99"
               step="0.01"
@@ -257,7 +250,7 @@ function onPreviewLoad(event: Event) {
               :style="{ '--progress': (entry.noise / 0.99) * 100 + '%' }"
               @input="update({ noise: Number(($event.target as HTMLInputElement).value) })"
             />
-            <output :title="noiseHint">{{ entry.noise.toFixed(2) }}</output>
+            <output>{{ entry.noise.toFixed(2) }}</output>
           </label>
         </div>
       </article>

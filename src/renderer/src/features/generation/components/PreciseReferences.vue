@@ -14,7 +14,7 @@ import {
   type PreciseReference,
 } from '@shared/generation/references'
 import ReferenceGalleryDialog from './ReferenceGalleryDialog.vue'
-import ReferenceBindingEditor from './ReferenceBindingEditor.vue'
+import HelpTip from '../../../shared/ui/HelpTip.vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import ThemeSelect from '../../../shared/ui/ThemeSelect.vue'
 import { cleanErr } from '../../../shared/lib/format'
@@ -335,7 +335,6 @@ function update(index: number, patch: Partial<PreciseReference>) {
             <span :title="levelHints[field]">{{ field === 'strength' ? '强度' : '还原度' }}</span>
             <input
               type="range"
-              :title="levelHints[field]"
               :aria-label="'参考图 ' + (index + 1) + (field === 'strength' ? '强度' : '还原度')"
               min="0"
               :max="maximum(field)"
@@ -347,7 +346,7 @@ function update(index: number, patch: Partial<PreciseReference>) {
               }"
               @input="update(index, { [field]: Number(($event.target as HTMLInputElement).value) })"
             />
-            <output :title="levelHints[field]">{{ (image[field] ?? 1).toFixed(2) }}</output>
+            <output>{{ (image[field] ?? 1).toFixed(2) }}</output>
           </label>
           <label
             v-if="model === 'v5' && hasOutfitPreference(image.mode)"
@@ -355,7 +354,6 @@ function update(index: number, patch: Partial<PreciseReference>) {
           >
             <input
               type="checkbox"
-              :title="outfitHint"
               :checked="image.preferSameOutfit ?? image.mode === 'character&style'"
               :disabled="disabled"
               @change="
@@ -369,15 +367,16 @@ function update(index: number, patch: Partial<PreciseReference>) {
           v-if="model === 'v5' && hasOutfitPreference(image.mode)"
           class="reference-targets"
         >
-          <summary
-            class="target-summary"
-            title="勾选后，App 会把所选角色的描述和位置写入这张参考图的请求。可选多个角色；多张人物参考仍可能融合。"
-          >
+          <summary class="target-summary">
             <Icon
               name="link"
               :size="15"
             />
             <strong>关联角色</strong>
+            <HelpTip
+              label="关联角色"
+              text="实验性辅助：勾选后会将对应角色卡的提示词与位置写入该参考图的请求字段，辅助模型区分参考对象。&#10;&#10;NovelAI 官方未提供单图硬绑定，多张角色参考仍可能串色或融合。建议在各角色卡中写清发色、服装等外貌差异，并在各自的角色负面词中排除其他角色的特征，必要时适当调低参考强度。"
+            />
             <span class="target-status">{{
               referenceTargetLabel(image, characters) || '未关联'
             }}</span>
@@ -394,11 +393,7 @@ function update(index: number, patch: Partial<PreciseReference>) {
             v-for="(character, characterIndex) in characters"
             :key="character.id ?? characterIndex"
             class="target-choice"
-            :title="
-              character.prompt.trim()
-                ? '勾选以关联这次出镜。取消勾选会同时清除它在本张参考图中的自定义设置。'
-                : '先填写这位角色的提示词，再关联参考图。'
-            "
+            :title="character.prompt.trim() ? undefined : '先填写这位角色的提示词'"
           >
             <input
               type="checkbox"
@@ -409,13 +404,6 @@ function update(index: number, patch: Partial<PreciseReference>) {
             <strong>角色 {{ characterIndex + 1 }}</strong>
             <span :title="character.prompt">{{ character.prompt || '提示词为空' }}</span>
           </label>
-          <ReferenceBindingEditor
-            v-if="image.targetCharacterIds?.length"
-            :image="image"
-            :characters="characters"
-            :disabled="disabled"
-            @change="update(index, { bindingOverrides: $event })"
-          />
         </details>
         <button
           v-if="unavailableTargets(image).length"
