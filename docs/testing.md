@@ -22,7 +22,9 @@
 
 在模型接口页展开和收起备用识图配置，检查字段保留。用「测试接口」验证当前表单的主模型，确认仅发送一次文字请求。使用当前 GPT 配置在新测试画布引用真实图片并启用带有参考资料的 Skill，检查普通问题返回文本、编辑请求显示待采纳方案。查看等待状态的流光经过四个圆角，再采纳方案核对节点和引用。前台 ask_ai 允许省略 mode，旧调用显式指定 chat 时继续只读。
 
-### 画布 MCP 只读上下文
+### 画布前台 MCP 验收
+
+`check:full` 会读取画布上下文并检查契约。画布内的读图、提案、采纳、节点生成和关闭恢复，由外部 Agent 在同一构建上另行验收。1.3.0 候选 `f2bff5d` 已在 Windows 开发实例完成这条链路及自动真实灰度。画布定向生成覆盖图生图节点；重绘、精修、放大和扩图的真实服务覆盖来自创作页或工作台。
 
 在当前开发实例先核对 `get_app_state` 的宿主与 `infiniteCanvasOpen`。关闭画布时读 `get_infinite_canvas_context` 应得到 open=false；在带测试标记的新画布打开真实图片和已有候选，核对活动标签、revision、selectedId、sourceId、连线、activeOutputId 与选中的实际图。通过 read_image(name) 查看该版本，通过 read_image(favorite_id) 查看收藏图。再以 tab_id 读取另一打开标签，核对前台仍在原标签。分页时固定 tab_id 并核对 revision；按 node_id、output_id 补读历史版本，验证已删除项目返回明确错误。
 
