@@ -1,7 +1,12 @@
 import type { CanvasWindowAction } from '../../shared/contracts/api'
 import type { ConfirmationRequest } from '../../shared/contracts/confirmation'
 import type { McpInfo } from '../../shared/contracts/mcp'
-import type { Settings, VisionTestResult } from '../../shared/settings/types'
+import type {
+  AiConnectionConfig,
+  AiModelsResult,
+  Settings,
+  VisionTestResult,
+} from '../../shared/settings/types'
 import type { VisionProvider } from '../../shared/settings/vision'
 import type { UpdateProgress } from '../../shared/tags/types'
 import type { AiStep, NaiStep, TaskSnapshot } from '../../shared/tasks/model'
@@ -27,6 +32,7 @@ export const applicationApi = {
   snippetsDelete: (id: string) => invoke('snippets:delete', id),
   onGalleryChanged: (cb: () => void) => on('gallery:changed', cb),
   onSkillsChanged: (cb: () => void) => on('skills:changed', cb),
+  onSettingsChanged: (cb: (settings: Settings) => void) => on('settings:changed', cb),
   onFavoritesChanged: (cb: () => void) => on('favorites:changed', cb),
   onSnippetsChanged: (cb: () => void) => on('snippets:changed', cb),
   onTasks: (cb: (snapshot: TaskSnapshot) => void) => on('tasks:changed', cb),
@@ -37,8 +43,12 @@ export const applicationApi = {
   cancelTask: (): Promise<void> => invoke('task:cancel'),
   getSettings: (): Promise<Settings> => invoke('settings:get'),
   saveSettings: (patch: Partial<Settings>): Promise<Settings> => invoke('settings:save', patch),
+  selectAiProfile: (id: string): Promise<Settings> => invoke('settings:select-ai-profile', id),
   aiVisionTest: (provider: VisionProvider): Promise<VisionTestResult> =>
     invoke('ai:vision-test', provider),
+  aiTestConnection: (config: AiConnectionConfig) => invoke('ai:test-connection', config),
+  aiListModels: (provider: { baseUrl: string; apiKey: string }): Promise<AiModelsResult> =>
+    invoke('ai:list-models', provider),
   cancelInpaintPlan: (): Promise<void> => invoke('ai:inpaint-plan-cancel'),
   copy: (text: string): Promise<void> => invoke('clipboard:write', text),
   readClipboard: (): Promise<string> => invoke('clipboard:read'),

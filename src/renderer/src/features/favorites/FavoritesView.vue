@@ -1177,10 +1177,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   box-shadow: none;
 }
 
-.favorite-card:focus-visible .favorite-cover {
-  box-shadow: var(--focus-ring);
-}
-
 .favorite-count,
 .favorite-kind {
   position: absolute;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
+import { prefersReducedMotion, useChromeTabs } from '../lib/use-chrome-tabs'
 import Icon from './Icon.vue'
 
 interface Tab {
@@ -26,15 +27,25 @@ const emit = defineEmits<{
   add: []
 }>()
 
-const TAB_EASING = 'cubic-bezier(0.2, 0, 0, 1)'
 const strip = ref<HTMLElement>()
 const editing = ref('')
 const name = ref('')
 const inputs = ref<HTMLInputElement[]>([])
-
-function prefersReducedMotion() {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
+const {
+  viewportRef: tabViewport,
+  tabWidth,
+  unfreeze: unfreezeTabs,
+  prepareClose: prepareTabClose,
+  onTabEnter,
+  onTabLeave,
+} = useChromeTabs({
+  count: () => props.tabs.length,
+  tabClass: 'session-tab',
+  maxWidth: 168,
+  minWidth: 44,
+  paddingLeft: 6,
+  paddingRight: 3,
+})
 
 function reveal() {
   strip.value?.querySelector('.active')?.scrollIntoView({
@@ -71,51 +82,9 @@ function finishRename() {
   }
 }
 
-function onTabEnter(element: Element, done: () => void) {
-  const node = element as HTMLElement
-  if (!node.classList.contains('session-tab') || prefersReducedMotion()) {
-    done()
-    return
-  }
-  const width = node.getBoundingClientRect().width
-  node.style.overflow = 'hidden'
-  node
-    .animate(
-      [
-        { maxWidth: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 },
-        { maxWidth: `${width}px`, paddingLeft: '3px', paddingRight: '3px', opacity: 1 },
-      ],
-      { duration: 200, easing: TAB_EASING },
-    )
-    .finished.then(
-      () => {
-        node.style.overflow = ''
-        done()
-      },
-      () => {
-        node.style.overflow = ''
-        done()
-      },
-    )
-}
-
-function onTabLeave(element: Element, done: () => void) {
-  const node = element as HTMLElement
-  if (!node.classList.contains('session-tab') || prefersReducedMotion()) {
-    done()
-    return
-  }
-  const width = node.getBoundingClientRect().width
-  node.classList.add('leaving')
-  node
-    .animate(
-      [
-        { maxWidth: `${width}px`, paddingLeft: '3px', paddingRight: '3px', opacity: 1 },
-        { maxWidth: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 },
-      ],
-      { duration: 170, easing: TAB_EASING, fill: 'forwards' },
-    )
-    .finished.then(done, done)
+function requestClose(id: string, index: number) {
+  prepareTabClose(index)
+  emit('close', id)
 }
 </script>
 
@@ -124,85 +93,93 @@ function onTabLeave(element: Element, done: () => void) {
     class="topbar-tabs"
     role="group"
     :aria-label="label"
+    :style="{ '--tab-width': `${tabWidth}px` }"
+    @mouseleave="unfreezeTabs"
   >
     <slot name="before" />
     <div
-      ref="strip"
-      class="session-tab-scroll"
-      role="tablist"
-      :aria-label="label"
-      @wheel="scroll"
+      ref="tabViewport"
+      class="session-tab-viewport"
     >
-      <TransitionGroup
-        tag="div"
-        class="session-tab-track"
-        :css="false"
-        @enter="onTabEnter"
-        @leave="onTabLeave"
+      <div
+        ref="strip"
+        class="session-tab-scroll"
+        role="tablist"
+        :aria-label="label"
+        @wheel="scroll"
       >
-        <div
-          v-for="tab in tabs"
-          :key="tab.id"
-          class="session-tab"
-          :class="{ active: tab.id === activeId }"
-          :title="tab.tooltip || tab.title"
-          @mousedown.middle.prevent
-          @auxclick.middle.prevent="tab.closable && emit('close', tab.id)"
+        <TransitionGroup
+          tag="div"
+          class="session-tab-track"
+          :css="false"
+          @enter="onTabEnter"
+          @leave="onTabLeave"
         >
-          <input
-            v-if="editing === tab.id"
-            ref="inputs"
-            v-model="name"
-            class="session-tab-input"
-            aria-label="标签名称"
-            maxlength="40"
-            @keydown.enter.prevent="finishRename"
-            @keydown.esc.prevent="editing = ''"
-            @blur="finishRename"
-          />
-          <button
-            v-else
-            class="session-tab-trigger"
-            role="tab"
-            :aria-selected="tab.id === activeId"
-            @click="emit('select', tab.id)"
-            @dblclick="rename(tab)"
+          <div
+            v-for="(tab, index) in tabs"
+            :key="tab.id"
+            class="session-tab"
+            :class="{ active: tab.id === activeId, editing: editing === tab.id }"
+            :title="tab.tooltip || tab.title"
+            @mousedown.middle.prevent
+            @auxclick.middle.prevent="tab.closable && requestClose(tab.id, index)"
           >
-            <span class="session-tab-title">{{ tab.title }}</span
-            ><small v-if="tab.badge">{{ tab.badge }}</small>
-          </button>
-          <button
-            v-if="tab.closable"
-            class="session-tab-close"
-            :aria-label="`关闭标签：${tab.title}`"
-            title="关闭标签"
-            @click="emit('close', tab.id)"
-          >
-            <Icon
-              name="x"
-              :size="11"
+            <input
+              v-if="editing === tab.id"
+              ref="inputs"
+              v-model="name"
+              class="session-tab-input"
+              aria-label="标签名称"
+              maxlength="40"
+              @keydown.enter.prevent="finishRename"
+              @keydown.esc.prevent="editing = ''"
+              @blur="finishRename"
             />
-          </button>
-        </div>
-      </TransitionGroup>
+            <button
+              v-else
+              class="session-tab-trigger"
+              role="tab"
+              :aria-selected="tab.id === activeId"
+              @click="emit('select', tab.id)"
+              @dblclick="rename(tab)"
+            >
+              <span class="session-tab-title">{{ tab.title }}</span
+              ><small v-if="tab.badge">{{ tab.badge }}</small>
+            </button>
+            <button
+              v-if="tab.closable"
+              class="session-tab-close"
+              :aria-label="`关闭标签：${tab.title}`"
+              title="关闭标签"
+              @click="requestClose(tab.id, index)"
+            >
+              <Icon
+                name="x"
+                :size="11"
+              />
+            </button>
+          </div>
+        </TransitionGroup>
+      </div>
+      <button
+        class="session-tab-add"
+        :title="addTitle"
+        :aria-label="addTitle"
+        :disabled="addDisabled"
+        @click="emit('add')"
+      >
+        <Icon
+          name="plus"
+          :size="14"
+        />
+      </button>
     </div>
-    <button
-      class="session-tab-add"
-      :title="addTitle"
-      :aria-label="addTitle"
-      :disabled="addDisabled"
-      @click="emit('add')"
-    >
-      <Icon
-        name="plus"
-        :size="14"
-      />
-    </button>
   </div>
 </template>
 
 <style scoped>
 .topbar-tabs,
+.session-tab-viewport,
 .session-tab-scroll,
 .session-tab-track,
 .session-tab,
@@ -214,17 +191,29 @@ function onTabLeave(element: Element, done: () => void) {
 }
 
 .topbar-tabs {
+  flex: 0 1 min(56vw, 760px);
+  width: min(56vw, 760px);
+  min-width: 140px;
+  max-width: 100%;
   height: 32px;
-  max-width: min(100%, 54vw, 860px);
   padding: 3px;
   border: 1px solid var(--chrome-border);
   border-radius: 10px;
   background: var(--panel);
 }
 
+.session-tab-viewport {
+  flex: 1 1 0;
+}
+
 .session-tab-scroll {
+  flex: 0 1 auto;
   overflow: auto hidden;
   scrollbar-width: none;
+}
+
+.session-tab-track {
+  flex: 0 0 auto;
 }
 
 .session-tab-scroll::-webkit-scrollbar {
@@ -232,13 +221,16 @@ function onTabLeave(element: Element, done: () => void) {
 }
 
 .session-tab {
-  flex: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--tab-width, 168px);
   height: 24px;
-  max-width: 172px;
-  padding: 0 3px;
+  padding: 0 6px;
+  overflow: hidden;
   border-radius: 7px;
   color: var(--text2);
   transition:
+    width 200ms cubic-bezier(0.2, 0, 0, 1),
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
     box-shadow var(--dur-base) var(--ease-out);
@@ -250,26 +242,34 @@ function onTabLeave(element: Element, done: () => void) {
 }
 
 .session-tab.active {
+  padding-right: 3px;
   background: var(--bg);
   box-shadow: var(--shadow-sm);
   color: var(--text);
   font-weight: 600;
 }
 
+.session-tab.editing {
+  width: max(var(--tab-width, 168px), 120px);
+}
+
 .session-tab-trigger {
+  flex: 1 1 auto;
   gap: 5px;
   height: 100%;
-  padding: 0 4px;
+  padding: 0 2px;
   font-size: 12px;
 }
 
 .session-tab-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .session-tab-trigger small {
+  flex: 0 0 auto;
   font-size: 10px;
   font-weight: 500;
   color: var(--muted);
@@ -300,10 +300,23 @@ function onTabLeave(element: Element, done: () => void) {
 .session-tab-close {
   width: 18px;
   height: 18px;
-  opacity: 0.55;
+  opacity: 0.72;
 }
 
-.session-tab:hover .session-tab-close,
+.session-tab:not(.active) .session-tab-close {
+  position: absolute;
+  right: 3px;
+  background: color-mix(in srgb, var(--hover) 92%, var(--bg));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.session-tab:not(.active):hover .session-tab-close,
+.session-tab:not(.active) .session-tab-close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .session-tab.active .session-tab-close,
 .session-tab-close:focus-visible {
   opacity: 1;

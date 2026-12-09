@@ -12,6 +12,7 @@ import { type CharDraft } from '../prompts/public/draft'
 import { openTabForLoad } from '../creation/public/navigation'
 import { imageState, setCreationReferences } from '../generation/public'
 import { settingsState } from '../settings/state'
+import AiModelPicker from '../settings/AiModelPicker.vue'
 import { reverseTrialParams } from './trial-defaults'
 import Icon from '../../shared/ui/Icon.vue'
 import Mascot from '../../shared/ui/Mascot.vue'
@@ -783,6 +784,10 @@ async function source(url: string) {
         <div class="reverse-analysis-toolbar">
           <strong>图片反推</strong>
           <span class="reverse-analysis-hint">画师参考 · 完整提示词</span>
+          <AiModelPicker
+            compact
+            :disabled="busy"
+          />
           <button
             v-if="analyzing || running || fullPrompt?.running"
             class="btn small"
@@ -1687,11 +1692,6 @@ progress {
   overflow: hidden;
   font: 12px/1.7 var(--mono);
   border-radius: 0;
-}
-
-.reverse-output textarea:focus {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--pink-line);
 }
 
 .reverse-output textarea:disabled {

@@ -570,12 +570,11 @@ onBeforeUnmount(() => {
   color: var(--muted);
 }
 
-/* 词库搜索框不显示聚焦高亮，显式覆盖 base.css 的全局 focus-visible 轮廓。 */
+/* 搜索框聚焦时沿用常态边框。 */
 .tsp-input:focus,
 .tsp-input:focus-visible {
   border-color: var(--line2);
   background: var(--bg);
-  outline: none !important;
 }
 
 .tsp-clear {

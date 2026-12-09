@@ -33,6 +33,7 @@ export function restoreCanvasChat(entry: CanvasRecoveryTab): CanvasAiChatState {
       throw new Error('画布对话内容无法读取')
     }
     thread.attachments ??= []
+    thread.draftParts = Array.isArray(thread.draftParts) ? thread.draftParts : []
     if (thread.pending) {
       thread.error = '上次退出时回复尚未完成。请核对对话后再发送。'
     }

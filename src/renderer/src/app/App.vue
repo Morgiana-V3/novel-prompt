@@ -479,7 +479,7 @@ onMounted(async () => {
   offSkills = window.api.onSkillsChanged(() => {
     void loadSkills().catch((candidate) => toast(cleanErr(candidate)))
   })
-  // Agent 改了收藏或提示词片段时刷新，星标与片段库保持一致
+  // Agent 改了收藏、提示词片段或设置时同步刷新
   offLibrary = [
     window.api.onFavoritesChanged(() => {
       void refreshFavorites().catch((candidate) => toast(cleanErr(candidate)))
@@ -487,6 +487,9 @@ onMounted(async () => {
     window.api.onSnippetsChanged(() => {
       void refreshSnippets().catch((candidate) => toast(cleanErr(candidate)))
     }),
+    window.api.onSettingsChanged?.((next) => {
+      settingsState.settings = next
+    }) ?? (() => {}),
   ]
   connectDesktop()
   offUpdate = window.api.onUpdate(receiveUpdate)

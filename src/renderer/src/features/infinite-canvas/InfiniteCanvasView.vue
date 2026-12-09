@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, useId, watch } from 'vue'
-import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '@shared/canvas-project'
 import { canvasHistory, type EditCanvasRange } from './canvas-history'
 import type { CanvasAiAttachment, CanvasAiEdit, CanvasAiNodeReference } from '@shared/canvas-ai'
 import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
@@ -141,7 +140,7 @@ const wireDrag = ref<PendingWireDrag | null>(null)
 const activeWireEditor = ref<ActiveWireEditor | null>(null)
 const wireGradientPrefix = useId()
 const hoveredPortNode = ref<number>()
-const showWireLabels = ref(false)
+const showWires = ref(true)
 const altPressed = ref(false)
 const wireEditorPanel = ref<InstanceType<typeof CanvasWirePopover>>()
 const wireOrigin = ref<CanvasImage | CanvasOperation>()
@@ -150,27 +149,32 @@ const locatedId = ref<number>()
 let locateTimer: ReturnType<typeof setTimeout> | undefined
 
 const compactLayout = window.matchMedia('(max-width: 1040px)')
+const isCompactLayout = ref(compactLayout.matches)
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
 const prefersReducedMotion = ref(reducedMotionQuery.matches)
+function syncCompactLayout() {
+  isCompactLayout.value = compactLayout.matches
+}
 function syncReducedMotion() {
   prefersReducedMotion.value = reducedMotionQuery.matches
 }
-function resolveCompactPanels() {
-  if (compactLayout.matches && aiOpen.value && galleryOpen.value) {
-    galleryOpen.value = false
-  }
-}
-watch(aiOpen, resolveCompactPanels)
 onMounted(() => {
-  resolveCompactPanels()
-  compactLayout.addEventListener('change', resolveCompactPanels)
+  compactLayout.addEventListener('change', syncCompactLayout)
   reducedMotionQuery.addEventListener('change', syncReducedMotion)
 })
 onBeforeUnmount(() => {
-  compactLayout.removeEventListener('change', resolveCompactPanels)
+  compactLayout.removeEventListener('change', syncCompactLayout)
   reducedMotionQuery.removeEventListener('change', syncReducedMotion)
   clearTimeout(locateTimer)
 })
+
+const leftSidebarInset = computed(() => {
+  if (!galleryOpen.value) {
+    return 0
+  }
+  return (isCompactLayout.value ? 248 : 296) + 12
+})
+const rightDrawerInset = computed(() => (aiOpen.value ? 384 + 12 : 0))
 
 const browsingGallery = computed(() => galleryOpen.value && materialSource.value === 'gallery')
 const browsingFavorites = computed(() => galleryOpen.value && materialSource.value === 'favorites')
@@ -187,6 +191,12 @@ const {
   worldPoint,
   getImageBounds,
   gestureType,
+  interactionMode,
+  effectiveMode,
+  selectedIds,
+  marqueeRect,
+  isSelected,
+  setSelectionIds,
   focusViewport,
   setZoom,
   zoomBy,
@@ -200,11 +210,29 @@ const {
   trackGesture,
   finishGesture,
   cancelGesture,
-} = useCanvasViewport(() => props.session)
+} = useCanvasViewport(() => props.session, {
+  leftInset: leftSidebarInset,
+  rightInset: rightDrawerInset,
+})
 const history = canvasHistory(props.session)
 const editingGroup = computed(() => !!(gestureType.value || dialogNode.value))
 watch(editingGroup, (grouped) => history.setGroup(grouped), { flush: 'sync' })
-watch(() => props.session.selectedId, history.endCoalescing, { flush: 'sync' })
+watch(
+  () => props.session,
+  () => setSelectionIds([]),
+)
+watch(
+  () => props.session.selectedId,
+  (id) => {
+    history.endCoalescing()
+    if (id !== null && !selectedIds.value.includes(id)) {
+      selectedIds.value = [id]
+    } else if (id === null && selectedIds.value.length === 1) {
+      selectedIds.value = []
+    }
+  },
+  { flush: 'sync' },
+)
 
 function rangeInput(event: Event) {
   const input = event.target
@@ -259,8 +287,6 @@ onBeforeUnmount(() => {
 const historyBusy = computed(
   () => editingGroup.value || props.session.operations.some((node) => runningCards.has(node)),
 )
-const canUndo = computed(() => !historyBusy.value && history.canUndo.value)
-const canRedo = computed(() => !historyBusy.value && history.canRedo.value)
 function travelHistory(forward: boolean) {
   if (historyBusy.value || !history.travel(forward)) {
     return false
@@ -387,8 +413,7 @@ const zoomPercent = computed(() => `${Math.round(zoom.value * 100)}%`)
 const removalLockReason = computed(() =>
   canvasNodeRemovalLockReason(props.session, props.session.selectedId),
 )
-const selectedTarget = computed<SelectedCanvasTarget | null>(() => {
-  const selectedId = props.session.selectedId
+function targetById(selectedId: number | null): SelectedCanvasTarget | null {
   if (selectedId === null) {
     return null
   }
@@ -401,7 +426,8 @@ const selectedTarget = computed<SelectedCanvasTarget | null>(() => {
     return { kind: 'operation', node }
   }
   return null
-})
+}
+const selectedTarget = computed(() => targetById(props.session.selectedId))
 
 const selectedBounds = computed(() => {
   const target = selectedTarget.value
@@ -1198,9 +1224,6 @@ watch(
   galleryOpen,
   (open) => {
     if (open) {
-      if (compactLayout.matches) {
-        aiOpen.value = false
-      }
       galleryHeading.value?.focus()
     } else {
       focusViewport()
@@ -1366,13 +1389,18 @@ async function openSelectedPrimaryTool(node: CanvasOperation) {
   toolbarRef.value?.openPrimaryTool()
 }
 
-async function openAiDrawer() {
-  if (compactLayout.matches) {
-    galleryOpen.value = false
-  }
+async function showAiDrawer() {
   aiOpen.value = true
   await nextTick()
-  aiDrawerRef.value?.focusInput()
+  if (!aiDrawerRef.value) {
+    throw new Error('画布 AI 面板尚未就绪')
+  }
+  return aiDrawerRef.value
+}
+
+async function openAiDrawer() {
+  const drawer = await showAiDrawer()
+  drawer.focusInput()
 }
 
 function closeAiDrawer() {
@@ -1468,6 +1496,17 @@ function toggleOverview() {
   overviewOpen.value = !overviewOpen.value
 }
 
+function toggleWires() {
+  showWires.value = !showWires.value
+  if (!showWires.value) {
+    activeWireEditor.value = null
+  }
+}
+
+function toggleInteractionMode() {
+  interactionMode.value = interactionMode.value === 'pan' ? 'select' : 'pan'
+}
+
 function navigateOverview(point: CanvasPoint) {
   centerOn(point)
 }
@@ -1483,16 +1522,22 @@ function triggerFileImport(point?: CanvasPoint) {
   imageInput.value?.click()
 }
 
-const contextMenu = ref<{ screen: CanvasPoint; world: CanvasPoint; serial: number }>()
+const contextMenu = ref<{
+  screen: CanvasPoint
+  world: CanvasPoint
+  serial: number
+  nodeIds: number[]
+}>()
 let menuSerial = 0
 function openCanvasMenu(event: MouseEvent) {
   const element = event.target instanceof Element ? event.target : null
   const nodeId = Number(element?.closest<HTMLElement>('[data-port-node]')?.dataset.portNode)
-  const session = props.session
-  selectImage(
-    session.images.find((image) => image.id === nodeId) ??
-      session.operations.find((node) => node.id === nodeId),
-  )
+  const target = targetById(nodeId)
+  const nodeIds = target && isSelected(nodeId) ? [...selectedIds.value] : []
+  if (target && !nodeIds.length) {
+    nodeIds.push(nodeId)
+  }
+  setSelectionIds(nodeIds)
   activeWireEditor.value = null
   toolbarRef.value?.closeTool()
   focusViewport()
@@ -1500,6 +1545,7 @@ function openCanvasMenu(event: MouseEvent) {
     screen: { x: event.clientX, y: event.clientY },
     world: worldPoint(event),
     serial: ++menuSerial,
+    nodeIds,
   }
 }
 
@@ -1524,9 +1570,27 @@ function nudgeSelection(event: KeyboardEvent) {
   ) {
     return
   }
-  const target = selectedTarget.value
   const direction = nudgeKeys.get(event.key)
-  if (!target || !direction) {
+  if (!direction) {
+    return
+  }
+  if (selectedIds.value.length > 1) {
+    const allBoxes: CanvasBox[] = [...props.session.images, ...props.session.operations]
+    const boxes = allBoxes.filter((item) => selectedIds.value.includes(item.id))
+    if (!boxes.length) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    history.coalesce(-1, () => {
+      for (const box of boxes) {
+        nudgeBox(box, direction, event.shiftKey)
+      }
+    })
+    return
+  }
+  const target = selectedTarget.value
+  if (!target) {
     return
   }
   const box = target.kind === 'image' ? target.image : target.node
@@ -1568,14 +1632,12 @@ function canvasCommandBlocked(kind?: CanvasCommandRequest['action']['kind']) {
   )
 }
 
-async function addNodeToAiChat(id: number, outputId?: string) {
-  const reference = outputId ? { id, outputId } : canvasAiNodeReference(props.session, id)
-  await openAiDrawer()
-  if (!aiDrawerRef.value) {
-    throw new Error('画布 AI 面板尚未就绪')
+async function addNodeToAiChat(references: CanvasAiNodeReference[]) {
+  const drawer = await showAiDrawer()
+  const count = drawer.attachNodeReference(references)
+  if (!count) {
+    toast('所选节点已在当前草稿中')
   }
-  aiDrawerRef.value.attachNodeReference(reference)
-  return reference
 }
 
 async function runCanvasCommand(
@@ -1604,7 +1666,10 @@ async function runCanvasCommand(
     return { nodeId: session.selectedId ?? undefined, imageName: name }
   }
   if (action.kind === 'add_ai_reference') {
-    const reference = await addNodeToAiChat(action.nodeId, action.outputId)
+    const reference = action.outputId
+      ? { id: action.nodeId, outputId: action.outputId }
+      : canvasAiNodeReference(session, action.nodeId)
+    await addNodeToAiChat([reference])
     return { nodeId: reference.id, outputId: reference.outputId, aiOpen: true }
   }
   if (action.kind === 'set_ai_drawer') {
@@ -1789,7 +1854,14 @@ async function createFromRecipe(image: CanvasImage) {
 
 const menuGroups = computed<CanvasMenuItem[][]>(() => {
   const session = props.session
-  const target = selectedTarget.value
+  const menu = contextMenu.value
+  const ids = menu?.nodeIds ?? selectedIds.value
+  const menuTargetId = ids.length === 1 ? ids[0] : null
+  const target = menu ? targetById(menuTargetId) : selectedTarget.value
+  const addToChat: CanvasMenuItem = {
+    label: '加入 AI 对话',
+    run: () => addNodeToAiChat(ids.map((id) => canvasAiNodeReference(session, id))),
+  }
   const point = contextMenu.value?.world
   const source = target?.kind === 'image' ? target.image : undefined
   const newNodes: CanvasMenuItem = {
@@ -1811,6 +1883,7 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
   }
   if (!target) {
     return [
+      ...(ids.length > 1 ? [[addToChat]] : []),
       [newNodes],
       [
         {
@@ -1832,13 +1905,6 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
         { label: '重置缩放', run: resetZoom },
       ],
     ]
-  }
-  const addToChat: CanvasMenuItem = {
-    label: '加入 AI 对话',
-    run: async () => {
-      const id = target.kind === 'image' ? target.image.id : target.node.id
-      await addNodeToAiChat(id)
-    },
   }
   const copy: CanvasMenuItem = {
     label: '复制',
@@ -1959,6 +2025,49 @@ function handleCanvasShortcut(event: KeyboardEvent) {
     }
     return
   }
+  if (event.ctrlKey || event.metaKey) {
+    if (key === '=' || key === '+') {
+      event.preventDefault()
+      zoomBy(1.25)
+      return
+    }
+    if (key === '-') {
+      event.preventDefault()
+      zoomBy(1 / 1.25)
+      return
+    }
+    if (key === '0') {
+      event.preventDefault()
+      resetZoom()
+      return
+    }
+  } else if (!event.shiftKey && !event.repeat) {
+    if (key === 'v') {
+      event.preventDefault()
+      toggleInteractionMode()
+      return
+    }
+    if (key === 'h') {
+      event.preventDefault()
+      interactionMode.value = 'pan'
+      return
+    }
+  }
+  if (
+    ['Delete', 'Backspace'].includes(event.key) &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    selectedIds.value.length > 1
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) {
+      closeCanvasMenu()
+      history.transaction(() => removeSelected())
+    }
+    return
+  }
   let shortcut: string
   if ((event.ctrlKey || event.metaKey) && ['c', 'd', 'v'].includes(event.key.toLowerCase())) {
     shortcut = 'Ctrl+' + (event.shiftKey ? 'Shift+' : '') + event.key.toUpperCase()
@@ -2027,7 +2136,7 @@ function handleEscape(event: KeyboardEvent) {
   } else if (galleryPanel.value?.contains(document.activeElement)) {
     event.stopPropagation()
     toggleGallery()
-  } else if (props.session.selectedId !== null) {
+  } else if (props.session.selectedId !== null || selectedIds.value.length) {
     event.stopPropagation()
     selectImage()
   }
@@ -2042,10 +2151,21 @@ onBeforeUnmount(() => {
 <template>
   <section
     class="infinite-canvas"
-    :class="{ 'has-drawer': galleryOpen, 'has-ai-drawer': aiOpen }"
+    :class="{ 'has-drawer': galleryOpen }"
     aria-label="画布"
     @keydown.esc="handleEscape"
   >
+    <div
+      v-if="galleryOpen"
+      class="canvas-gallery-spacer"
+      aria-hidden="true"
+      @pointerdown.stop
+      @wheel.stop
+      @contextmenu.prevent.stop
+      @dragover.stop
+      @drop.prevent.stop
+    />
+
     <Transition name="canvas-drawer">
       <aside
         v-if="materialView.opened"
@@ -2297,8 +2417,11 @@ onBeforeUnmount(() => {
         ref="viewport"
         class="canvas-viewport"
         :class="{
+          'mode-select': effectiveMode === 'select',
+          'mode-pan': effectiveMode === 'pan',
           'is-panning': gestureType === 'pan',
           'is-moving': gestureType === 'move',
+          'is-marquee': gestureType === 'marquee',
           'is-wiring': Boolean(wireDrag),
           'has-alt-key': altPressed,
         }"
@@ -2307,6 +2430,7 @@ onBeforeUnmount(() => {
         aria-label="画布视口"
         aria-description="拖动或缩放元素时自动对齐，按住 Alt 暂停吸附。方向键微调选中元素，按住 Shift 每次移动 10 个画布单位"
         @contextmenu.prevent="openCanvasMenu"
+        @mousedown.right.prevent
         @dragover.prevent
         @drop.prevent="dropOnCanvas"
         @pointerdown.capture="beginRangeDrag"
@@ -2335,11 +2459,11 @@ onBeforeUnmount(() => {
           />
         </svg>
         <svg
-          v-if="workflowEdges.length || wirePreviewPath"
+          v-if="(showWires && workflowEdges.length) || wirePreviewPath"
           class="canvas-relations"
           aria-label="画布连线"
         >
-          <defs v-if="highlightedWorkflowEdges.length && !prefersReducedMotion">
+          <defs v-if="showWires && highlightedWorkflowEdges.length && !prefersReducedMotion">
             <linearGradient
               v-for="edge in highlightedWorkflowEdges"
               :id="wireFlowGradientId(edge.id)"
@@ -2396,69 +2520,63 @@ onBeforeUnmount(() => {
               />
             </linearGradient>
           </defs>
-          <g
-            v-for="edge in workflowEdges"
-            :key="edge.id"
-            :class="[
-              'wire-' + edge.role,
-              {
-                active: edge.active,
-                'can-disconnect': edge.role !== 'output' && !runningCards.has(edge.node),
-              },
-            ]"
-          >
-            <path
-              class="canvas-relation-path"
-              :d="edge.path"
-            />
-            <path
-              v-if="edge.active && !prefersReducedMotion"
-              class="canvas-wire-flow"
-              :d="edge.path"
-              :stroke="`url(#${wireFlowGradientId(edge.id)})`"
-              aria-hidden="true"
-            />
-            <path
-              class="canvas-wire-hit"
-              :d="edge.path"
-              :role="edge.role === 'output' ? 'img' : 'button'"
-              :tabindex="edge.role === 'output' || runningCards.has(edge.node) ? undefined : 0"
-              :aria-label="wireHint(edge)"
-              :aria-disabled="edge.role !== 'output' && runningCards.has(edge.node)"
-              @pointerdown.left.stop
-              @click.stop="activateWire($event, edge)"
-              @keydown.enter.stop.prevent="activateWire($event, edge)"
-              @keydown.space.stop.prevent="activateWire($event, edge)"
+          <template v-if="showWires">
+            <g
+              v-for="edge in workflowEdges"
+              :key="edge.id"
+              :class="[
+                'wire-' + edge.role,
+                {
+                  active: edge.active,
+                  'can-disconnect': edge.role !== 'output' && !runningCards.has(edge.node),
+                },
+              ]"
             >
-              <title>{{ wireHint(edge) }}</title>
-            </path>
-            <foreignObject
-              v-if="showWireLabels"
-              class="canvas-wire-label"
-              :x="edge.midX - 80"
-              :y="edge.midY - 11"
-              width="160"
-              height="22"
-            >
-              <component
-                :is="edge.role === 'output' ? 'span' : 'button'"
-                class="canvas-wire-pill"
-                :type="edge.role === 'output' ? undefined : 'button'"
-                :disabled="edge.role !== 'output' && runningCards.has(edge.node)"
-                :title="wireHint(edge)"
+              <path
+                class="canvas-relation-path"
+                :d="edge.path"
+              />
+              <path
+                v-if="edge.active && !prefersReducedMotion"
+                class="canvas-wire-flow"
+                :d="edge.path"
+                :stroke="`url(#${wireFlowGradientId(edge.id)})`"
+                aria-hidden="true"
+              />
+              <path
+                class="canvas-wire-hit"
+                :d="edge.path"
+                :role="edge.role === 'output' ? 'img' : 'button'"
+                :tabindex="edge.role === 'output' || runningCards.has(edge.node) ? undefined : 0"
+                :aria-label="wireHint(edge)"
+                :aria-disabled="edge.role !== 'output' && runningCards.has(edge.node)"
                 @pointerdown.left.stop
                 @click.stop="activateWire($event, edge)"
+                @keydown.enter.stop.prevent="activateWire($event, edge)"
+                @keydown.space.stop.prevent="activateWire($event, edge)"
               >
-                {{ edge.label }}
-              </component>
-            </foreignObject>
-          </g>
+                <title>{{ wireHint(edge) }}</title>
+              </path>
+            </g>
+          </template>
           <path
             v-if="wirePreviewPath"
             class="canvas-relation-path is-preview"
             :d="wirePreviewPath"
           />
         </svg>
+
+        <div
+          v-if="marqueeRect"
+          class="canvas-marquee"
+          :style="{
+            left: marqueeRect.left + 'px',
+            top: marqueeRect.top + 'px',
+            width: marqueeRect.width + 'px',
+            height: marqueeRect.height + 'px',
+          }"
+          aria-hidden="true"
+        />
 
         <CanvasPortNode
           v-for="{ image, bounds } in visibleImages"
@@ -2468,10 +2586,11 @@ onBeforeUnmount(() => {
           :data-image-id="image.id"
           :data-port-node="image.id"
           :bounds="bounds"
-          :selected="image.id === session.selectedId"
+          :selected="isSelected(image.id)"
           :wiring="Boolean(wireDrag)"
           :pull="magnet?.id === image.id ? magnet : undefined"
           :label="`画布图片 ${image.id}`"
+          @click.shift.capture.stop
           @wire="(event, side) => startWire(image, event, side)"
           @choose-wire="chooseWire(image)"
         >
@@ -2481,7 +2600,7 @@ onBeforeUnmount(() => {
             type="button"
             :data-canvas-image-id="image.id"
             :aria-label="`画布图片 ${image.id}`"
-            :aria-pressed="image.id === session.selectedId"
+            :aria-pressed="isSelected(image.id)"
             @pointerdown.stop="beginGesture($event, image)"
             @keydown.self="nudgeSelection"
             @focus="selectImage(image)"
@@ -2531,10 +2650,11 @@ onBeforeUnmount(() => {
           :class="{ 'canvas-target-located': locatedId === node.id }"
           :data-port-node="node.id"
           :bounds="bounds"
-          :selected="node.id === session.selectedId"
+          :selected="isSelected(node.id)"
           :wiring="Boolean(wireDrag)"
           :pull="magnet?.id === node.id ? magnet : undefined"
           :label="`节点 ${node.id}`"
+          @click.shift.capture.stop
           @wire="(event, side) => startWire(node, event, side)"
           @choose-wire="chooseWire(node)"
         >
@@ -2542,7 +2662,7 @@ onBeforeUnmount(() => {
             :node="node"
             :session="session"
             :source-preview="operationSourcePreview(node, bounds)"
-            :selected="node.id === session.selectedId"
+            :selected="isSelected(node.id)"
             :wire-hovered="wireDrag?.target?.id === node.id"
             :style="{
               width: node.width + 'px',
@@ -2687,31 +2807,21 @@ onBeforeUnmount(() => {
       <div
         class="canvas-zoom"
         role="group"
-        aria-label="画布视口控制"
+        aria-label="画布工具"
       >
         <button
           type="button"
-          class="canvas-zoom-step"
-          title="撤销 (Ctrl+Z)"
-          aria-label="撤销画布编辑"
-          :disabled="!canUndo"
-          @click="travelHistory(false)"
+          :title="
+            effectiveMode === 'pan'
+              ? '当前：抓手拖动（点击或按 V 切换框选，按住空格临时框选）'
+              : '当前：框选模式（点击或按 V 切回抓手，按住空格临时拖动）'
+          "
+          :aria-label="effectiveMode === 'pan' ? '切换到框选模式' : '切换到抓手模式'"
+          :aria-pressed="effectiveMode === 'select'"
+          @click="toggleInteractionMode"
         >
           <Icon
-            name="undo"
-            :size="15"
-          />
-        </button>
-        <button
-          type="button"
-          class="canvas-zoom-step"
-          title="重做 (Ctrl+Shift+Z)"
-          aria-label="重做画布编辑"
-          :disabled="!canRedo"
-          @click="travelHistory(true)"
-        >
-          <Icon
-            name="redo"
+            :name="effectiveMode === 'pan' ? 'hand' : 'pointer'"
             :size="15"
           />
         </button>
@@ -2720,58 +2830,6 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         />
         <button
-          class="canvas-zoom-step"
-          type="button"
-          aria-label="缩小"
-          title="缩小"
-          :disabled="zoom <= MIN_CANVAS_ZOOM"
-          @click="zoomBy(1 / 1.25)"
-        >
-          <Icon
-            name="minus"
-            :size="15"
-          />
-        </button>
-        <button
-          class="canvas-zoom-value"
-          type="button"
-          aria-label="恢复 100% 缩放"
-          title="重置缩放"
-          @click="resetZoom"
-        >
-          {{ zoomPercent }}
-        </button>
-        <button
-          class="canvas-zoom-step"
-          type="button"
-          aria-label="放大"
-          title="放大"
-          :disabled="zoom >= MAX_CANVAS_ZOOM"
-          @click="zoomBy(1.25)"
-        >
-          <Icon
-            name="plus"
-            :size="15"
-          />
-        </button>
-        <span
-          class="canvas-dock-divider"
-          aria-hidden="true"
-        />
-        <button
-          type="button"
-          title="连线标签"
-          aria-label="显示连线标签"
-          :aria-pressed="showWireLabels"
-          @click="showWireLabels = !showWireLabels"
-        >
-          <Icon
-            name="tag"
-            :size="15"
-          />
-        </button>
-        <button
-          class="canvas-fit"
           type="button"
           aria-label="小地图"
           title="小地图"
@@ -2782,6 +2840,31 @@ onBeforeUnmount(() => {
             name="map"
             :size="15"
           />
+        </button>
+        <button
+          type="button"
+          :title="showWires ? '隐藏连线' : '显示连线'"
+          aria-label="显示或隐藏连线"
+          :aria-pressed="showWires"
+          @click="toggleWires"
+        >
+          <Icon
+            name="wires"
+            :size="15"
+          />
+        </button>
+        <span
+          class="canvas-dock-divider"
+          aria-hidden="true"
+        />
+        <button
+          class="canvas-zoom-value"
+          type="button"
+          aria-label="恢复 100% 缩放"
+          title="重置缩放 (Ctrl+0)"
+          @click="resetZoom"
+        >
+          {{ zoomPercent }}
         </button>
       </div>
 

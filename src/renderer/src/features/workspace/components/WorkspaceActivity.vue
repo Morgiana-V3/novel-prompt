@@ -115,11 +115,6 @@ defineExpose({ showMessage })
   border-left: 2px solid var(--line2);
 }
 
-.pw-activity li:focus-visible {
-  outline: 1px solid var(--pink-line);
-  outline-offset: 4px;
-}
-
 .pw-activity-meta,
 .pw-activity-links {
   display: flex;

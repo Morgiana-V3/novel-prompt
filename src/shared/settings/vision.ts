@@ -1,28 +1,27 @@
 import type { AiPreset } from './ai-presets'
 
 /**
- * 模型能否识图（接收 image_url）。图片精修的 AI 讨论和局部重绘方案需要看图。
- * 按模型 ID 规则判断，2026-11 对照各家文档：
- * - DeepSeek：deepseek-flash（V4.1-Flash）原生支持；deepseek-v4-pro 仅文本
- * - OpenAI：GPT-4o 之后的 GPT 系列均支持
- * - 通义千问：qwen3.5 及以后的 plus / flash / max 与 VL、Omni 系列支持；qwen-plus 等旧别名未确认
- * - 智谱：GLM-5.x 文本模型不支持，需要 glm-5v-turbo 等带 v 的视觉模型
- * - Kimi：K3 系列支持（只接收 base64，软件发送的就是 base64）
+ * 模型能否识图（接收 image_url）。图片精修的 AI 讨论、画布 AI 看图和局部重绘方案需要看图。
+ * 按模型 ID 规则判断，并兼容带厂商前缀的写法（如 openai/gpt-5.4、google/gemini-2.5-pro）。
  */
 export type VisionSupport = 'yes' | 'no' | 'unknown'
 
 const YES: RegExp[] = [
   /^deepseek-flash/,
   /vision/,
-  /^gpt-(4o|4\.1|5|6)/,
-  /^o[34](-|$)/,
+  /^gpt-(4o|4\.1|4-turbo|5|6)/,
+  /^chatgpt-4o/,
+  /^o[134](-|$)/,
+  /^gemini/,
+  /^grok-(2-vision|4)/,
   /^qwen3\.\d+-(plus|flash|max)/,
   /^qwen.*-(vl|omni)/,
   /^qvq/,
   /^glm-\d+(\.\d+)?v/,
   /^kimi-k3/,
   /^claude/,
-  /^gemini/,
+  /^pixtral/,
+  /^llama-4/,
 ]
 
 const NO: RegExp[] = [
@@ -30,11 +29,18 @@ const NO: RegExp[] = [
   /^glm-\d+(\.\d+)?(-(turbo|air|airx|flash|plus|long))?$/,
   /^qwen3-(?!vl|omni)/,
   /^gpt-3\.5/,
+  /^o1-mini/,
+  /^grok-3-mini/,
 ]
 
 export function modelVision(model: string): VisionSupport {
-  // 兼容「厂商/模型」写法（如 openai/gpt-6-luna）
-  const id = model.trim().toLowerCase().split('/').pop() ?? ''
+  const id =
+    model
+      .trim()
+      .toLowerCase()
+      .replace(/^models\//, '')
+      .split('/')
+      .pop() ?? ''
   if (!id) {
     return 'unknown'
   }
@@ -47,7 +53,9 @@ export function modelVision(model: string): VisionSupport {
 /** 各预设推荐的识图模型，用于提示与识图模型的占位 */
 export const VISION_SUGGESTIONS: Record<AiPreset, string> = {
   deepseek: 'deepseek-flash',
-  openai: 'gpt-6-luna',
+  openai: 'gpt-5.4',
+  gemini: 'gemini-2.5-flash',
+  grok: 'grok-4',
   qwen: 'qwen3.7-plus',
   glm: 'glm-5v-turbo',
   kimi: 'kimi-k3.1-pro',

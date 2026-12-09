@@ -10,6 +10,8 @@ import { workspaceApi } from './api/workspace'
 const sharedApi = {
   copy: applicationApi.copy,
   getSettings: applicationApi.getSettings,
+  selectAiProfile: applicationApi.selectAiProfile,
+  onSettingsChanged: applicationApi.onSettingsChanged,
   naiImportReference: (source: Uint8Array | string) => invoke('nai:import-reference', source),
   naiList: () => invoke('nai:list'),
   naiSubscription: () => invoke('nai:subscription'),

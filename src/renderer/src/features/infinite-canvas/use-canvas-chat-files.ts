@@ -56,7 +56,10 @@ function sameAttachment(left: CanvasAiAttachment, right: CanvasAiAttachment) {
   )
 }
 
-export function useCanvasChatFiles(conversation: Readonly<Ref<CanvasConversation>>) {
+export function useCanvasChatFiles(
+  conversation: Readonly<Ref<CanvasConversation>>,
+  onAdded?: (attachment: CanvasAiAttachment) => void,
+) {
   const fileInput = ref<HTMLInputElement>()
   const dragging = ref(false)
   let dragDepth = 0
@@ -90,6 +93,7 @@ export function useCanvasChatFiles(conversation: Readonly<Ref<CanvasConversation
           const next = [...thread.attachments, attachment]
           validateCanvasAttachments(next, thread.explicitRefs.length)
           thread.attachments = next
+          onAdded?.(attachment)
         } catch (error) {
           errors.add((file.name || '粘贴的文件') + '：' + cleanErr(error))
         }

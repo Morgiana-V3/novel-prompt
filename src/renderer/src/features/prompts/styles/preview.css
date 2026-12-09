@@ -111,10 +111,6 @@
   border-radius: 14px;
 }
 
-.char-block .composer:focus-within {
-  box-shadow: 0 0 0 3px var(--pink-soft);
-}
-
 .composer.mini textarea {
   min-height: 72px;
   padding: 10px 14px;

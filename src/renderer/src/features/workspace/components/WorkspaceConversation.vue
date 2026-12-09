@@ -21,6 +21,7 @@ import WorkspaceProposalCard from './WorkspaceProposalCard.vue'
 import WorkspaceInputContext from './WorkspaceInputContext.vue'
 import WorkspaceExecutionMessage from './WorkspaceExecutionMessage.vue'
 import WorkspaceActivity from './WorkspaceActivity.vue'
+import AiModelPicker from '../../settings/AiModelPicker.vue'
 import { workspaceConversationFeed } from '../conversation-feed'
 import type { PageEventMetadata } from '@shared/workspace/events'
 import { copy } from '../../../shared/lib/notifications'
@@ -577,17 +578,24 @@ defineExpose({
             role="status"
             >{{ dragging ? '松开添加图片' : '正在读取图片…' }}</small
           >
-          <button
-            class="pw-send"
-            :disabled="!canSend"
-            :title="external ? '保存需求，等待外部 Agent 回复' : '发送'"
-            @click="emit('send')"
-          >
-            <Icon
-              name="arrow"
-              :size="18"
+          <div class="pw-compose-right">
+            <AiModelPicker
+              v-if="!external"
+              compact
+              :disabled="inputBlocked"
             />
-          </button>
+            <button
+              class="pw-send"
+              :disabled="!canSend"
+              :title="external ? '保存需求，等待外部 Agent 回复' : '发送'"
+              @click="emit('send')"
+            >
+              <Icon
+                name="arrow"
+                :size="18"
+              />
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -935,8 +943,6 @@ defineExpose({
 
 .pw-input-wrap:focus-within {
   background: var(--bg);
-  border-color: var(--pink-line);
-  box-shadow: 0 0 0 3px var(--pink-soft);
 }
 
 .pw-input-wrap textarea {
@@ -996,8 +1002,15 @@ defineExpose({
   border-color: var(--pink-line);
 }
 
-.pw-send {
+.pw-compose-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pw-send {
   width: 32px;
   height: 32px;
   border-radius: 11px;
@@ -1097,12 +1110,6 @@ defineExpose({
 .pw-request-input-link {
   font-size: 10px;
   color: var(--pink-deep);
-}
-
-.pw-message:focus-visible {
-  outline: 1px solid var(--pink-line);
-  outline-offset: 4px;
-  border-radius: 5px;
 }
 
 .pw-conversation {

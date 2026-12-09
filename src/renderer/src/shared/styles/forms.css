@@ -172,7 +172,6 @@ input[type='search']::-webkit-search-decoration {
 
 .input:focus {
   border-color: var(--pink-line);
-  box-shadow: 0 0 0 3px var(--pink-soft);
 }
 
 .input:disabled {

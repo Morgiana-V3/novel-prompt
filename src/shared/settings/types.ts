@@ -8,9 +8,43 @@ export interface VisionTestResult {
   message: string
 }
 
-export type ReasoningEffort = 'off' | 'low' | 'high' | 'max'
+export interface AiModelOption {
+  id: string
+  ownedBy?: string
+}
+
+export interface AiModelsResult {
+  models: AiModelOption[]
+  source: 'remote' | 'preset'
+}
+
+export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high' | 'max'
+
+/** 用户在设置中保存的一套 AI 模型接口配置 */
+export interface AiModelProfile {
+  id: string
+  /** 显示名称（用于全应用模型切换列表） */
+  name: string
+  aiPreset?: AiPreset
+  apiKey: string
+  baseUrl: string
+  model: string
+  reasoningEffort: ReasoningEffort
+  visionModel?: string
+  visionBaseUrl?: string
+  visionApiKey?: string
+}
+
+export type AiConnectionConfig = Pick<
+  AiModelProfile,
+  'apiKey' | 'baseUrl' | 'model' | 'reasoningEffort'
+>
 
 export interface Settings {
+  /** 用户预设的多个 AI 模型配置 */
+  aiProfiles?: AiModelProfile[]
+  /** 当前全局选中的 AI 模型配置 ID */
+  activeAiProfileId?: string
   aiPreset?: AiPreset
   workspaceAiCollapsed?: boolean
   /** Legacy profile data; ignored. The optional vision model is visionModel / visionBaseUrl / visionApiKey. */

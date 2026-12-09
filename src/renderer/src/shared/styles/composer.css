@@ -16,9 +16,6 @@
 
 .composer:focus-within {
   border-color: var(--pink-line);
-  box-shadow:
-    0 0 0 4px var(--pink-soft),
-    var(--shadow);
 }
 
 .composer textarea {

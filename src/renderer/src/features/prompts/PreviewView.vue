@@ -13,6 +13,7 @@ import RunButton from '../../shared/ui/RunButton.vue'
 import Mascot from '../../shared/ui/Mascot.vue'
 import BasisPill from './components/BasisPill.vue'
 import EvidenceNote from './components/EvidenceNote.vue'
+import AiModelPicker from '../settings/AiModelPicker.vue'
 import type { IconName } from '../../shared/ui/icons'
 import { activeTask, cancelTask } from '../../shared/state/tasks'
 import { usePageShortcuts } from '../../shared/lib/shortcuts'
@@ -251,6 +252,7 @@ usePageShortcuts(() => isActive('preview'), {
             >
               <Icon name="skill" />
             </button>
+            <AiModelPicker :disabled="running" />
             <div class="run-actions">
               <RunButton
                 label="开始推测"

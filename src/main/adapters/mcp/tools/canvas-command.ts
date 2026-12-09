@@ -41,7 +41,7 @@ const fields: Record<CanvasCommandAction['kind'], string[]> = {
   ...actionDomains.素材与编辑,
   ...actionDomains.授权执行,
 }
-const optional = new Set(['output_id', 'references', 'large'])
+const optional = new Set(['output_id', 'references', 'large', 'mode'])
 const signatures = Object.entries(actionDomains)
   .map(([domain, actions]) => {
     const names = Object.entries(actions).map(([action, keys]) => {
@@ -111,7 +111,7 @@ function actionFrom(args: Record<string, unknown>): CanvasCommandAction {
     case 'apply_proposal':
       return { kind, proposalId: String(args.proposal_id) }
     case 'ask_ai':
-      return { kind, message, mode: args.mode as 'chat' | 'edit', references: refs }
+      return { kind, message, mode: args.mode === 'chat' ? 'chat' : 'edit', references: refs }
     case 'run_operation':
       return { kind, nodeId: Number(args.node_id) }
   }

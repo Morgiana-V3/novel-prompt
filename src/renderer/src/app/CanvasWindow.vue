@@ -10,7 +10,9 @@ import {
 } from '../features/infinite-canvas/use-canvas-projects'
 import { useCanvasSubscription } from '../features/infinite-canvas/use-canvas-subscription'
 import { refreshSnippets } from '../features/prompts/public/import-export'
+import { settingsState } from '../features/settings/state'
 import { reportError } from '../shared/lib/notifications'
+import { prefersReducedMotion, useChromeTabs } from '../shared/lib/use-chrome-tabs'
 import { shellState } from '../shared/state/shell'
 import AnimatedNumber from '../shared/ui/AnimatedNumber.vue'
 import Icon from '../shared/ui/Icon.vue'
@@ -64,6 +66,7 @@ const confirmations = ref<ConfirmationRequest[]>([])
 const confirmation = computed(() => confirmations.value[0])
 let offConfirmations: (() => void) | undefined
 let offSnippets: (() => void) | undefined
+let offSettings: (() => void) | undefined
 
 function replyConfirmation(approved: boolean) {
   if (confirmation.value) {
@@ -73,6 +76,21 @@ function replyConfirmation(approved: boolean) {
 
 const galleryOpen = ref(false)
 const tabStrip = ref<HTMLElement>()
+const {
+  viewportRef: tabViewport,
+  tabWidth,
+  unfreeze: unfreezeTabs,
+  prepareClose: prepareTabClose,
+  onTabEnter,
+  onTabLeave,
+} = useChromeTabs({
+  count: () => tabs.value.length,
+  tabClass: 'canvas-tab',
+  maxWidth: 168,
+  minWidth: 44,
+  paddingLeft: 8,
+  paddingRight: 3,
+})
 
 const activeHasUnsaved = computed(() => isCanvasProjectDirty(active.value))
 
@@ -85,18 +103,11 @@ watch(restoring, (isRestoring) => {
 watch(
   activeId,
   () => {
-    const strip = tabStrip.value
-    const currentTab = strip?.querySelector<HTMLElement>('.canvas-tab.current')
-    if (!strip || !currentTab) {
-      return
-    }
-    const stripBounds = strip.getBoundingClientRect()
-    const tabBounds = currentTab.getBoundingClientRect()
-    if (tabBounds.left < stripBounds.left) {
-      strip.scrollLeft -= stripBounds.left - tabBounds.left + 8
-    } else if (tabBounds.right > stripBounds.right) {
-      strip.scrollLeft += tabBounds.right - stripBounds.right + 8
-    }
+    tabStrip.value?.querySelector<HTMLElement>('.canvas-tab.current')?.scrollIntoView({
+      block: 'nearest',
+      inline: 'nearest',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
   },
   { flush: 'post' },
 )
@@ -124,6 +135,8 @@ function saveProjectFile(saveAs = false) {
 }
 
 function closeProjectTab(tabId: string) {
+  const index = tabs.value.findIndex((tab) => tab.id === tabId)
+  prepareTabClose(index)
   void close(tabId).catch(reportError)
 }
 
@@ -158,6 +171,15 @@ onMounted(() => {
   offConfirmations = window.canvasApi.onConfirmations?.((requests) => {
     confirmations.value = requests
   })
+  offSettings = window.canvasApi.onSettingsChanged?.((next) => {
+    settingsState.settings = next
+  })
+  void window.canvasApi
+    .getSettings()
+    .then((settings) => {
+      settingsState.settings = settings
+    })
+    .catch(reportError)
   void refreshQuota().catch(reportError)
   window.addEventListener('focus', handleWindowFocus)
 })
@@ -165,6 +187,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   offSnippets?.()
   offConfirmations?.()
+  offSettings?.()
   window.removeEventListener('focus', handleWindowFocus)
 })
 </script>
@@ -213,58 +236,75 @@ onBeforeUnmount(() => {
           class="canvas-tab-bar"
           role="tablist"
           aria-label="打开的画布项目"
+          :style="{ '--tab-width': `${tabWidth}px` }"
+          @mouseleave="unfreezeTabs"
         >
           <div
-            ref="tabStrip"
-            class="canvas-tab-scroll"
-            @wheel="scrollTabs"
+            ref="tabViewport"
+            class="canvas-tab-viewport"
           >
             <div
-              v-for="tab in tabs"
-              :key="tab.id"
-              class="canvas-tab"
-              :class="{ current: activeId === tab.id }"
+              ref="tabStrip"
+              class="canvas-tab-scroll"
+              @wheel="scrollTabs"
             >
-              <button
-                class="canvas-tab-trigger"
-                type="button"
-                role="tab"
-                :aria-selected="activeId === tab.id"
-                :title="tab.name"
-                @click="activeId = tab.id"
+              <TransitionGroup
+                tag="div"
+                class="canvas-tab-track"
+                :css="false"
+                @enter="onTabEnter"
+                @leave="onTabLeave"
               >
-                <span
-                  v-if="isCanvasProjectDirty(tab)"
-                  class="canvas-tab-dirty"
-                  aria-label="未保存"
-                />
-                <span class="canvas-tab-title">{{ tab.name }}</span>
-              </button>
-              <button
-                class="canvas-tab-close"
-                type="button"
-                :aria-label="'关闭 ' + tab.name"
-                @click="closeProjectTab(tab.id)"
-              >
-                <Icon
-                  name="x"
-                  :size="11"
-                />
-              </button>
+                <div
+                  v-for="tab in tabs"
+                  :key="tab.id"
+                  class="canvas-tab"
+                  :class="{ current: activeId === tab.id }"
+                  @mousedown.middle.prevent
+                  @auxclick.middle.prevent="closeProjectTab(tab.id)"
+                >
+                  <button
+                    class="canvas-tab-trigger"
+                    type="button"
+                    role="tab"
+                    :aria-selected="activeId === tab.id"
+                    :title="tab.name"
+                    @click="activeId = tab.id"
+                  >
+                    <span
+                      v-if="isCanvasProjectDirty(tab)"
+                      class="canvas-tab-dirty"
+                      aria-label="未保存"
+                    />
+                    <span class="canvas-tab-title">{{ tab.name }}</span>
+                  </button>
+                  <button
+                    class="canvas-tab-close"
+                    type="button"
+                    :aria-label="'关闭 ' + tab.name"
+                    @click="closeProjectTab(tab.id)"
+                  >
+                    <Icon
+                      name="x"
+                      :size="11"
+                    />
+                  </button>
+                </div>
+              </TransitionGroup>
             </div>
+            <button
+              class="canvas-tab-add"
+              type="button"
+              title="新建画布 (Ctrl+N)"
+              aria-label="新建画布"
+              @click="create()"
+            >
+              <Icon
+                name="plus"
+                :size="14"
+              />
+            </button>
           </div>
-          <button
-            class="canvas-tab-add"
-            type="button"
-            title="新建画布 (Ctrl+N)"
-            aria-label="新建画布"
-            @click="create()"
-          >
-            <Icon
-              name="plus"
-              :size="14"
-            />
-          </button>
         </div>
       </div>
 
@@ -665,8 +705,10 @@ onBeforeUnmount(() => {
 }
 
 .chrome-btn.active {
-  border-color: var(--pink-line);
-  background: var(--pink-soft);
+  color: var(--text);
+}
+
+.chrome-btn.active .icon {
   color: var(--pink-deep);
 }
 
@@ -676,22 +718,36 @@ onBeforeUnmount(() => {
 
 .canvas-tab-bar {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 1 min(54vw, 680px);
+  align-items: center;
+  width: min(54vw, 680px);
+  min-width: 120px;
+  max-width: min(54vw, 680px);
+  padding: 3px;
+}
+
+.canvas-tab-viewport {
+  display: flex;
+  flex: 1 1 0;
   align-items: center;
   gap: 2px;
-  min-width: 96px;
-  max-width: min(40vw, 440px);
-  padding: 3px;
+  min-width: 0;
 }
 
 .canvas-tab-scroll {
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  gap: 2px;
   min-width: 0;
   overflow: auto hidden;
   scrollbar-width: none;
+}
+
+.canvas-tab-track {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
 }
 
 .canvas-tab-scroll::-webkit-scrollbar {
@@ -699,20 +755,28 @@ onBeforeUnmount(() => {
 }
 
 .canvas-tab {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 2px;
+  width: var(--tab-width, 168px);
   height: 24px;
-  max-width: 170px;
-  padding: 0 3px 0 8px;
+  padding: 0 6px 0 8px;
+  overflow: hidden;
   border-radius: 7px;
   color: var(--text2);
   font-size: 12px;
   transition:
+    width 200ms cubic-bezier(0.2, 0, 0, 1),
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+.canvas-tab.leaving {
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .canvas-tab:hover {
@@ -721,6 +785,7 @@ onBeforeUnmount(() => {
 }
 
 .canvas-tab.current {
+  padding-right: 3px;
   background: var(--bg);
   color: var(--text);
   font-weight: 600;
@@ -729,6 +794,7 @@ onBeforeUnmount(() => {
 
 .canvas-tab-trigger {
   display: inline-flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 5px;
   min-width: 0;
@@ -737,6 +803,7 @@ onBeforeUnmount(() => {
 }
 
 .canvas-tab-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -758,17 +825,25 @@ onBeforeUnmount(() => {
   height: 18px;
   border-radius: 5px;
   color: var(--muted);
-  opacity: 0;
   transition:
     opacity var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-slow) var(--bounce);
 }
 
-.canvas-tab:hover .canvas-tab-close,
-.canvas-tab.current .canvas-tab-close,
-.canvas-tab-close:focus-visible {
+.canvas-tab:not(.current) .canvas-tab-close {
+  position: absolute;
+  right: 3px;
+  background: color-mix(in srgb, var(--hover) 92%, var(--bg));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.canvas-tab:not(.current):hover .canvas-tab-close,
+.canvas-tab:not(.current) .canvas-tab-close:focus-visible {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .canvas-tab-close:hover {
@@ -786,12 +861,26 @@ onBeforeUnmount(() => {
   color: var(--text2);
   transition:
     background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-slow) var(--bounce);
 }
 
 .canvas-tab-add:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.canvas-tab-add:active,
+.canvas-tab-close:active {
+  transform: scale(var(--press-sm));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-tab,
+  .canvas-tab-add,
+  .canvas-tab-close {
+    transition: none;
+  }
 }
 
 .canvas-file-group {
@@ -914,10 +1003,6 @@ onBeforeUnmount(() => {
   color: var(--text);
 }
 
-.canvas-topbar button:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--pink-deep);
-}
-
 .window-actions .window-close:hover {
   background: var(--bad-soft);
   color: var(--bad);
@@ -939,7 +1024,9 @@ onBeforeUnmount(() => {
   }
 
   .canvas-tab-bar {
-    max-width: min(44vw, 300px);
+    flex-basis: min(50vw, 420px);
+    width: min(50vw, 420px);
+    max-width: min(50vw, 420px);
   }
 }
 </style>

@@ -184,9 +184,6 @@
 
 .composer.neg:focus-within {
   border-color: #ffc9c9;
-  box-shadow:
-    0 0 0 4px var(--bad-soft),
-    var(--shadow);
 }
 
 .link-btn {

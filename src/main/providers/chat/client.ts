@@ -2,7 +2,8 @@ import { authorizePaidOperation, operationSignal } from '../../infrastructure/op
 import { net } from 'electron'
 import { reportUsage } from '../../infrastructure/usage-context'
 import { readTokenUsage } from '../../../shared/statistics/model'
-import type { ReasoningEffort } from '../../../shared/settings/types'
+import { buildChatModelParams } from '../../../shared/settings/ai-capabilities'
+import type { AiModelOption, AiModelsResult, ReasoningEffort } from '../../../shared/settings/types'
 
 export interface ToolCall {
   id: string
@@ -38,8 +39,90 @@ export interface ChatOptions {
   onResponse?: () => void
 }
 
-const isDeepSeek = (baseUrl: string, model: string) =>
-  /deepseek/i.test(baseUrl) || /^deepseek/i.test(model)
+export function normalizeApiBaseUrl(baseUrl: string): string {
+  return baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/models$/i, '')
+}
+
+const NON_CHAT_MODEL =
+  /(?:^|[-_/])(embedding|embed|tts|whisper|dall-e|moderation|omni-moderation|realtime|transcribe|audio|imagen|veo|sora|babbage|davinci|rerank|text-similarity|aqa)(?:$|[-_/\d.])/i
+
+export async function fetchAvailableModels(provider: {
+  baseUrl: string
+  apiKey: string
+}): Promise<AiModelsResult> {
+  const base = normalizeApiBaseUrl(provider.baseUrl)
+  const apiKey = provider.apiKey.trim()
+  if (!base) {
+    throw new AiServiceError('请先填写 Base URL')
+  }
+  if (!apiKey) {
+    throw new AiServiceError('请先填写 API Key')
+  }
+  const url = `${base}/models`
+  try {
+    const protocol = new URL(url).protocol
+    if (protocol !== 'https:' && protocol !== 'http:') {
+      throw new Error('Unsupported protocol')
+    }
+  } catch {
+    throw new AiServiceError(`AI 服务地址无效，请检查 Base URL：${url}`)
+  }
+  const timeout = AbortSignal.timeout(15_000)
+  let res: Response
+  let text: string
+  try {
+    res = await net.fetch(url, {
+      method: 'GET',
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: timeout,
+    })
+    text = await res.text()
+  } catch (error) {
+    if (timeout.aborted) {
+      throw new AiServiceError('拉取模型列表超时，请检查网络或代理')
+    }
+    const raw = error instanceof Error ? error.message : String(error)
+    throw new AiServiceError(`无法拉取模型列表：${raw.slice(0, 120)}`)
+  }
+  if (!res.ok) {
+    throw httpError(res.status, serverDetail(text, apiKey))
+  }
+  let parsed: {
+    data?: { id?: string; owned_by?: string }[]
+    models?: { id?: string; name?: string }[]
+  }
+  try {
+    parsed = JSON.parse(text) as typeof parsed
+  } catch {
+    throw new AiServiceError('服务端返回的模型列表不是有效 JSON')
+  }
+  let rawItems: { id: string; ownedBy?: string }[] = []
+  if (Array.isArray(parsed.data)) {
+    rawItems = parsed.data.map((item) => ({ id: item?.id ?? '', ownedBy: item?.owned_by }))
+  } else if (Array.isArray(parsed.models)) {
+    rawItems = parsed.models.map((item) => ({
+      id: item?.id ?? item?.name ?? '',
+      ownedBy: undefined,
+    }))
+  }
+  const seen = new Set<string>()
+  const models: AiModelOption[] = []
+  for (const item of rawItems) {
+    const cleanId = item.id.trim().replace(/^models\//i, '')
+    if (!cleanId || seen.has(cleanId) || NON_CHAT_MODEL.test(cleanId)) {
+      continue
+    }
+    seen.add(cleanId)
+    models.push({ id: cleanId, ...(item.ownedBy ? { ownedBy: item.ownedBy } : {}) })
+  }
+  models.sort((left, right) => left.id.localeCompare(right.id))
+  return { models, source: 'remote' }
+}
 
 export type ChatPart =
   { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
@@ -63,26 +146,20 @@ export async function requestChat(
   if (!apiKey) {
     throw new Error('请先在「设置」中填写 AI 服务的 API Key')
   }
-  const url = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const url = `${normalizeApiBaseUrl(baseUrl)}/chat/completions`
   const thinkingOn = opts.thinking !== false && reasoningEffort !== 'off'
 
-  const body: Record<string, unknown> = { model, messages }
-  if (isDeepSeek(baseUrl, model)) {
-    body.thinking = { type: thinkingOn ? 'enabled' : 'disabled' }
-    if (thinkingOn) {
-      body.reasoning_effort = reasoningEffort
-    }
-    // 思考模式下 temperature 会被忽略，仅非思考模式传入
-    if (!thinkingOn) {
-      body.temperature = opts.temperature ?? 0.7
-    }
-  } else if (/^gpt-6-(sol|luna)(?:-|$)/i.test(model)) {
-    // These GPT-6 models support Chat Completions tools only without reasoning.
-    // https://developers.openai.com/api/docs/guides/latest-model
-    body.reasoning_effort = 'none'
-  } else if (!/^gpt-[56](?:[.-]|$)|^kimi-k/i.test(model)) {
-    // GPT reasoning and Kimi models restrict sampling parameters; use their defaults.
-    body.temperature = opts.temperature ?? 0.7
+  const body: Record<string, unknown> = {
+    model: model.trim().replace(/^models\//i, ''),
+    messages,
+    ...buildChatModelParams({
+      baseUrl,
+      model,
+      reasoningEffort,
+      temperature: opts.temperature,
+      thinking: opts.thinking,
+      hasTools: Boolean(opts.tools?.length),
+    }),
   }
   if (opts.tools?.length) {
     body.tools = opts.tools
@@ -354,7 +431,15 @@ async function requestOnce(
   if (!text.trim()) {
     throw paidChatError('AI 服务返回了空响应')
   }
-  let data: { choices?: { message?: ChatMessage }[]; usage?: unknown }
+  let data: {
+    choices?: {
+      message?: Omit<ChatMessage, 'content'> & {
+        content?: string | null | { type?: string; text?: string }[]
+        refusal?: string | null
+      }
+    }[]
+    usage?: unknown
+  }
   try {
     data = JSON.parse(text)
   } catch {
@@ -367,7 +452,17 @@ async function requestOnce(
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     throw paidChatError('AI 服务响应缺少有效消息')
   }
-  const out: ChatMessage = { role: 'assistant', content: msg.content ?? null }
+  let normalizedContent: string | null = null
+  if (typeof msg.content === 'string') {
+    normalizedContent = msg.content
+  } else if (Array.isArray(msg.content)) {
+    normalizedContent = msg.content
+      .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
+      .join('')
+  } else if (typeof msg.refusal === 'string' && msg.refusal.trim()) {
+    normalizedContent = msg.refusal.trim()
+  }
+  const out: ChatMessage = { role: 'assistant', content: normalizedContent }
   if (msg.reasoning_content) {
     out.reasoning_content = msg.reasoning_content
   }

@@ -19,6 +19,10 @@ export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   settingsState.settings = await window.api.saveSettings(patch)
 }
 
+export async function selectAiProfile(id: string): Promise<void> {
+  settingsState.settings = await window.api.selectAiProfile(id)
+}
+
 /* ---------- 版本检查 ---------- */
 
 /** 进度事件和 IPC 回包可能交错，只接受最新状态。 */

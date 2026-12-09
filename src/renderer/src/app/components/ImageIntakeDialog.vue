@@ -712,12 +712,6 @@ onBeforeUnmount(() => dialog.value?.close())
   transform: translateX(2px);
 }
 
-.intake-action:focus-visible {
-  outline: none;
-  border-color: var(--pink);
-  box-shadow: 0 0 0 3px var(--pink-soft);
-}
-
 .intake-action:disabled {
   cursor: not-allowed;
   color: var(--muted);
@@ -812,12 +806,6 @@ onBeforeUnmount(() => dialog.value?.close())
 
 .intake-footer .btn {
   flex-shrink: 0;
-}
-
-.intake-footer button:focus-visible,
-.intake-heading button:focus-visible,
-.intake-gallery-panel .btn:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--pink-deep);
 }
 
 @media (width <= 620px) {

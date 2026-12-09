@@ -60,8 +60,13 @@ function activate(item: CanvasMenuItem, event: Event) {
     return
   }
   if (!item.disabled && item.run) {
-    emit('close')
-    Promise.resolve().then(item.run).catch(reportError)
+    try {
+      Promise.resolve(item.run()).catch(reportError)
+    } catch (error) {
+      reportError(error)
+    } finally {
+      close()
+    }
   }
 }
 

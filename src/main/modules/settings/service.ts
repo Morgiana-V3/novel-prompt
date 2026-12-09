@@ -5,6 +5,7 @@ import {
 import { copyFileSync, existsSync, readFileSync, statSync } from 'node:fs'
 import type { Settings } from '../../../shared/settings/types'
 import { inferAiPreset } from '../../../shared/settings/ai-presets'
+import { normalizeAiProfiles } from '../../../shared/settings/ai-profiles'
 import { quarantine, writeFileAtomic } from '../../infrastructure/atomic-file'
 import { dataFile } from '../../infrastructure/paths'
 
@@ -81,14 +82,14 @@ export function getSettings(): Settings {
   ) {
     saved.model = DEFAULT_MODEL
   }
-  cache = {
+  cache = normalizeAiProfiles({
     ...DEFAULTS,
     ...saved,
     // Old manual spending preferences must never grant Agent spending permission.
     agentFreeOnly: saved.agentFreeOnly === false ? false : true,
     tagCompletionLimit: tagCompletionLimit(saved.tagCompletionLimit),
-  }
-  cache.aiPreset = saved.aiPreset ?? inferAiPreset(cache.baseUrl)
+  })
+  cache.aiPreset = cache.aiPreset ?? inferAiPreset(cache.baseUrl)
   if (restored) {
     try {
       writeFileAtomic(file, JSON.stringify(cache, null, 2))
@@ -100,9 +101,48 @@ export function getSettings(): Settings {
   return cache
 }
 
+const TOP_LEVEL_AI_FIELDS = [
+  'aiPreset',
+  'apiKey',
+  'baseUrl',
+  'model',
+  'reasoningEffort',
+  'visionModel',
+  'visionBaseUrl',
+  'visionApiKey',
+] as const
+
 export function saveSettings(patch: Partial<Settings>): Settings {
-  const nextSettings = { ...getSettings(), ...patch }
-  nextSettings.tagCompletionLimit = tagCompletionLimit(nextSettings.tagCompletionLimit)
+  const current = getSettings()
+  const merged: Settings = { ...current, ...patch }
+  const hasTopLevelAiPatch =
+    patch.aiProfiles === undefined &&
+    patch.activeAiProfileId === undefined &&
+    TOP_LEVEL_AI_FIELDS.some((key) => key in patch)
+  if (hasTopLevelAiPatch && Array.isArray(merged.aiProfiles) && merged.aiProfiles.length) {
+    const activeId = merged.activeAiProfileId ?? merged.aiProfiles[0]!.id
+    merged.aiProfiles = merged.aiProfiles.map((profile) =>
+      profile.id === activeId
+        ? {
+            ...profile,
+            ...(patch.aiPreset !== undefined ? { aiPreset: patch.aiPreset } : {}),
+            ...(patch.apiKey !== undefined ? { apiKey: patch.apiKey } : {}),
+            ...(patch.baseUrl !== undefined ? { baseUrl: patch.baseUrl } : {}),
+            ...(patch.model !== undefined ? { model: patch.model } : {}),
+            ...(patch.reasoningEffort !== undefined
+              ? { reasoningEffort: patch.reasoningEffort }
+              : {}),
+            ...(patch.visionModel !== undefined ? { visionModel: patch.visionModel } : {}),
+            ...(patch.visionBaseUrl !== undefined ? { visionBaseUrl: patch.visionBaseUrl } : {}),
+            ...(patch.visionApiKey !== undefined ? { visionApiKey: patch.visionApiKey } : {}),
+          }
+        : profile,
+    )
+  }
+  const nextSettings = normalizeAiProfiles({
+    ...merged,
+    tagCompletionLimit: tagCompletionLimit(merged.tagCompletionLimit),
+  })
   const file = dataFile('settings.json')
   // 保留上一份完好的设置作为备份，主文件意外损坏时可从这里恢复
   if (existsSync(file) && parseFile(file)) {
@@ -116,4 +156,14 @@ export function saveSettings(patch: Partial<Settings>): Settings {
   cache = nextSettings
   cacheMtime = mtimeOf(file)
   return cache
+}
+
+export function selectAiProfile(id: string): Settings {
+  const current = getSettings()
+  const profiles = current.aiProfiles ?? []
+  const target = profiles.find((profile) => profile.id === id)
+  if (!target) {
+    throw new Error('所选 AI 模型预设不存在')
+  }
+  return saveSettings({ activeAiProfileId: target.id })
 }

@@ -86,10 +86,6 @@ function onKey(event: KeyboardEvent) {
   transform: scale(0.995);
 }
 
-.adopt-choice:focus-visible {
-  box-shadow: var(--focus-ring);
-}
-
 .adopt-choice-head {
   display: flex;
   align-items: center;
@@ -106,12 +102,6 @@ function onKey(event: KeyboardEvent) {
 /* 已采纳：左侧一条绿色 + 右上角的勾，卡片本身保持白底 */
 .adopt-choice.selected {
   box-shadow: inset 3px 0 0 var(--ok);
-}
-
-.adopt-choice.selected:focus-visible {
-  box-shadow:
-    inset 3px 0 0 var(--ok),
-    var(--focus-ring);
 }
 
 .adopt-choice-check {

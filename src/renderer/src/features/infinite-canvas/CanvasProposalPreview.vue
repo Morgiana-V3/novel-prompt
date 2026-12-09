@@ -245,10 +245,6 @@ const removed = computed(
   justify-self: start;
 }
 
-.proposal-preview :is(button, summary):focus-visible {
-  box-shadow: 0 0 0 2px var(--pink-deep);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .proposal-chevron {
     transition: none;

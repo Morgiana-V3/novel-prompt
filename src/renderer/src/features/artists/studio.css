@@ -367,11 +367,6 @@
   outline: none;
 }
 
-.artist-generated:focus-visible {
-  outline: 2px solid var(--pink-deep);
-  outline-offset: -2px;
-}
-
 .artist-generated img {
   width: 100%;
   height: 100%;

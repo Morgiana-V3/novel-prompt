@@ -2,6 +2,7 @@
   --canvas-edge: 12px;
   --canvas-chrome-clearance: 52px;
   --canvas-gallery-width: 296px;
+  --canvas-left-offset: 0px;
   --canvas-ai-width: min(384px, 42vw);
   --canvas-surface-bg: color-mix(in srgb, var(--side) 92%, var(--line));
   --canvas-dock-bg: color-mix(in srgb, var(--bg) 90%, transparent);
@@ -24,19 +25,15 @@
   overflow: hidden;
 }
 
-.infinite-canvas.has-drawer .canvas-surface {
-  left: calc(var(--canvas-gallery-width) + var(--canvas-edge));
-}
-
-.infinite-canvas.has-ai-drawer .canvas-surface {
-  right: calc(var(--canvas-ai-width) + var(--canvas-edge));
+.infinite-canvas.has-drawer {
+  --canvas-left-offset: calc(var(--canvas-gallery-width) + var(--canvas-edge));
 }
 
 .canvas-viewport {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  cursor: grab;
+  cursor: default;
   touch-action: none;
   user-select: none;
   background-color: var(--canvas-surface-bg);
@@ -47,6 +44,10 @@
   );
 }
 
+.canvas-viewport.mode-pan {
+  cursor: grab;
+}
+
 .canvas-viewport.is-panning,
 .canvas-viewport.is-moving,
 .canvas-viewport.is-panning .canvas-image,
@@ -55,8 +56,18 @@
 }
 
 .canvas-viewport.is-wiring,
-.canvas-viewport.is-wiring .canvas-image {
+.canvas-viewport.is-wiring .canvas-image,
+.canvas-viewport.is-marquee {
   cursor: crosshair;
+}
+
+.canvas-marquee {
+  position: absolute;
+  z-index: 6;
+  border: 1.5px solid var(--pink-deep);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pink) 10%, transparent);
+  pointer-events: none;
 }
 
 .canvas-snap-guides {
@@ -341,7 +352,7 @@
   position: absolute;
   z-index: 4;
   top: 50%;
-  left: 14px;
+  left: calc(14px + var(--canvas-left-offset));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -353,6 +364,7 @@
   background: var(--canvas-dock-bg);
   box-shadow: var(--shadow-pop);
   backdrop-filter: blur(12px);
+  transition: left var(--dur-slow) var(--ease-glide);
 }
 
 .canvas-tool-btn {
@@ -487,6 +499,17 @@
 }
 
 /* ---------- 左侧停靠素材抽屉（滚动加载 + 可拖拽） ---------- */
+.canvas-gallery-spacer {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--canvas-left-offset);
+  background: transparent;
+  pointer-events: auto;
+}
+
 .canvas-gallery {
   position: absolute;
   z-index: 6;
@@ -497,12 +520,11 @@
   flex-direction: column;
   width: min(var(--canvas-gallery-width), calc(100% - 2 * var(--canvas-edge)));
   overflow: hidden;
-  border: 1px solid var(--canvas-dock-border);
+  border: 1px solid color-mix(in srgb, var(--line2) 92%, transparent);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--bg) 96%, transparent);
+  background: var(--bg);
   color: var(--text);
   box-shadow: var(--shadow-pop);
-  backdrop-filter: blur(14px);
 }
 
 .canvas-gallery-header,
@@ -712,7 +734,7 @@
   position: absolute;
   z-index: 4;
   bottom: var(--canvas-edge);
-  left: 14px;
+  left: calc(14px + var(--canvas-left-offset));
   display: flex;
   align-items: center;
   gap: 2px;
@@ -724,6 +746,7 @@
   color: var(--text2);
   box-shadow: var(--shadow-sm);
   backdrop-filter: blur(12px);
+  transition: left var(--dur-slow) var(--ease-glide);
 }
 
 .canvas-zoom button {
@@ -748,8 +771,8 @@
 }
 
 .canvas-zoom .canvas-zoom-value {
-  min-width: 44px;
-  padding: 0 4px;
+  min-width: 40px;
+  padding: 0 5px;
   color: var(--text);
   font-size: 11.5px;
   font-weight: 550;
@@ -813,10 +836,6 @@
   transform: scale(var(--press-sm));
 }
 
-.infinite-canvas :deep(button:focus-visible) {
-  box-shadow: inset 0 0 0 2px var(--pink-deep);
-}
-
 .canvas-viewport :deep(.canvas-target-located)::after {
   position: absolute;
   z-index: 3;
@@ -849,36 +868,64 @@
 /* ---------- 进出场过渡 ---------- */
 .canvas-drawer-enter-active,
 .canvas-drawer-leave-active {
-  transition:
-    transform var(--dur-slow) var(--ease-glide),
-    opacity var(--dur-base) var(--ease-out);
+  transition: transform var(--dur-slow) var(--ease-glide);
 }
 
 .canvas-drawer-enter-from,
 .canvas-drawer-leave-to {
-  opacity: 0;
-  transform: translateX(-14px);
+  transform: translateX(calc(-100% - var(--canvas-edge) - 16px));
 }
 
 .canvas-drawer-leave-active {
   pointer-events: none;
 }
 
-.canvas-ai-drawer-enter-active,
-.canvas-ai-drawer-leave-active {
-  transition:
-    transform var(--dur-slow) var(--ease-glide),
-    opacity var(--dur-base) var(--ease-out);
-}
-
-.canvas-ai-drawer-enter-from,
-.canvas-ai-drawer-leave-to {
-  opacity: 0;
-  transform: translateX(18px);
+.canvas-ai-drawer-enter-active {
+  animation: canvas-chat-open 280ms both;
 }
 
 .canvas-ai-drawer-leave-active {
   pointer-events: none;
+  transition:
+    transform 150ms var(--ease-in),
+    opacity 120ms var(--ease-in);
+}
+
+.canvas-ai-drawer-leave-to {
+  transform: scale(0.88, 0.84);
+  opacity: 0;
+}
+
+@keyframes canvas-chat-open {
+  0% {
+    opacity: 0;
+    transform: scale(0.78, 0.72);
+    animation-timing-function: var(--ease-out);
+  }
+
+  74% {
+    opacity: 1;
+    transform: scale(1.008, 1.004);
+    animation-timing-function: ease-in-out;
+  }
+
+  100% {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-tools,
+  .canvas-zoom,
+  .canvas-drawer-enter-active,
+  .canvas-drawer-leave-active,
+  .canvas-ai-drawer-leave-active {
+    transition: none;
+  }
+
+  .canvas-ai-drawer-enter-active {
+    animation: none;
+  }
 }
 
 .canvas-toolbar-enter-active,

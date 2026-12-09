@@ -133,6 +133,7 @@ export function startApplication(): void {
   const canvasEvents = new Set([
     'ai:step',
     'nai:step',
+    'settings:changed',
     'snippets:changed',
     'skills:changed',
     'gallery:changed',

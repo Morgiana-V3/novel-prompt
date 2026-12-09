@@ -270,10 +270,6 @@ defineExpose({ reset, zoomTo })
   outline: none;
 }
 
-.image-viewport:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--pink-line);
-}
-
 .image-stage {
   position: absolute;
   left: 0;

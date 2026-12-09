@@ -1,32 +1,47 @@
-export type AiPreset = 'deepseek' | 'openai' | 'qwen' | 'glm' | 'kimi' | 'custom'
+export type AiPreset =
+  'deepseek' | 'openai' | 'gemini' | 'grok' | 'qwen' | 'glm' | 'kimi' | 'custom'
 
-// Official Chat Completions base URLs, checked against vendor docs on 2026-11-02.
-// Image input support per model lives in ./vision.ts (checked 2026-11-04).
-// https://api-docs.deepseek.com/
-// https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-// https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope
-// https://docs.bigmodel.cn/cn/guide/develop/openai/introduction
-// https://platform.kimi.com/docs/get-api-key
+// Official OpenAI-compatible Chat Completions base URLs.
+// Image input support per model lives in ./vision.ts; reasoning adaptation lives in ./ai-capabilities.ts.
 export const AI_PRESETS = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-flash',
-    models: ['deepseek-flash', 'deepseek-v4-pro'],
+    models: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'],
   },
   {
     id: 'openai',
     label: 'GPT（OpenAI）',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-6-sol',
-    models: ['gpt-6-sol', 'gpt-6-luna', 'gpt-5.4'],
+    model: 'gpt-5.4',
+    models: ['gpt-5.4', 'gpt-5.2', 'gpt-5-mini', 'gpt-4.1', 'gpt-4o', 'o4-mini', 'o3'],
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini（Google）',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+    models: [
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-3-flash-preview',
+      'gemini-3.1-pro-preview',
+    ],
+  },
+  {
+    id: 'grok',
+    label: 'Grok（xAI）',
+    baseUrl: 'https://api.x.ai/v1',
+    model: 'grok-4',
+    models: ['grok-4', 'grok-4-fast-reasoning', 'grok-3', 'grok-3-mini'],
   },
   {
     id: 'qwen',
     label: '通义千问（百炼·北京）',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    // qwen3.5 以后的 Plus / Flash / Max 原生支持识图；旧别名 qwen-plus 未确认
     model: 'qwen3.7-plus',
     models: ['qwen3.7-plus', 'qwen3.8-flash', 'qwen3.8-max'],
   },
@@ -35,7 +50,6 @@ export const AI_PRESETS = [
     label: '智谱 GLM',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     model: 'glm-5.3',
-    // GLM-5.x 只接收文本；识图用 glm-5v-turbo
     models: ['glm-5.3', 'glm-5.2', 'glm-5v-turbo'],
   },
   {
@@ -49,9 +63,19 @@ export const AI_PRESETS = [
 ] as const
 
 export function inferAiPreset(baseUrl: string): AiPreset {
-  const normalized = baseUrl.trim().replace(/\/+$/, '').toLowerCase()
+  const normalized = baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .toLowerCase()
   if (normalized === 'https://api.deepseek.com' || normalized === 'https://api.deepseek.com/v1') {
     return 'deepseek'
+  }
+  if (normalized === 'https://api.x.ai' || normalized === 'https://api.x.ai/v1') {
+    return 'grok'
+  }
+  if (normalized.startsWith('https://generativelanguage.googleapis.com/')) {
+    return 'gemini'
   }
   return AI_PRESETS.find((preset) => preset.baseUrl.toLowerCase() === normalized)?.id ?? 'custom'
 }

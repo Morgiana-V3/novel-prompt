@@ -21,6 +21,7 @@ import { backupRegion, useMaskHistory } from '../history'
 
 import { promptState } from '../../prompts/public/draft'
 import { settingsState } from '../../settings/state'
+import AiModelPicker from '../../settings/AiModelPicker.vue'
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { NaiGenParams, NaiGenResult, NaiVersion } from '@shared/generation/types'
 import type { NaiImage } from '@shared/images/types'
@@ -1334,15 +1335,23 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                     </div>
                   </div>
                 </details>
-                <button
+                <div
                   v-if="!selectionOnly"
-                  class="btn primary"
-                  :title="`使用 ${settingsState.settings?.model || '设置中的模型'} 分析原图和有内容的批注（${analyzable.length}/${annotations.length}）`"
-                  :disabled="!editable || !analyzable.length"
-                  @click="analyzeRegions"
+                  class="row ip-analyze-bar"
                 >
-                  分析批注
-                </button>
+                  <AiModelPicker
+                    compact
+                    :disabled="running || analyzing"
+                  />
+                  <button
+                    class="btn primary"
+                    :title="`使用 ${settingsState.settings?.model || '设置中的模型'} 分析原图和有内容的批注（${analyzable.length}/${annotations.length}）`"
+                    :disabled="!editable || !analyzable.length"
+                    @click="analyzeRegions"
+                  >
+                    分析批注
+                  </button>
+                </div>
                 <button
                   v-if="analyzing"
                   class="btn ghost small"

@@ -324,7 +324,7 @@ onBeforeUnmount(() => {
 .canvas-minimap {
   position: absolute;
   z-index: 4;
-  left: 14px;
+  left: calc(14px + var(--canvas-left-offset, 0px));
   bottom: calc(var(--canvas-edge) + 42px);
   width: 248px;
   height: 156px;
@@ -336,6 +336,13 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(14px);
   transform-origin: bottom left;
   user-select: none;
+  transition: left var(--dur-slow) var(--ease-glide);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-minimap {
+    transition: none;
+  }
 }
 
 .minimap-surface {

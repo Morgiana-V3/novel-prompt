@@ -279,10 +279,6 @@ onBeforeUnmount(() => {
   color: var(--text);
 }
 
-.theme-select-compact:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--pink-deep);
-}
-
 .theme-select-compact:disabled {
   background: transparent;
 }

@@ -139,7 +139,7 @@ export async function chat(
       function: {
         name: 'read_skill_reference',
         description:
-          '按 Skill 入口条件读取本轮冻结参考资料。优先一次用 ids 批量读取所需文件，避免逐份调用；已读正文仍在当前上下文时不重复读取。id/ids 必须使用入口目录的完整标识。',
+          '按 Skill 入口条件读取本轮冻结参考资料。优先一次用 ids 批量读取所需文件，避免逐份调用；已读正文仍在当前上下文时不重复读取。至少提供 id 或 ids 之一，使用入口目录的完整标识。',
         parameters: {
           type: 'object',
           properties: {
@@ -152,7 +152,6 @@ export async function chat(
               description: '一次读取多份相关资料',
             },
           },
-          anyOf: [{ required: ['id'] }, { required: ['ids'] }],
           additionalProperties: false,
         },
       },

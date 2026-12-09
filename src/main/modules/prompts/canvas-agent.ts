@@ -292,7 +292,7 @@ function buildSystemPrompt(mode: 'chat' | 'edit', version: NaiVersion, skillText
   const editRules =
     mode === 'edit'
       ? `
-# 画布编辑规则（协助编辑模式）
+# 画布编辑建议
 - 调用 edit_canvas 可以提出新建工作流或修改现有节点、提示词、参数和连线的建议。用户需要点击「应用到画布」才会生效。以当前画布快照判断实际状态，历史建议可能尚未采纳。
 - 节点类型（kind）：
   - \`generate\`：统一生图节点（不连底图=文生图；连接 \`sourceImageId\` 或 \`img2img\` 连线=图生图；也可通过 \`preciseReferences\` 或 \`vibeReferences\` 接入精确参考或 Vibe Transfer）。
@@ -308,7 +308,7 @@ function buildSystemPrompt(mode: 'chat' | 'edit', version: NaiVersion, skillText
 - 如果用户只是提问或不需要改画布，直接文本回复即可，不要无故调用 \`edit_canvas\`。`
       : `
 # 只读对话模式
-- 当前处于「只读」模式，不可修改画布。请基于当前画布内容和用户 @ 引用的图片/节点给出清晰分析、参数诊断、提示词建议或工作流规划，并提醒如需直接落地修改可切换左下角「协助编辑」模式。`
+- 当前处于「只读」模式，不可修改画布。请基于当前画布内容和用户 @ 引用的图片/节点给出清晰分析、参数诊断、提示词建议或工作流规划。`
 
   return `${skillText}
 

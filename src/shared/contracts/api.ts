@@ -30,7 +30,12 @@ import type {
   AnalysisResult,
   InpaintDraft,
 } from '../prompts/types'
-import type { Settings, VisionTestResult } from '../settings/types'
+import type {
+  AiConnectionConfig,
+  AiModelsResult,
+  Settings,
+  VisionTestResult,
+} from '../settings/types'
 import type { VisionProvider } from '../settings/vision'
 import type { ReverseModel, ReverseResult, ReverseStatus } from '../reverse/types'
 import type {
@@ -101,6 +106,7 @@ export interface Api {
   onFrontendCancel: (cb: (id: string) => void) => () => void
   onGalleryChanged: (cb: () => void) => () => void
   onSkillsChanged: (cb: () => void) => () => void
+  onSettingsChanged: (cb: (settings: Settings) => void) => () => void
   /** Agent 改动收藏或提示词片段后通知界面刷新 */
   onFavoritesChanged: (cb: () => void) => () => void
   onSnippetsChanged: (cb: () => void) => () => void
@@ -204,8 +210,12 @@ export interface Api {
   analyze: (text: string) => Promise<AnalysisResult>
   getSettings: () => Promise<Settings>
   saveSettings: (patch: Partial<Settings>) => Promise<Settings>
+  selectAiProfile: (id: string) => Promise<Settings>
   /** 用填写中的接口发一张测试图，确认模型能否识图 */
   aiVisionTest: (provider: VisionProvider) => Promise<VisionTestResult>
+  aiTestConnection: (config: AiConnectionConfig) => Promise<void>
+  /** 拉取当前接口的官方可用模型列表 */
+  aiListModels: (provider: { baseUrl: string; apiKey: string }) => Promise<AiModelsResult>
   planInpaint: (req: AiInpaintRequest) => Promise<AiInpaintResult>
   cancelInpaintPlan: () => Promise<void>
   optimize: (req: AiOptimizeRequest, actionId?: string) => Promise<AiOptimizeResult>
@@ -259,6 +269,7 @@ export type CanvasWindowApi = Pick<
   | 'collectionsList'
   | 'copy'
   | 'getSettings'
+  | 'selectAiProfile'
   | 'naiCopyImage'
   | 'naiList'
   | 'naiReadImage'
@@ -279,6 +290,7 @@ export type CanvasWindowApi = Pick<
   | 'onGalleryChanged'
   | 'onNaiStep'
   | 'onSkillsChanged'
+  | 'onSettingsChanged'
   | 'onSnippetsChanged'
   | 'onTasks'
   | 'openWebUrl'
@@ -610,9 +622,21 @@ export interface IpcContract {
     args: Parameters<Api['saveSettings']>
     result: Awaited<ReturnType<Api['saveSettings']>>
   }
+  'settings:select-ai-profile': {
+    args: Parameters<Api['selectAiProfile']>
+    result: Awaited<ReturnType<Api['selectAiProfile']>>
+  }
   'ai:vision-test': {
     args: Parameters<Api['aiVisionTest']>
     result: Awaited<ReturnType<Api['aiVisionTest']>>
+  }
+  'ai:test-connection': {
+    args: Parameters<Api['aiTestConnection']>
+    result: Awaited<ReturnType<Api['aiTestConnection']>>
+  }
+  'ai:list-models': {
+    args: Parameters<Api['aiListModels']>
+    result: Awaited<ReturnType<Api['aiListModels']>>
   }
   'ai:inpaint-plan': {
     args: Parameters<Api['planInpaint']>
@@ -761,6 +785,7 @@ export interface AppEvents {
   'desktop:frontend-cancel': string
   'gallery:changed': null
   'skills:changed': null
+  'settings:changed': Settings
   'favorites:changed': null
   'snippets:changed': null
   'tasks:changed': TaskSnapshot

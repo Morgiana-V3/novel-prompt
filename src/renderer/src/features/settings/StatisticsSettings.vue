@@ -478,11 +478,6 @@ const features = computed(() => {
   opacity: 1;
 }
 
-.statistics-chart button:focus-visible {
-  outline: 2px solid var(--pink);
-  outline-offset: 2px;
-}
-
 .statistics-axis {
   display: flex;
   justify-content: space-between;

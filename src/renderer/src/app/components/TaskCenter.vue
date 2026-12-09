@@ -435,11 +435,6 @@ function closePanel() {
   transform: rotate(-90deg);
 }
 
-.task-trigger:focus-visible {
-  outline: 2px solid var(--pink);
-  outline-offset: 3px;
-}
-
 .task-batch-summary {
   font-size: 12px;
   color: var(--text2);

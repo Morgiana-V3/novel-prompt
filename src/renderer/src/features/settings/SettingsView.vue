@@ -10,7 +10,9 @@ import OperationGuide from './OperationGuide.vue'
 import { operationTopics } from './operation-guides'
 import StatisticsSettings from './StatisticsSettings.vue'
 import { AI_PRESETS, type AiPreset } from '@shared/settings/ai-presets'
-import { modelVision, VISION_SUGGESTIONS, visionProvider } from '@shared/settings/vision'
+import { aiProfileLabel, resolveAiProfiles } from '@shared/settings/ai-profiles'
+import { modelReasoningCapability } from '@shared/settings/ai-capabilities'
+import AiModelPicker from './AiModelPicker.vue'
 import UpdateSettings from './UpdateSettings.vue'
 import NotifySettings from './NotifySettings.vue'
 import PreviewSettings from './PreviewSettings.vue'
@@ -32,7 +34,7 @@ import Icon from '../../shared/ui/Icon.vue'
 import ThemeSelect from '../../shared/ui/ThemeSelect.vue'
 import SkillManager from '../skills/components/SkillManager.vue'
 
-import type { ReasoningEffort } from '@shared/settings/types'
+import type { AiModelProfile, ReasoningEffort, Settings } from '@shared/settings/types'
 
 const categories = [
   { id: 'tags', label: 'Tag 词库', icon: 'tag' },
@@ -120,6 +122,7 @@ function navigateCategory(event: KeyboardEvent, index: number, nested: boolean |
 const defaultMinPostCount = 10
 const defaultTranslateMinCount = 50
 const form = reactive({
+  profileName: '',
   aiPreset: 'custom' as AiPreset,
   apiKey: '',
   baseUrl: '',
@@ -136,7 +139,158 @@ const form = reactive({
   visionBaseUrl: '',
   visionApiKey: '',
 })
+const resolvedProfiles = computed(() => resolveAiProfiles(settingsState.settings))
+const aiProfiles = computed(() => resolvedProfiles.value.profiles)
+const activeProfileId = computed(() => resolvedProfiles.value.activeId)
+const editingProfileId = ref('')
+const creatingProfile = ref(false)
+const editingProfile = computed(() => {
+  if (creatingProfile.value) {
+    return null
+  }
+  return (
+    aiProfiles.value.find((item) => item.id === editingProfileId.value) ??
+    resolvedProfiles.value.active
+  )
+})
 const presetDrafts = new Map<AiPreset, { apiKey: string; baseUrl: string; model: string }>()
+function loadProfileIntoForm(profile: AiModelProfile | null) {
+  presetDrafts.clear()
+  if (!profile) {
+    Object.assign(form, {
+      profileName: '',
+      aiPreset: 'custom' as AiPreset,
+      apiKey: '',
+      baseUrl: '',
+      model: '',
+      reasoningEffort: 'low' as ReasoningEffort,
+      visionModel: '',
+      visionBaseUrl: '',
+      visionApiKey: '',
+    })
+    return
+  }
+  Object.assign(form, {
+    profileName: profile.name,
+    aiPreset: profile.aiPreset,
+    apiKey: profile.apiKey,
+    baseUrl: profile.baseUrl,
+    model: profile.model,
+    reasoningEffort: profile.reasoningEffort,
+    visionModel: profile.visionModel,
+    visionBaseUrl: profile.visionBaseUrl,
+    visionApiKey: profile.visionApiKey,
+  })
+}
+function selectProfileForEdit(profile: AiModelProfile) {
+  creatingProfile.value = false
+  editingProfileId.value = profile.id
+  loadProfileIntoForm(profile)
+}
+function startNewProfile() {
+  creatingProfile.value = true
+  loadProfileIntoForm(null)
+}
+function createProfileId(): string {
+  return `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+}
+function profileMatchesForm(profile: AiModelProfile | null): boolean {
+  if (!profile) {
+    return (
+      !form.profileName.trim() &&
+      !form.apiKey &&
+      !form.baseUrl.trim() &&
+      !form.model.trim() &&
+      !form.visionModel.trim() &&
+      !form.visionBaseUrl.trim() &&
+      !form.visionApiKey.trim()
+    )
+  }
+  return (
+    form.profileName === profile.name &&
+    form.aiPreset === profile.aiPreset &&
+    form.apiKey === profile.apiKey &&
+    form.baseUrl === profile.baseUrl &&
+    form.model === profile.model &&
+    form.reasoningEffort === profile.reasoningEffort &&
+    form.visionModel === profile.visionModel &&
+    form.visionBaseUrl === profile.visionBaseUrl &&
+    form.visionApiKey === profile.visionApiKey
+  )
+}
+async function deleteEditingProfile() {
+  const target = editingProfile.value
+  if (!target || creatingProfile.value || aiProfiles.value.length <= 1) {
+    return
+  }
+  const remaining = aiProfiles.value.filter((item) => item.id !== target.id)
+  const nextActiveId = activeProfileId.value === target.id ? remaining[0].id : activeProfileId.value
+  await saveSettings({
+    aiProfiles: remaining,
+    activeAiProfileId: nextActiveId,
+  })
+  const nextProfile = remaining.find((item) => item.id === nextActiveId) ?? remaining[0]
+  editingProfileId.value = nextProfile.id
+  loadProfileIntoForm(nextProfile)
+  toast(`已删除模型配置：${aiProfileLabel(target)}`)
+}
+const remoteModelsCache = new Map<string, string[]>()
+const remoteModels = ref<string[]>([])
+const loadingModels = ref(false)
+const modelListError = ref('')
+let modelFetchRunId = 0
+
+function remoteModelsKey() {
+  return `${form.baseUrl.trim().replace(/\/+$/, '')}|${form.apiKey.trim()}`
+}
+
+watch(
+  () => [form.baseUrl, form.apiKey],
+  () => {
+    modelFetchRunId++
+    loadingModels.value = false
+    const cached = remoteModelsCache.get(remoteModelsKey())
+    remoteModels.value = cached ?? []
+    modelListError.value = ''
+  },
+)
+
+async function fetchRemoteModels() {
+  const baseUrl = form.baseUrl.trim()
+  const apiKey = form.apiKey.trim()
+  if (!baseUrl || !apiKey) {
+    modelListError.value = '请先填写 Base URL 和 API Key 再获取模型列表'
+    return
+  }
+  const runId = ++modelFetchRunId
+  loadingModels.value = true
+  modelListError.value = ''
+  try {
+    const result = await window.api.aiListModels({ baseUrl, apiKey })
+    if (runId !== modelFetchRunId) {
+      return
+    }
+    const ids = result.models.map((item) => item.id)
+    remoteModelsCache.set(remoteModelsKey(), ids)
+    remoteModels.value = ids
+    if (!ids.length) {
+      modelListError.value = '接口返回了空模型列表，可手动输入模型 ID'
+      return
+    }
+    if (!form.model.trim()) {
+      form.model = ids[0]
+    }
+  } catch (error) {
+    if (runId === modelFetchRunId) {
+      modelListError.value = cleanErr(error)
+    }
+  } finally {
+    if (runId === modelFetchRunId) {
+      loadingModels.value = false
+    }
+  }
+}
+
 const modelSuggestions = computed(() => {
   if (form.aiPreset === 'custom') {
     return AI_PRESETS.filter((item) => item.models.length)
@@ -145,16 +299,24 @@ const modelSuggestions = computed(() => {
   return preset ? [preset] : []
 })
 const presetOptions = AI_PRESETS.map((preset) => ({ value: preset.id, label: preset.label }))
-/** 常用模型只是快捷填入：选中后写入模型输入框，自身始终显示占位文字 */
-const modelOptions = computed(() => [
-  { value: '', label: '常用模型', disabled: true },
-  ...modelSuggestions.value.flatMap((preset) =>
-    preset.models.map((model) => ({
-      value: model,
-      label: modelSuggestions.value.length > 1 ? `${preset.label} · ${model}` : model,
-    })),
-  ),
-])
+/** 优先显示从官方 /models 接口拉取的可用模型，未拉取时回退到内置常用模型 */
+const modelOptions = computed(() => {
+  if (remoteModels.value.length) {
+    return [
+      { value: '', label: `接口模型（${remoteModels.value.length}）`, disabled: true },
+      ...remoteModels.value.map((model) => ({ value: model, label: model })),
+    ]
+  }
+  return [
+    { value: '', label: '常用模型', disabled: true },
+    ...modelSuggestions.value.flatMap((preset) =>
+      preset.models.map((model) => ({
+        value: model,
+        label: modelSuggestions.value.length > 1 ? `${preset.label} · ${model}` : model,
+      })),
+    ),
+  ]
+})
 function chooseModel(model: string) {
   if (model) {
     form.model = model
@@ -178,99 +340,69 @@ function choosePreset(next: AiPreset) {
         })
   Object.assign(form, draft, { aiPreset: next })
 }
-/* ---------- 识图：图片精修的 AI 讨论和局部重绘方案需要看图 ---------- */
-const mainVision = computed(() => modelVision(form.model))
-const visionSuggestion = computed(() => VISION_SUGGESTIONS[form.aiPreset] ?? '')
-const visionDraft = computed(() => visionProvider(form))
-const visionNote = computed(() => {
-  const model = form.model.trim()
-  if (!model) {
-    return null
-  }
-  const routed = visionDraft.value
-    ? `带图片的请求将改用识图模型 ${visionDraft.value.model}。`
-    : '未配置识图模型时，这两项只能依据文字分析，回复中会注明没有看到图片。'
-  const switchTo =
-    visionSuggestion.value && visionSuggestion.value !== model
-      ? `可改用 ${visionSuggestion.value}，或在下方配置识图模型。`
-      : '可在下方配置识图模型。'
-  if (mainVision.value === 'yes') {
-    return {
-      tone: 'ok',
-      text: `${model} 支持识图，图片精修的 AI 讨论和局部重绘方案可以看图。`,
-    }
-  }
-  if (mainVision.value === 'no') {
-    return {
-      tone: visionDraft.value ? 'ok' : 'bad',
-      text: `${model} 不能识图，而图片精修的 AI 讨论和局部重绘方案需要看图。${visionDraft.value ? routed : switchTo + routed}`,
-    }
-  }
-  return {
-    tone: visionDraft.value ? 'ok' : 'alias',
-    text: `尚未确认 ${model} 能否识图，可点「测试识图」验证。${routed}`,
-  }
-})
-const visionTesting = ref(false)
-const visionResults = ref<{ ok: boolean; message: string }[]>([])
-let visionTestRunId = 0
-function invalidateVisionTest() {
-  visionTestRunId++
-  visionTesting.value = false
-  visionResults.value = []
+const testingConnection = ref(false)
+const connectionResult = ref<{ ok: boolean; message: string } | null>(null)
+let connectionRevision = 0
+
+function invalidateConnectionResult() {
+  connectionRevision++
+  connectionResult.value = null
 }
+
 watch(
   () => [
-    form.aiPreset,
+    editingProfileId.value,
+    creatingProfile.value,
     form.apiKey,
     form.baseUrl,
     form.model,
-    form.visionModel,
-    form.visionBaseUrl,
-    form.visionApiKey,
+    form.reasoningEffort,
   ],
-  invalidateVisionTest,
+  invalidateConnectionResult,
   { flush: 'sync' },
 )
-onBeforeUnmount(invalidateVisionTest)
-async function testVision() {
-  const runId = ++visionTestRunId
-  visionTesting.value = true
-  visionResults.value = []
+onBeforeUnmount(invalidateConnectionResult)
+
+async function testConnection() {
+  if (testingConnection.value) {
+    return
+  }
+  const revision = connectionRevision
+  const config = {
+    apiKey: form.apiKey.trim(),
+    baseUrl: form.baseUrl.trim(),
+    model: form.model.trim(),
+    reasoningEffort: form.reasoningEffort,
+  }
+  testingConnection.value = true
+  connectionResult.value = null
   try {
-    const targets = [
-      { apiKey: form.apiKey, baseUrl: form.baseUrl, model: form.model },
-      ...(visionDraft.value ? [{ ...visionDraft.value }] : []),
-    ]
-    for (const target of targets) {
-      const result = await window.api.aiVisionTest(target)
-      if (runId !== visionTestRunId) {
-        return
-      }
-      visionResults.value.push(result)
+    await window.api.aiTestConnection(config)
+    if (revision === connectionRevision) {
+      connectionResult.value = { ok: true, message: `${config.model} 接口测试成功` }
     }
   } catch (error) {
-    if (runId === visionTestRunId) {
-      visionResults.value.push({ ok: false, message: cleanErr(error) })
+    if (revision === connectionRevision) {
+      connectionResult.value = { ok: false, message: cleanErr(error) }
     }
   } finally {
-    if (runId === visionTestRunId) {
-      visionTesting.value = false
-    }
+    testingConnection.value = false
   }
 }
-const deepSeekProvider = computed(
-  () => /deepseek/i.test(form.baseUrl) || /^deepseek/i.test(form.model),
-)
-const editableKeys = Object.keys(form) as (keyof typeof form)[]
+const reasoningCap = computed(() => modelReasoningCapability(form.baseUrl, form.model))
+const nonAiKeys = [
+  'minPostCount',
+  'tagCompletionLimit',
+  'translateMinCount',
+  'naiToken',
+  'agentFreeOnly',
+  'mcpAllowAi',
+  'mcpAllowGenerate',
+] as const
 const skillManager = ref<InstanceType<typeof SkillManager>>()
 function prepareUpdate(): void {
   skillManager.value?.prepareUpdate()
-  if (
-    filled &&
-    settingsState.settings &&
-    editableKeys.some((key) => String(form[key]) !== String(settingsState.settings![key]))
-  ) {
+  if (filled && settingsState.settings && anyDirty.value) {
     throw new Error('设置有尚未保存的修改，请先保存设置再重启更新')
   }
 }
@@ -278,9 +410,13 @@ defineExpose({ prepareUpdate })
 const efforts: { v: ReasoningEffort; label: string }[] = [
   { v: 'off', label: '关闭' },
   { v: 'low', label: '低' },
+  { v: 'medium', label: '中' },
   { v: 'high', label: '高' },
   { v: 'max', label: '最高' },
 ]
+const visibleEfforts = computed(() =>
+  efforts.filter((item) => reasoningCap.value.options.includes(item.v)),
+)
 
 // Only copy editable scalar fields. Nested settings become Vue proxies and cannot cross IPC.
 // Refresh pristine fields while preserving drafts when another settings control saves.
@@ -291,12 +427,36 @@ watch(
     if (!settings) {
       return
     }
-    for (const key of editableKeys) {
+    for (const key of nonAiKeys) {
       if (!filled || (previous && form[key] === previous[key])) {
         Object.assign(form, { [key]: settings[key] })
       }
     }
-    filled = true
+    const nextResolved = resolveAiProfiles(settings)
+    if (!filled) {
+      editingProfileId.value = nextResolved.activeId
+      loadProfileIntoForm(nextResolved.active)
+      filled = true
+      return
+    }
+    if (creatingProfile.value) {
+      return
+    }
+    const prevResolved = previous ? resolveAiProfiles(previous) : null
+    const prevEditing =
+      prevResolved?.profiles.find((item) => item.id === editingProfileId.value) ??
+      prevResolved?.active ??
+      null
+    const wasPristine = profileMatchesForm(prevEditing)
+    const activeChanged = !!prevResolved && prevResolved.activeId !== nextResolved.activeId
+    const nextEditing =
+      nextResolved.profiles.find((item) => item.id === editingProfileId.value) ?? null
+    if (!nextEditing || (wasPristine && activeChanged)) {
+      editingProfileId.value = nextResolved.activeId
+      loadProfileIntoForm(nextResolved.active)
+    } else if (wasPristine) {
+      loadProfileIntoForm(nextEditing)
+    }
   },
   { immediate: true },
 )
@@ -357,25 +517,27 @@ async function setMcp(key: 'mcpAllowAi' | 'mcpAllowGenerate' | 'agentFreeOnly', 
 
 async function setEffort(effort: ReasoningEffort) {
   form.reasoningEffort = effort
-  await saveSettings({ reasoningEffort: effort })
+  if (creatingProfile.value || !editingProfile.value) {
+    return
+  }
+  const targetId = editingProfile.value.id
+  const nextProfiles = aiProfiles.value.map((item) =>
+    item.id === targetId ? { ...item, reasoningEffort: effort } : item,
+  )
+  await saveSettings({
+    aiProfiles: nextProfiles,
+    activeAiProfileId: activeProfileId.value,
+  })
   toast(`思考模式：${efforts.find((effortOption) => effortOption.v === effort)?.label}，已保存`)
 }
 
 /* Preserve drafts across both navigation levels and mark their categories. */
-const differs = (...keys: (keyof typeof form)[]) =>
+const differs = (...keys: (typeof nonAiKeys)[number][]) =>
   !!settingsState.settings &&
   keys.some((field) => String(form[field]) !== String(settingsState.settings![field]))
 const dirty = computed(() => ({
   data: differs('minPostCount', 'tagCompletionLimit'),
-  deepseek: differs(
-    'apiKey',
-    'baseUrl',
-    'model',
-    'aiPreset',
-    'visionModel',
-    'visionBaseUrl',
-    'visionApiKey',
-  ),
+  deepseek: !!settingsState.settings && !profileMatchesForm(editingProfile.value),
   nai: differs('naiToken'),
   translate: differs('translateMinCount'),
 }))
@@ -406,7 +568,8 @@ function minimumCount(value: number, fallback: number) {
 }
 async function saveCategory(id: 'ai' | 'tags' | 'nai' | 'all', silent = false, clearToken = false) {
   const submitted = { ...form }
-  const patch: Partial<typeof form> = {}
+  const patch: Partial<Settings> = {}
+  let savedProfileId = ''
   if (id === 'tags' || (id === 'all' && categoryDirty('tags'))) {
     patch.minPostCount = minimumCount(submitted.minPostCount, defaultMinPostCount)
     patch.translateMinCount = minimumCount(submitted.translateMinCount, defaultTranslateMinCount)
@@ -417,15 +580,33 @@ async function saveCategory(id: 'ai' | 'tags' | 'nai' | 'all', silent = false, c
     )
   }
   if (id === 'ai' || (id === 'all' && dirty.value.deepseek)) {
-    Object.assign(patch, {
-      apiKey: submitted.apiKey,
-      baseUrl: submitted.baseUrl,
-      model: submitted.model,
+    const baseUrl = submitted.baseUrl.trim()
+    const model = submitted.model.trim()
+    if (!baseUrl || !model) {
+      throw new Error('请先填写 Base URL 和模型名称')
+    }
+    const { profiles, activeId } = resolveAiProfiles(settingsState.settings)
+    const isCreating = creatingProfile.value
+    const nextProfile: AiModelProfile = {
+      id: isCreating ? createProfileId() : (editingProfile.value?.id ?? activeId),
+      name: submitted.profileName.trim(),
       aiPreset: submitted.aiPreset,
+      apiKey: submitted.apiKey,
+      baseUrl,
+      model,
+      reasoningEffort: submitted.reasoningEffort,
       visionModel: submitted.visionModel.trim(),
       visionBaseUrl: submitted.visionBaseUrl.trim(),
       visionApiKey: submitted.visionApiKey.trim(),
-    })
+    }
+    patch.aiProfiles = isCreating
+      ? [...profiles, nextProfile]
+      : profiles.map((item) => (item.id === nextProfile.id ? nextProfile : item))
+    const currentActive = profiles.find((item) => item.id === activeId)
+    const shouldActivate =
+      isCreating && (!currentActive || !currentActive.apiKey.trim() || !currentActive.model.trim())
+    patch.activeAiProfileId = shouldActivate ? nextProfile.id : activeId
+    savedProfileId = nextProfile.id
   }
   if (id === 'nai' || (id === 'all' && dirty.value.nai)) {
     patch.naiToken = clearToken ? '' : submitted.naiToken.trim()
@@ -434,9 +615,19 @@ async function saveCategory(id: 'ai' | 'tags' | 'nai' | 'all', silent = false, c
     return
   }
   await saveSettings(patch)
-  for (const key of editableKeys) {
+  for (const key of nonAiKeys) {
     if (key in patch && form[key] === submitted[key]) {
       Object.assign(form, { [key]: settingsState.settings![key] })
+    }
+  }
+  if (savedProfileId) {
+    creatingProfile.value = false
+    editingProfileId.value = savedProfileId
+    const saved = resolveAiProfiles(settingsState.settings).profiles.find(
+      (item) => item.id === savedProfileId,
+    )
+    if (saved) {
+      loadProfileIntoForm(saved)
     }
   }
   if (!silent) {
@@ -814,6 +1005,10 @@ async function translate() {
             </div>
           </div>
           <div class="row">
+            <AiModelPicker
+              :disabled="running"
+              :on-manage="() => selectService('ai')"
+            />
             <button
               class="btn primary"
               :disabled="running"
@@ -824,12 +1019,6 @@ async function translate() {
                 name="sparkle"
                 :size="16"
               />开始 AI 翻译
-            </button>
-            <button
-              class="btn ghost small"
-              @click="selectService('ai')"
-            >
-              配置 AI 服务
             </button>
           </div>
         </div>
@@ -941,8 +1130,48 @@ async function translate() {
                 <h2>模型接口</h2>
               </div>
             </div>
-            <div class="form-grid">
-              <div class="form-field full">
+            <div
+              class="ai-profile-strip"
+              role="tablist"
+              aria-label="已配置的 AI 模型预设"
+            >
+              <button
+                v-for="profile in aiProfiles"
+                :key="profile.id"
+                type="button"
+                role="tab"
+                class="ai-profile-chip"
+                :class="{
+                  selected: !creatingProfile && editingProfile?.id === profile.id,
+                }"
+                :aria-selected="!creatingProfile && editingProfile?.id === profile.id"
+                @click="selectProfileForEdit(profile)"
+              >
+                <span class="ai-profile-name">{{ aiProfileLabel(profile) }}</span>
+              </button>
+              <button
+                type="button"
+                class="ai-profile-add"
+                :class="{ selected: creatingProfile }"
+                @click="startNewProfile"
+              >
+                <Icon
+                  name="plus"
+                  :size="13"
+                />新增配置
+              </button>
+            </div>
+            <div class="form-grid ai-config-grid">
+              <div class="form-field">
+                <label for="ai-profile-name">配置名称</label>
+                <input
+                  id="ai-profile-name"
+                  v-model="form.profileName"
+                  class="input"
+                  placeholder="默认使用模型名"
+                />
+              </div>
+              <div class="form-field">
                 <label for="ai-preset">接口预设</label>
                 <ThemeSelect
                   id="ai-preset"
@@ -952,9 +1181,10 @@ async function translate() {
                   @update:model-value="choosePreset"
                 />
               </div>
-              <div class="form-field full">
-                <label>API Key</label>
+              <div class="form-field">
+                <label for="ai-api-key">API Key</label>
                 <input
+                  id="ai-api-key"
                   v-model="form.apiKey"
                   class="input"
                   type="password"
@@ -963,18 +1193,20 @@ async function translate() {
                 />
               </div>
               <div class="form-field">
-                <label>Base URL</label>
+                <label for="ai-base-url">Base URL</label>
                 <input
+                  id="ai-base-url"
                   v-model="form.baseUrl"
                   aria-label="AI Base URL"
                   class="input"
                   @input="form.aiPreset = 'custom'"
                 />
               </div>
-              <div class="form-field">
-                <label>模型</label>
+              <div class="form-field full">
+                <label for="ai-model">模型</label>
                 <div class="model-picker">
                   <input
+                    id="ai-model"
                     v-model="form.model"
                     aria-label="AI 模型名称"
                     placeholder="选择或输入模型 ID"
@@ -985,22 +1217,41 @@ async function translate() {
                     model-value=""
                     :options="modelOptions"
                     :disabled="modelOptions.length < 2"
-                    aria-label="常用模型"
+                    aria-label="选择模型"
                     @update:model-value="chooseModel"
                   />
+                  <button
+                    type="button"
+                    class="btn model-fetch-btn"
+                    :disabled="loadingModels || !form.baseUrl.trim() || !form.apiKey.trim()"
+                    title="请求当前接口的 /models 获取官方可用模型列表"
+                    @click="fetchRemoteModels"
+                  >
+                    <Icon
+                      name="refresh"
+                      :size="13"
+                      :class="{ 'spin-slow': loadingModels }"
+                    />{{ loadingModels ? '拉取中' : '获取模型' }}
+                  </button>
                 </div>
+                <small
+                  v-if="modelListError"
+                  class="model-fetch-status"
+                  role="alert"
+                  >{{ modelListError }}</small
+                >
               </div>
               <div
-                v-if="deepSeekProvider"
+                v-if="reasoningCap.supported"
                 class="form-field full"
               >
-                <label>DeepSeek 思考模式</label>
+                <label>{{ reasoningCap.label }}</label>
                 <div
                   v-seg-indicator
                   class="seg"
                 >
                   <button
-                    v-for="option in efforts"
+                    v-for="option in visibleEfforts"
                     :key="option.v"
                     :class="{ on: form.reasoningEffort === option.v }"
                     @click="setEffort(option.v)"
@@ -1009,52 +1260,45 @@ async function translate() {
                   </button>
                 </div>
               </div>
-              <p
-                v-if="visionNote"
-                :class="['form-field', 'full', 'vision-note', visionNote.tone]"
-                data-vision-note
+              <details
+                :key="editingProfile?.id"
+                class="vision-options"
               >
-                <Icon
-                  :name="visionNote.tone === 'ok' ? 'eye' : 'warn'"
-                  :size="14"
-                />
-                <span>{{ visionNote.text }}</span>
-              </p>
-              <div class="form-field full vision-head">
-                <label for="vision-model">识图模型（可选）</label>
-                <span class="muted small"
-                  >主模型不能识图时，带图片的请求改用它；只填模型 ID 时沿用上方的地址和 Key</span
-                >
-              </div>
-              <div class="form-field">
-                <input
-                  id="vision-model"
-                  v-model="form.visionModel"
-                  aria-label="识图模型名称"
-                  class="input"
-                  placeholder="输入识图模型 ID"
-                />
-              </div>
-              <div class="form-field">
-                <input
-                  v-model="form.visionBaseUrl"
-                  aria-label="识图模型 Base URL"
-                  class="input"
-                  placeholder="Base URL，留空则与上方相同"
-                />
-              </div>
-              <div class="form-field full">
-                <input
-                  v-model="form.visionApiKey"
-                  aria-label="识图模型 API Key"
-                  class="input"
-                  type="password"
-                  data-mcp-private
-                  placeholder="API Key，留空则与上方相同"
-                />
-              </div>
+                <summary>
+                  备用识图模型<span v-if="form.visionModel"> · {{ form.visionModel }}</span>
+                </summary>
+                <div class="form-grid">
+                  <div class="form-field">
+                    <input
+                      id="vision-model"
+                      v-model="form.visionModel"
+                      aria-label="识图模型名称"
+                      class="input"
+                      placeholder="输入识图模型 ID"
+                    />
+                  </div>
+                  <div class="form-field">
+                    <input
+                      v-model="form.visionBaseUrl"
+                      aria-label="识图模型 Base URL"
+                      class="input"
+                      placeholder="Base URL，留空则与上方相同"
+                    />
+                  </div>
+                  <div class="form-field full">
+                    <input
+                      v-model="form.visionApiKey"
+                      aria-label="识图模型 API Key"
+                      class="input"
+                      type="password"
+                      data-mcp-private
+                      placeholder="API Key，留空则与上方相同"
+                    />
+                  </div>
+                </div>
+              </details>
             </div>
-            <div class="row">
+            <div class="row ai-config-actions">
               <button
                 class="btn primary"
                 :disabled="!form.baseUrl.trim() || !form.model.trim()"
@@ -1067,14 +1311,28 @@ async function translate() {
               </button>
               <button
                 class="btn"
-                :disabled="!form.baseUrl.trim() || !form.model.trim()"
-                title="发一张测试图片，确认模型能否识图（会产生少量调用费用）"
-                @click="testVision"
+                :disabled="
+                  testingConnection ||
+                  !form.apiKey.trim() ||
+                  !form.baseUrl.trim() ||
+                  !form.model.trim()
+                "
+                @click="testConnection"
               >
                 <Icon
-                  name="eye"
+                  name="refresh"
                   :size="15"
-                />{{ visionTesting ? '测试中… 重新测试' : '测试识图' }}
+                />{{ testingConnection ? '测试中…' : '测试接口' }}
+              </button>
+              <button
+                v-if="!creatingProfile && aiProfiles.length > 1"
+                class="btn ghost ai-profile-delete"
+                @click="deleteEditingProfile().catch(reportError)"
+              >
+                <Icon
+                  name="trash"
+                  :size="14"
+                />删除配置
               </button>
               <span
                 v-if="dirty.deepseek"
@@ -1082,22 +1340,14 @@ async function translate() {
                 ><i></i>有未保存的修改</span
               >
             </div>
-            <ul
-              v-if="visionResults.length"
-              class="vision-results"
-              data-vision-results
+            <p
+              v-if="connectionResult"
+              class="connection-result"
+              :class="{ bad: !connectionResult.ok }"
+              role="status"
             >
-              <li
-                v-for="(item, index) in visionResults"
-                :key="index"
-                :class="item.ok ? 'ok' : 'bad'"
-              >
-                <Icon
-                  :name="item.ok ? 'check' : 'x'"
-                  :size="13"
-                />{{ item.message }}
-              </li>
-            </ul>
+              {{ connectionResult.message }}
+            </p>
           </div>
           <StatisticsSettings
             v-if="category === 'services' && service === 'ai'"
@@ -1181,13 +1431,6 @@ async function translate() {
 </template>
 
 <style scoped>
-#tag-download:focus {
-  border-radius: 8px;
-  box-shadow:
-    0 0 0 4px var(--pink-soft),
-    0 0 0 6px var(--pink-deep);
-}
-
 /*
  * 两栏：左侧设置导航（AI 服务的子项在其下方展开），右侧内容。
  * 导航与内容各自滚动，内容限宽居左，宽屏下不会拉成长行。
@@ -1459,66 +1702,143 @@ async function translate() {
   min-width: 0;
 }
 
+.ai-profile-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ai-profile-chip,
+.ai-profile-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--side);
+  color: var(--text2);
+  font-size: 12.5px;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.ai-profile-chip:hover,
+.ai-profile-add:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.ai-profile-chip.selected,
+.ai-profile-add.selected {
+  border-color: var(--pink-line);
+  background: var(--pink-soft);
+  color: var(--pink-deep);
+  font-weight: 550;
+}
+
+.ai-profile-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-profile-add {
+  background: transparent;
+  border-color: var(--line2);
+  border-style: dashed;
+}
+
+.ai-profile-delete {
+  color: var(--bad);
+}
+
+.ai-config-grid {
+  container-type: inline-size;
+}
+
+.ai-config-grid .input,
+.ai-config-grid .model-fetch-btn,
+.ai-config-actions .btn {
+  height: 36px;
+}
+
+.ai-config-actions .btn {
+  width: 92px;
+  padding-inline: 8px;
+  justify-content: center;
+}
+
 .model-picker input {
   flex: 1;
   min-width: 0;
 }
 
 .model-picker :deep(.model-suggestions) {
-  width: 120px;
+  width: clamp(120px, 28%, 240px);
   flex-shrink: 0;
 }
 
-.vision-note {
-  display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--alias);
-  background: var(--alias-soft);
-}
-
-.vision-note :deep(svg) {
+.model-fetch-btn {
   flex-shrink: 0;
-  margin-top: 3px;
+  white-space: nowrap;
 }
 
-.vision-note.ok {
-  color: var(--ok);
-  background: var(--ok-soft);
+.vision-options {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 
-.vision-note.bad {
-  color: var(--bad);
-  background: var(--bad-soft);
+.vision-options summary {
+  color: var(--text2);
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
-.vision-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 10px;
+.vision-options .form-grid {
+  margin-top: 10px;
 }
 
-.vision-results {
-  display: grid;
-  gap: 4px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
+.connection-result,
+.model-fetch-status {
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
-.vision-results .ok {
+.connection-result {
   color: var(--ok);
 }
 
-.vision-results .bad {
+.connection-result.bad,
+.model-fetch-status {
   color: var(--bad);
+}
+
+@container (width < 440px) {
+  .ai-config-grid > .form-field,
+  .vision-options .form-field {
+    grid-column: 1 / -1;
+  }
+
+  .model-picker {
+    flex-wrap: wrap;
+  }
+
+  .model-picker input {
+    flex-basis: 100%;
+  }
+
+  .model-picker :deep(.model-suggestions) {
+    flex: 1;
+  }
 }
 </style>

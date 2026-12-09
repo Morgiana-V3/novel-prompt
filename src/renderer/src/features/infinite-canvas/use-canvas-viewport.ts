@@ -1,5 +1,5 @@
 import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '@shared/canvas-project'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import type { CanvasAsset, CanvasImage, CanvasPoint, CanvasSession, CanvasBox } from './session'
 import { removeCanvasNode } from './operations'
 import { freePosition } from './layout'
@@ -7,30 +7,127 @@ import { snapMove, snapResize, type SnapLine } from './snapping'
 
 const GRID_STEP_PX = 24
 const VIEWPORT_PADDING_PX = 120
+const TOP_EDGE_INSET_PX = 46
+const AUTO_PAN_EDGE_PX = 48
+const AUTO_PAN_OUTWARD_PX = 8
+const AUTO_PAN_MIN_SPEED = 120
+const AUTO_PAN_MAX_SPEED = 640
+const LEFT_INSET_DURATION_MS = 280
+
+export type CanvasInteractionMode = 'select' | 'pan'
+
+export interface CanvasViewportOptions {
+  leftInset?: Readonly<Ref<number>>
+  rightInset?: Readonly<Ref<number>>
+}
+
+export interface MarqueeRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+interface DragExtrema {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+}
 
 interface CanvasGesture {
-  mode: 'pan' | 'move' | 'resize'
+  mode: 'pan' | 'move' | 'resize' | 'marquee'
   pointerId: number
   targets?: CanvasBox[]
   start: CanvasPoint
   origin: CanvasPoint
+  startCamera: CanvasPoint
+  extrema?: DragExtrema
+  hasAutoPanned?: boolean
   originSize?: { width: number; height: number }
   aspectRatio?: number
   minWidth?: number
   maxWidth?: number
   image?: CanvasBox
+  group?: { box: CanvasBox; origin: CanvasPoint }[]
+  marqueeBaseIds?: number[]
 }
 
-export function useCanvasViewport(getSession: () => CanvasSession) {
+function easeGlide(t: number) {
+  // Matches CSS --ease-glide: cubic-bezier(0.22, 1, 0.36, 1)
+  let u = t
+  for (let i = 0; i < 4; i++) {
+    const inv = 1 - u
+    const x = 3 * inv * inv * u * 0.22 + 3 * inv * u * u * 0.36 + u * u * u
+    const dx = 3 * inv * inv * 0.22 + 6 * inv * u * (0.36 - 0.22) + 3 * u * u * (1 - 0.36)
+    if (Math.abs(dx) < 1e-5) {
+      break
+    }
+    u = Math.max(0, Math.min(1, u - (x - t) / dx))
+  }
+  const inv = 1 - u
+  return 3 * inv * inv * u + 3 * inv * u * u + u * u * u
+}
+
+function edgeSpeed(penetration: number) {
+  const clamped = Math.max(0, Math.min(1, penetration))
+  return AUTO_PAN_MIN_SPEED + (AUTO_PAN_MAX_SPEED - AUTO_PAN_MIN_SPEED) * clamped * clamped
+}
+
+export function useCanvasViewport(
+  getSession: () => CanvasSession,
+  options?: CanvasViewportOptions,
+) {
   const viewport = ref<HTMLElement>()
   const size = reactive({ width: 0, height: 0 })
-  const gestureType = ref<'pan' | 'move' | 'resize'>()
+  const gestureType = ref<'pan' | 'move' | 'resize' | 'marquee'>()
+  const interactionMode = ref<CanvasInteractionMode>('pan')
+  const spacePressed = ref(false)
+  const effectiveMode = computed<CanvasInteractionMode>(() => {
+    if (!spacePressed.value) {
+      return interactionMode.value
+    }
+    return interactionMode.value === 'pan' ? 'select' : 'pan'
+  })
+  const selectedIds = ref<number[]>([])
+  const marqueeRect = ref<MarqueeRect | null>(null)
   let resizeObserver: ResizeObserver | undefined
   let gesture: CanvasGesture | undefined
   let pendingPoint: CanvasPoint | undefined
   let frame = 0
+  let autoPanFrame = 0
+  let autoPanLastAt = 0
+  let insetFrame = 0
   let freeDrag = false
   const worldGuides = ref<SnapLine[]>([])
+  const targetLeftInset = computed(() => {
+    const raw = options?.leftInset?.value ?? 0
+    if (raw <= 0) {
+      return 0
+    }
+    return size.width > 0 ? Math.min(raw, Math.max(0, size.width - 24)) : raw
+  })
+  const animatedLeftInset = ref(targetLeftInset.value)
+  watch(targetLeftInset, (next) => {
+    cancelAnimationFrame(insetFrame)
+    insetFrame = 0
+    const start = animatedLeftInset.value
+    if (
+      Math.abs(next - start) < 0.5 ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      animatedLeftInset.value = next
+      return
+    }
+    const startedAt = performance.now()
+    function tick(now: number) {
+      const progress = Math.min(1, (now - startedAt) / LEFT_INSET_DURATION_MS)
+      const eased = easeGlide(progress)
+      animatedLeftInset.value = start + (next - start) * eased
+      insetFrame = progress < 1 ? requestAnimationFrame(tick) : 0
+    }
+    insetFrame = requestAnimationFrame(tick)
+  })
   const snapGuides = computed(() =>
     worldGuides.value.map((line) => ({
       x1: line.x1 * zoom.value + origin.value.x,
@@ -43,13 +140,13 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
   const center = computed(() => ({ x: size.width / 2, y: size.height / 2 }))
   const zoom = computed(() => getSession().camera.zoom)
   const origin = computed(() => ({
-    x: center.value.x + getSession().camera.x,
+    x: center.value.x + animatedLeftInset.value + getSession().camera.x,
     y: center.value.y + getSession().camera.y,
   }))
   const visibleWorldViewport = computed(() => ({
-    x: -origin.value.x / zoom.value,
+    x: (animatedLeftInset.value - origin.value.x) / zoom.value,
     y: -origin.value.y / zoom.value,
-    width: size.width / zoom.value,
+    width: Math.max(0, size.width - animatedLeftInset.value) / zoom.value,
     height: size.height / zoom.value,
   }))
 
@@ -59,10 +156,16 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     flightFrame = 0
   }
 
+  function stopAutoPan() {
+    cancelAnimationFrame(autoPanFrame)
+    autoPanFrame = 0
+    autoPanLastAt = 0
+  }
+
   function centerOn(point: CanvasPoint, smooth = false) {
     cancelFlight()
     const camera = getSession().camera
-    const x = -point.x * zoom.value
+    const x = -point.x * zoom.value - animatedLeftInset.value / 2
     const y = -point.y * zoom.value
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return
@@ -190,7 +293,9 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
       bottom = Math.max(bottom, Math.min(Number.MAX_VALUE, image.y + image.height))
     }
     // Leave room for the viewport tools without consuming a narrow viewport.
-    const usableWidth = availableWidth - 2 * Math.min(64, availableWidth / 5)
+    const leftMargin = targetLeftInset.value
+    const spanWidth = Math.max(120, availableWidth - leftMargin)
+    const usableWidth = spanWidth - 2 * Math.min(64, spanWidth / 5)
     const usableHeight = size.height - 2 * Math.min(56, size.height / 5)
     const fitZoom = Math.min(1, usableWidth / (right - left), usableHeight / (bottom - top))
     if (!selection && fitZoom < MIN_CANVAS_ZOOM) {
@@ -198,13 +303,46 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     }
     const fitted = Math.max(MIN_CANVAS_ZOOM, fitZoom)
     camera.zoom = fitted
-    camera.x = (availableWidth - size.width) / 2 - (left / 2 + right / 2) * fitted
+    camera.x = (spanWidth - size.width) / 2 - (left / 2 + right / 2) * fitted
     camera.y = -(top / 2 + bottom / 2) * fitted
     return fitted === fitZoom
   }
 
+  function currentSelectionIds(): number[] {
+    if (selectedIds.value.length) {
+      return [...selectedIds.value]
+    }
+    const id = getSession().selectedId
+    return id === null ? [] : [id]
+  }
+
+  function setSelectionIds(ids: number[]) {
+    const unique = [...new Set(ids)]
+    selectedIds.value = unique
+    getSession().selectedId = unique.length === 1 ? unique[0] : null
+  }
+
+  function isSelected(id: number) {
+    if (selectedIds.value.length) {
+      return selectedIds.value.includes(id)
+    }
+    return getSession().selectedId === id
+  }
+
   function selectImage(image?: CanvasBox) {
-    getSession().selectedId = image?.id ?? null
+    if (image) {
+      setSelectionIds([image.id])
+    } else {
+      setSelectionIds([])
+    }
+  }
+
+  function toggleSelect(image: CanvasBox) {
+    const current = currentSelectionIds()
+    const next = current.includes(image.id)
+      ? current.filter((id) => id !== image.id)
+      : [...current, image.id]
+    setSelectionIds(next)
   }
 
   function addImage(asset: CanvasAsset, availableWidth = size.width, atPoint?: CanvasPoint) {
@@ -215,9 +353,10 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     const maxSide = 300
     const width = maxSide * Math.min(1, aspectRatio)
     const height = maxSide / Math.max(1, aspectRatio)
+    const leftMargin = targetLeftInset.value
     const x = atPoint
       ? atPoint.x - width / 2
-      : (availableWidth / 2 - origin.value.x) / zoom.value - width / 2
+      : ((leftMargin + availableWidth) / 2 - origin.value.x) / zoom.value - width / 2
     const y = atPoint
       ? atPoint.y - height / 2
       : (center.value.y - origin.value.y) / zoom.value - height / 2
@@ -240,9 +379,23 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   function removeSelected() {
     const session = getSession()
-    if (session.selectedId === null || !removeCanvasNode(session, session.selectedId)) {
+    const targets = currentSelectionIds()
+    if (!targets.length) {
       return
     }
+    let removed = false
+    const remaining: number[] = []
+    for (const id of targets) {
+      if (removeCanvasNode(session, id)) {
+        removed = true
+      } else {
+        remaining.push(id)
+      }
+    }
+    if (!removed) {
+      return
+    }
+    setSelectionIds(remaining)
     focusViewport()
   }
 
@@ -262,6 +415,20 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     })
   }
 
+  function createExtrema(point: CanvasPoint): DragExtrema {
+    return { minX: point.x, maxX: point.x, minY: point.y, maxY: point.y }
+  }
+
+  function updateExtrema(extrema: DragExtrema | undefined, point: CanvasPoint) {
+    if (!extrema) {
+      return
+    }
+    extrema.minX = Math.min(extrema.minX, point.x)
+    extrema.maxX = Math.max(extrema.maxX, point.x)
+    extrema.minY = Math.min(extrema.minY, point.y)
+    extrema.maxY = Math.max(extrema.maxY, point.y)
+  }
+
   function beginGesture(event: PointerEvent, image?: CanvasBox) {
     cancelFlight()
     if (!viewport.value || gesture || (event.button !== 0 && event.button !== 1)) {
@@ -271,20 +438,65 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     focusViewport()
     const start = localPoint(event)
     const session = getSession()
-    const movingImage = event.button === 0 ? image : undefined
-    const target = movingImage ?? session.camera
-    if (event.button === 0) {
-      selectImage(movingImage)
+    const startCamera = { x: session.camera.x, y: session.camera.y }
+    const panCanvas = event.button === 1 || (!image && effectiveMode.value === 'pan')
+    if (panCanvas) {
+      gesture = {
+        mode: 'pan',
+        pointerId: event.pointerId,
+        start,
+        origin: { ...startCamera },
+        startCamera,
+      }
+      gestureType.value = 'pan'
+      viewport.value.setPointerCapture(event.pointerId)
+      return
+    }
+    if (!image) {
+      const current = currentSelectionIds()
+      if (!event.shiftKey) {
+        selectImage()
+      }
+      gesture = {
+        mode: 'marquee',
+        pointerId: event.pointerId,
+        start,
+        origin: start,
+        startCamera,
+        extrema: createExtrema(start),
+        marqueeBaseIds: event.shiftKey ? current : [],
+      }
+      gestureType.value = 'marquee'
+      viewport.value.setPointerCapture(event.pointerId)
+      return
+    }
+    if (event.shiftKey) {
+      toggleSelect(image)
+      return
+    }
+    const activeIds = currentSelectionIds()
+    const allBoxes: CanvasBox[] = [...session.images, ...session.operations]
+    const movingGroup =
+      activeIds.length > 1 && activeIds.includes(image.id)
+        ? allBoxes
+            .filter((box) => activeIds.includes(box.id))
+            .map((box) => ({ box, origin: { x: box.x, y: box.y } }))
+        : undefined
+    if (!movingGroup) {
+      selectImage(image)
     }
     gesture = {
-      mode: movingImage ? 'move' : 'pan',
+      mode: 'move',
       pointerId: event.pointerId,
       start,
-      origin: { x: target.x, y: target.y },
-      image: movingImage,
-      targets: movingImage ? snapTargets(movingImage) : undefined,
+      origin: { x: image.x, y: image.y },
+      startCamera,
+      extrema: createExtrema(start),
+      image,
+      group: movingGroup,
+      targets: movingGroup ? undefined : snapTargets(image),
     }
-    gestureType.value = gesture.mode
+    gestureType.value = 'move'
     viewport.value.setPointerCapture(event.pointerId)
   }
 
@@ -304,11 +516,13 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     focusViewport()
     selectImage(box)
     const safeRatio = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1
+    const session = getSession()
     gesture = {
       mode: 'resize',
       pointerId: event.pointerId,
       start: localPoint(event),
       origin: { x: box.x, y: box.y },
+      startCamera: { x: session.camera.x, y: session.camera.y },
       originSize: { width: box.width, height: box.height },
       aspectRatio: safeRatio,
       minWidth,
@@ -320,15 +534,119 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     viewport.value.setPointerCapture(event.pointerId)
   }
 
-  function applyGesture(point: CanvasPoint) {
+  function computeEdgePanVelocity(point: CanvasPoint): CanvasPoint {
+    if (!gesture || !gesture.extrema || (gesture.mode !== 'move' && gesture.mode !== 'marquee')) {
+      return { x: 0, y: 0 }
+    }
+    const extrema = gesture.extrema
+    const leftBound = animatedLeftInset.value
+    const rawRight = options?.rightInset?.value ?? 0
+    const rightMargin = rawRight > 0 ? Math.min(rawRight, Math.round(size.width * 0.42) + 12) : 0
+    const rightBound = Math.max(leftBound + 120, size.width - rightMargin)
+    const topBound = Math.min(TOP_EDGE_INSET_PX, Math.max(0, size.height / 4))
+    const bottomBound = size.height
+
+    let vx = 0
+    let vy = 0
+
+    const penLeft = (leftBound + AUTO_PAN_EDGE_PX - point.x) / AUTO_PAN_EDGE_PX
+    const penRight = (point.x - (rightBound - AUTO_PAN_EDGE_PX)) / AUTO_PAN_EDGE_PX
+    if (penLeft > 0 && point.x <= extrema.maxX - AUTO_PAN_OUTWARD_PX) {
+      vx = edgeSpeed(penLeft)
+    } else if (penRight > 0 && point.x >= extrema.minX + AUTO_PAN_OUTWARD_PX) {
+      vx = -edgeSpeed(penRight)
+    }
+
+    const penTop = (topBound + AUTO_PAN_EDGE_PX - point.y) / AUTO_PAN_EDGE_PX
+    const penBottom = (point.y - (bottomBound - AUTO_PAN_EDGE_PX)) / AUTO_PAN_EDGE_PX
+    if (penTop > 0 && point.y <= extrema.maxY - AUTO_PAN_OUTWARD_PX) {
+      vy = edgeSpeed(penTop)
+    } else if (penBottom > 0 && point.y >= extrema.minY + AUTO_PAN_OUTWARD_PX) {
+      vy = -edgeSpeed(penBottom)
+    }
+
+    return { x: vx, y: vy }
+  }
+
+  function stepAutoPan(now: number) {
+    autoPanFrame = 0
+    if (!gesture || !pendingPoint) {
+      autoPanLastAt = 0
+      return
+    }
+    const velocity = computeEdgePanVelocity(pendingPoint)
+    if (!velocity.x && !velocity.y) {
+      autoPanLastAt = 0
+      return
+    }
+    const dt = autoPanLastAt ? Math.min(0.05, Math.max(0, (now - autoPanLastAt) / 1000)) : 1 / 60
+    autoPanLastAt = now
+    const panX = velocity.x * dt
+    const panY = velocity.y * dt
+    const camera = getSession().camera
+    camera.x += panX
+    camera.y += panY
+    if (gesture.mode === 'marquee') {
+      gesture.start = { x: gesture.start.x + panX, y: gesture.start.y + panY }
+    }
+    gesture.hasAutoPanned = true
+    applyGesture(pendingPoint, true)
+    autoPanFrame = requestAnimationFrame(stepAutoPan)
+  }
+
+  function ensureAutoPan(point: CanvasPoint) {
+    const velocity = computeEdgePanVelocity(point)
+    if (velocity.x || velocity.y) {
+      if (!autoPanFrame) {
+        autoPanLastAt = 0
+        autoPanFrame = requestAnimationFrame(stepAutoPan)
+      }
+    } else if (autoPanFrame) {
+      stopAutoPan()
+    }
+  }
+
+  function applyGesture(point: CanvasPoint, autoPanning = false) {
     if (!gesture) {
       return
     }
+    const session = getSession()
     const dx = point.x - gesture.start.x
     const dy = point.y - gesture.start.y
+    if (gesture.mode === 'marquee') {
+      if (!gesture.hasAutoPanned && Math.hypot(dx, dy) < 3) {
+        marqueeRect.value = null
+        return
+      }
+      const left = Math.min(gesture.start.x, point.x)
+      const top = Math.min(gesture.start.y, point.y)
+      const width = Math.abs(dx)
+      const height = Math.abs(dy)
+      marqueeRect.value = { left, top, width, height }
+      const hitIds: number[] = [...(gesture.marqueeBaseIds ?? [])]
+      for (const box of [...session.images, ...session.operations]) {
+        const bounds = getImageBounds(box)
+        const intersects =
+          bounds.left <= left + width &&
+          bounds.left + bounds.width >= left &&
+          bounds.top <= top + height &&
+          bounds.top + bounds.height >= top
+        if (intersects) {
+          hitIds.push(box.id)
+        }
+      }
+      setSelectionIds(hitIds)
+      return
+    }
     const moving = gesture.image
-    if (moving && Math.hypot(dx, dy) < 3) {
-      Object.assign(moving, gesture.origin, gesture.originSize)
+    if (moving && !gesture.hasAutoPanned && Math.hypot(dx, dy) < 3) {
+      if (gesture.group) {
+        for (const item of gesture.group) {
+          Object.assign(item.box, item.origin)
+        }
+      } else {
+        Object.assign(moving, gesture.origin, gesture.originSize)
+      }
       worldGuides.value = []
       return
     }
@@ -354,19 +672,34 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
       worldGuides.value = snapped.lines
       return
     }
+    const camDx = session.camera.x - gesture.startCamera.x
+    const camDy = session.camera.y - gesture.startCamera.y
+    if (gesture.group) {
+      const worldDx = (dx - camDx) / zoom.value
+      const worldDy = (dy - camDy) / zoom.value
+      for (const item of gesture.group) {
+        item.box.x = item.origin.x + worldDx
+        item.box.y = item.origin.y + worldDy
+      }
+      worldGuides.value = []
+      return
+    }
     if (moving) {
       const box = {
-        x: gesture.origin.x + dx / zoom.value,
-        y: gesture.origin.y + dy / zoom.value,
+        x: gesture.origin.x + (dx - camDx) / zoom.value,
+        y: gesture.origin.y + (dy - camDy) / zoom.value,
         width: moving.width,
         height: moving.height,
       }
-      const snapped = snapMove(box, freeDrag ? [] : (gesture.targets ?? []), zoom.value)
+      const snapped =
+        freeDrag || autoPanning
+          ? { position: { x: box.x, y: box.y }, lines: [] }
+          : snapMove(box, gesture.targets ?? [], zoom.value)
       Object.assign(moving, snapped.position)
       worldGuides.value = snapped.lines
       return
     }
-    Object.assign(getSession().camera, { x: gesture.origin.x + dx, y: gesture.origin.y + dy })
+    Object.assign(session.camera, { x: gesture.origin.x + dx, y: gesture.origin.y + dy })
   }
 
   function trackGesture(event: PointerEvent) {
@@ -375,11 +708,15 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     }
     freeDrag = event.altKey
     pendingPoint = localPoint(event)
+    updateExtrema(gesture.extrema, pendingPoint)
+    if (gesture.mode === 'move' || gesture.mode === 'marquee') {
+      ensureAutoPan(pendingPoint)
+    }
     if (!frame) {
       frame = requestAnimationFrame(() => {
         frame = 0
         if (pendingPoint) {
-          applyGesture(pendingPoint)
+          applyGesture(pendingPoint, Boolean(autoPanFrame))
         }
       })
     }
@@ -387,8 +724,10 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   function clearGesture() {
     const pointerId = gesture?.pointerId
+    stopAutoPan()
     gesture = undefined
     gestureType.value = undefined
+    marqueeRect.value = null
     worldGuides.value = []
     freeDrag = false
     pendingPoint = undefined
@@ -403,6 +742,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   function finishGesture(event: PointerEvent) {
     if (gesture?.pointerId === event.pointerId) {
+      stopAutoPan()
       freeDrag = event.altKey
       applyGesture(localPoint(event))
       clearGesture()
@@ -411,8 +751,18 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   function cancelGesture(event?: PointerEvent) {
     if (gesture && (!event || event.pointerId === gesture.pointerId)) {
-      if (gesture.mode === 'resize' && gesture.image && gesture.originSize) {
+      stopAutoPan()
+      if (gesture.hasAutoPanned) {
+        Object.assign(getSession().camera, gesture.startCamera)
+      }
+      if (gesture.mode === 'marquee') {
+        setSelectionIds(gesture.marqueeBaseIds ?? [])
+      } else if (gesture.mode === 'resize' && gesture.image && gesture.originSize) {
         Object.assign(gesture.image, gesture.originSize)
+      } else if (gesture.group) {
+        for (const item of gesture.group) {
+          Object.assign(item.box, item.origin)
+        }
       } else {
         Object.assign(gesture.image ?? getSession().camera, gesture.origin)
       }
@@ -428,6 +778,24 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
       freeDrag = event.type === 'keydown'
       applyGesture(pendingPoint)
     }
+    if (event.code === 'Space') {
+      const target = event.target instanceof Element ? event.target : null
+      const editable = target?.closest(
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+      )
+      if (event.type === 'keydown' && !editable) {
+        if (target === viewport.value || target === document.body) {
+          event.preventDefault()
+        }
+        spacePressed.value = true
+      } else if (event.type === 'keyup') {
+        spacePressed.value = false
+      }
+    }
+  }
+
+  function resetModifiers() {
+    spacePressed.value = false
   }
 
   onMounted(() => {
@@ -436,6 +804,7 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     }
     window.addEventListener('keydown', changeSnapModifier)
     window.addEventListener('keyup', changeSnapModifier)
+    window.addEventListener('blur', resetModifiers)
     size.width = viewport.value.clientWidth
     size.height = viewport.value.clientHeight
     resizeObserver = new ResizeObserver(([entry]) => {
@@ -448,9 +817,12 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
 
   onBeforeUnmount(() => {
     cancelFlight()
+    cancelAnimationFrame(insetFrame)
+    insetFrame = 0
     clearGesture()
     window.removeEventListener('keydown', changeSnapModifier)
     window.removeEventListener('keyup', changeSnapModifier)
+    window.removeEventListener('blur', resetModifiers)
     resizeObserver?.disconnect()
   })
 
@@ -466,6 +838,13 @@ export function useCanvasViewport(getSession: () => CanvasSession) {
     worldPoint,
     getImageBounds,
     gestureType,
+    interactionMode,
+    effectiveMode,
+    spacePressed,
+    selectedIds,
+    marqueeRect,
+    isSelected,
+    setSelectionIds,
     focusViewport,
     setZoom,
     zoomBy,

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, useId, wat
 import {
   MAX_CANVAS_AI_REFERENCES,
   canvasAiRecentReferences,
+  type CanvasAiMode,
   type CanvasAiEdit,
   type CanvasAiAttachment,
   type CanvasAiNodeReference,
@@ -13,6 +14,7 @@ import { assertCanvasProposalTargets, scopeCanvasAiEditGuard } from './canvas-ai
 import type { SkillConfigItem } from '@shared/skills/types'
 import { modelVision, visionProvider } from '@shared/settings/vision'
 import { settingsState } from '../settings/state'
+import AiModelPicker from '../settings/AiModelPicker.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import { snapshotVibeSource } from './canvas-reference-bindings'
 import { canvasMaskPreviews } from './canvas-mask-preview'
@@ -37,7 +39,23 @@ import {
   type CanvasChatMessage,
   type CanvasChatReference,
   type CanvasConversation,
+  type CanvasDraftPart,
 } from './canvas-ai-chat'
+import {
+  captureEditorRange,
+  createInlineChipElement,
+  detectInlineTrigger,
+  insertChipIntoEditor,
+  insertPlainTextIntoEditor,
+  placeCaretAfter,
+  placeCaretAtEnd,
+  readPartsFromEditor,
+  referenceKey,
+  renderPartsToEditor,
+  serializeDraftParts,
+  type InlineChipMeta,
+  type InlineTriggerMatch,
+} from './canvas-ai-composer'
 import { canvasFileAccept, useCanvasChatFiles } from './use-canvas-chat-files'
 import { allOperationOutputs } from './session'
 import type { OperationDialogTab } from './CanvasOperationDialog.vue'
@@ -65,9 +83,7 @@ type CanvasRefItem =
       operation: CanvasOperation
     }
 
-type Picker =
-  | { kind: 'mention' | 'skill-slash'; query: string; start: number; end: number }
-  | { kind: 'search' | 'skill-search'; query: string }
+type Picker = InlineTriggerMatch | { kind: 'search' | 'skill-search'; query: string }
 
 const MAX_SELECTED_SKILLS = 6
 const skillScopes = {
@@ -110,7 +126,72 @@ const conversation = computed(
   () => conversations.value.find((entry) => entry.id === activeId.value) ?? conversations.value[0],
 )
 const { fileInput, dragging, pickFiles, pasteFiles, dragEnter, dragOver, dragLeave, dropFiles } =
-  useCanvasChatFiles(conversation)
+  useCanvasChatFiles(conversation, insertFileChip)
+const previewImage = ref<{ url: string; label: string } | null>(null)
+const hoverPreview = ref<{
+  url: string
+  label: string
+  x: number
+  y: number
+  attachment?: CanvasAiAttachment
+  chipEl?: HTMLElement
+} | null>(null)
+let hoverPreviewTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearHoverPreviewTimer() {
+  if (hoverPreviewTimer !== undefined) {
+    clearTimeout(hoverPreviewTimer)
+    hoverPreviewTimer = undefined
+  }
+}
+
+function showHoverPreview(
+  anchor: HTMLElement,
+  url: string,
+  label: string,
+  attachment?: CanvasAiAttachment,
+  chipEl?: HTMLElement,
+) {
+  clearHoverPreviewTimer()
+  const rect = anchor.getBoundingClientRect()
+  const maxWidth = 228
+  const x = Math.max(
+    maxWidth / 2 + 10,
+    Math.min(innerWidth - maxWidth / 2 - 10, rect.left + rect.width / 2),
+  )
+  const y = Math.max(12, rect.top - 8)
+  hoverPreview.value = { url, label, x, y, attachment, chipEl }
+}
+
+function scheduleHideHoverPreview() {
+  clearHoverPreviewTimer()
+  hoverPreviewTimer = setTimeout(() => {
+    hoverPreview.value = null
+  }, 140)
+}
+
+function hideHoverPreviewNow() {
+  clearHoverPreviewTimer()
+  hoverPreview.value = null
+}
+
+function openHoverPreviewImage() {
+  const current = hoverPreview.value
+  if (!current) {
+    return
+  }
+  hideHoverPreviewNow()
+  openPreviewImage(current.url, current.label)
+}
+
+function pinHoverPreviewAttachment() {
+  const current = hoverPreview.value
+  if (!current?.attachment) {
+    return
+  }
+  hideHoverPreviewNow()
+  useAttachment(current.attachment, current.chipEl).catch(() => {})
+}
 const historyOpen = ref(false)
 const picker = ref<Picker | null>(null)
 const skills = ref<SkillConfigItem[]>([])
@@ -147,10 +228,35 @@ async function loadSkills() {
 const highlight = ref(0)
 const panelRef = ref<HTMLElement>()
 const messagesRef = ref<HTMLElement>()
-const composerRef = ref<HTMLTextAreaElement>()
+const composerRef = ref<HTMLElement>()
 const searchInputRef = ref<HTMLInputElement>()
 const listboxId = useId()
 const historyId = useId()
+let savedRange: Range | null = null
+let lastDomSignature = ''
+
+function draftSignature(thread: CanvasConversation): string {
+  return JSON.stringify([
+    thread.id,
+    thread.draftParts,
+    thread.draft,
+    thread.explicitRefs.map(referenceKey),
+    thread.selectedSkillIds,
+    thread.attachments.map((file) =>
+      file.kind === 'image' ? ['img', file.imageName] : ['doc', file.label, file.text.length],
+    ),
+  ])
+}
+
+const currentDraftSignature = computed(() => draftSignature(conversation.value))
+
+const isEditorEmpty = computed(
+  () =>
+    !conversation.value.draft &&
+    !conversation.value.explicitRefs.length &&
+    !conversation.value.selectedSkillIds.length &&
+    !conversation.value.attachments.length,
+)
 
 const configuredModel = computed(() => {
   const settings = settingsState.settings
@@ -235,10 +341,6 @@ function referenceSendable(reference: CanvasAiNodeReference) {
   return itemsById.value.has(reference.id) && referenceAvailable(reference)
 }
 
-function referenceKey(reference: CanvasAiNodeReference) {
-  return JSON.stringify([reference.id, reference.outputId, reference.sourceId])
-}
-
 const explicitRefs = computed(() => conversation.value.explicitRefs)
 const canAttach = computed(
   () =>
@@ -266,7 +368,7 @@ const textOnlyImages = computed(() => {
   }
   return (
     conversation.value.attachments.some((file) => file.kind === 'image') ||
-    [...explicitRefs.value, ...implicitRefs.value].some(
+    explicitRefs.value.some(
       (entry) =>
         entry.sourceId !== undefined ||
         entry.outputId !== undefined ||
@@ -322,6 +424,46 @@ function previewUrlFor(item: CanvasRefItem): string | undefined {
   return preview?.state === 'ready' ? preview.url : undefined
 }
 
+function referencePreviewUrl(reference: CanvasAiNodeReference): string | undefined {
+  const item = itemsById.value.get(reference.id)
+  if (item?.kind === 'image') {
+    return previewUrlFor(item)
+  }
+  if (item?.kind === 'operation' && reference.outputId) {
+    const output = allOperationOutputs(props.session, item.operation).find(
+      (entry) => entry.id === reference.outputId,
+    )
+    const preview = output && props.imagePreview(output.asset)
+    return preview?.state === 'ready' ? preview.url : undefined
+  }
+  if (reference.sourceId !== undefined) {
+    const source = itemsById.value.get(reference.sourceId)
+    if (source?.kind === 'image') {
+      return previewUrlFor(source)
+    }
+  }
+  return undefined
+}
+
+function extraSentReferences(message: CanvasChatMessage): CanvasChatReference[] {
+  if (!message.references?.length) {
+    return []
+  }
+  if (!message.parts?.length) {
+    return message.references
+  }
+  const inlineKeys = new Set(
+    message.parts
+      .filter((part): part is Extract<CanvasDraftPart, { kind: 'ref' }> => part.kind === 'ref')
+      .map((part) => referenceKey(part.reference)),
+  )
+  return message.references.filter((reference) => !inlineKeys.has(referenceKey(reference)))
+}
+
+function openPreviewImage(url: string, label: string) {
+  previewImage.value = { url, label }
+}
+
 async function revealMessages() {
   await nextTick()
   if (messagesRef.value) {
@@ -330,19 +472,148 @@ async function revealMessages() {
 }
 
 function focusInput() {
-  if (composerRef.value?.disabled) {
-    panelRef.value?.focus({ preventScroll: true })
+  const editor = composerRef.value
+  if (editor) {
+    editor.focus({ preventScroll: true })
   } else {
-    ;(composerRef.value ?? panelRef.value)?.focus({ preventScroll: true })
+    panelRef.value?.focus({ preventScroll: true })
   }
   revealMessages().catch(() => {})
+}
+
+function resolveChipMeta(part: Exclude<CanvasDraftPart, { kind: 'text' }>): InlineChipMeta {
+  if (part.kind === 'skill') {
+    const skill = skills.value.find((entry) => entry.id === part.skillId)
+    return {
+      label: skill?.name ?? part.name,
+      icon: 'skill',
+    }
+  }
+  if (part.kind === 'file') {
+    return {
+      label: part.attachment.label,
+      icon: part.attachment.kind === 'image' ? 'image' : 'file',
+      previewUrl:
+        part.attachment.kind === 'image' ? `np-img://img/${part.attachment.imageName}` : undefined,
+      canPinToCanvas: part.attachment.kind === 'image',
+    }
+  }
+  const item = itemsById.value.get(part.reference.id)
+  return {
+    label: part.reference.title,
+    icon: item?.icon ?? 'image',
+    missing: !referenceSendable(part.reference),
+  }
+}
+
+function fallbackDraftParts(thread: CanvasConversation): CanvasDraftPart[] {
+  if (Array.isArray(thread.draftParts) && thread.draftParts.length) {
+    return thread.draftParts
+  }
+  const parts: CanvasDraftPart[] = []
+  for (const attachment of thread.attachments) {
+    parts.push({ kind: 'file', attachment })
+    parts.push({ kind: 'text', text: ' ' })
+  }
+  for (const id of thread.selectedSkillIds) {
+    const skill = skills.value.find((entry) => entry.id === id)
+    parts.push({ kind: 'skill', skillId: id, name: skill?.name ?? id })
+    parts.push({ kind: 'text', text: ' ' })
+  }
+  for (const reference of thread.explicitRefs) {
+    parts.push({ kind: 'ref', reference })
+    parts.push({ kind: 'text', text: ' ' })
+  }
+  if (thread.draft) {
+    parts.push({ kind: 'text', text: thread.draft })
+  }
+  return parts
+}
+
+function renderComposerFromConversation(moveCaretEnd = false) {
+  const editor = composerRef.value
+  if (!editor) {
+    return
+  }
+  const thread = conversation.value
+  const parts = fallbackDraftParts(thread)
+  renderPartsToEditor(editor, parts, resolveChipMeta)
+  lastDomSignature = currentDraftSignature.value
+  savedRange = null
+  if (moveCaretEnd) {
+    placeCaretAtEnd(editor)
+  }
+}
+
+function syncDraftFromDom() {
+  const editor = composerRef.value
+  if (!editor) {
+    return
+  }
+  const parts = readPartsFromEditor(editor)
+  const thread = conversation.value
+  const refs: CanvasChatReference[] = []
+  const seenRefs = new Set<string>()
+  const skillIds: string[] = []
+  const seenSkills = new Set<string>()
+  const attachments: CanvasAiAttachment[] = []
+  const seenFiles = new Set<string>()
+  for (const part of parts) {
+    if (part.kind === 'ref') {
+      const key = referenceKey(part.reference)
+      if (!seenRefs.has(key)) {
+        seenRefs.add(key)
+        refs.push(part.reference)
+      }
+    } else if (part.kind === 'skill') {
+      if (!seenSkills.has(part.skillId)) {
+        seenSkills.add(part.skillId)
+        skillIds.push(part.skillId)
+      }
+    } else if (part.kind === 'file') {
+      const key =
+        part.attachment.kind === 'image'
+          ? `img:${part.attachment.imageName}`
+          : `doc:${part.attachment.label}:${part.attachment.text.length}`
+      if (!seenFiles.has(key)) {
+        seenFiles.add(key)
+        attachments.push(part.attachment)
+      }
+    }
+  }
+  thread.draftParts = parts
+  thread.draft = serializeDraftParts(parts)
+  thread.explicitRefs = refs
+  thread.selectedSkillIds = skillIds
+  thread.attachments = attachments
+  lastDomSignature = currentDraftSignature.value
+}
+
+function insertFileChip(attachment: CanvasAiAttachment) {
+  const part: Exclude<CanvasDraftPart, { kind: 'text' }> = { kind: 'file', attachment }
+  const editor = composerRef.value
+  if (editor) {
+    const chip = createInlineChipElement(part, resolveChipMeta(part))
+    editor.focus({ preventScroll: true })
+    insertChipIntoEditor(editor, chip, savedRange)
+    savedRange = captureEditorRange(editor)
+    syncDraftFromDom()
+    return
+  }
+  const thread = conversation.value
+  thread.draftParts = [...(thread.draftParts ?? []), part, { kind: 'text', text: ' ' }]
+  thread.draft = serializeDraftParts(thread.draftParts)
+  lastDomSignature = currentDraftSignature.value
 }
 
 function selectConversation(id: string) {
   activeId.value = id
   historyOpen.value = false
   picker.value = null
-  nextTick(focusInput).catch(() => {})
+  nextTick(() => {
+    renderComposerFromConversation(true)
+    focusInput()
+  }).catch(() => {})
 }
 
 function startConversation() {
@@ -356,42 +627,161 @@ function toggleHistory() {
   historyOpen.value = !historyOpen.value
 }
 
+function saveSelection() {
+  const editor = composerRef.value
+  if (!editor) {
+    return
+  }
+  const range = captureEditorRange(editor)
+  if (range) {
+    savedRange = range
+  }
+}
+
 function updateInlinePicker() {
-  const input = composerRef.value
-  const end = input?.selectionStart ?? 0
-  const prefix = input && end === input.selectionEnd ? input.value.slice(0, end) : ''
-  const slash = prefix.match(/(?:^|\s)[/／]([^/／\s\n]{0,48})$/u)
-  const mention = prefix.match(/(?:^|[^A-Za-z0-9_.%+@-])[@＠]([^@＠\n]{0,64})$/u)
-  const useSlash = slash && (!mention || slash[1].length < mention[1].length)
-  const match = useSlash ? slash : mention
+  const editor = composerRef.value
+  if (!editor) {
+    picker.value = null
+    return
+  }
+  saveSelection()
+  const match = detectInlineTrigger(editor)
   if (match) {
-    const query = match[1]
-    picker.value = {
-      kind: useSlash ? 'skill-slash' : 'mention',
-      query,
-      start: end - query.length - 1,
-      end,
-    }
+    picker.value = match
     historyOpen.value = false
     highlight.value = 0
-  } else {
+  } else if (inlinePicker.value) {
     picker.value = null
   }
 }
 
 function onDraftInput(event: Event) {
+  syncDraftFromDom()
   if (!(event instanceof InputEvent && event.isComposing)) {
     updateInlinePicker()
   }
 }
 
+function removeInlineChip(chip: Element) {
+  const separator = chip.nextSibling
+  if (separator instanceof Text && separator.data.startsWith(' ')) {
+    separator.deleteData(0, 1)
+  }
+  chip.remove()
+}
+
+function onComposerClick(event: MouseEvent) {
+  const target = event.target
+  if (target instanceof Element) {
+    const removeButton = target.closest<HTMLElement>('[data-chip-remove]')
+    if (removeButton) {
+      event.preventDefault()
+      event.stopPropagation()
+      hideHoverPreviewNow()
+      const chip = removeButton.closest('.ai-inline-chip')
+      if (chip) {
+        removeInlineChip(chip)
+      }
+      syncDraftFromDom()
+      updateInlinePicker()
+      focusInput()
+      return
+    }
+    const chip = target.closest<HTMLElement>('.ai-inline-chip')
+    const previewUrl = chip && chipPreviewUrl(chip)
+    if (chip && previewUrl) {
+      event.preventDefault()
+      event.stopPropagation()
+      hideHoverPreviewNow()
+      openPreviewImage(previewUrl, chip.dataset.chipLabel ?? '')
+      return
+    }
+  }
+  updateInlinePicker()
+}
+
+function chipPreviewUrl(chip: HTMLElement) {
+  if (chip.dataset.chipKind === 'ref') {
+    const reference = explicitRefs.value.find(
+      (entry) => referenceKey(entry) === chip.dataset.refKey,
+    )
+    return reference && referencePreviewUrl(reference)
+  }
+  return chip.dataset.previewUrl
+}
+
+function onComposerMouseOver(event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) {
+    return
+  }
+  const chip = target.closest<HTMLElement>('.ai-inline-chip')
+  const url = chip && chipPreviewUrl(chip)
+  if (!chip || !url) {
+    return
+  }
+  let attachment: CanvasAiAttachment | undefined
+  if (chip.dataset.chipKind === 'file' && chip.dataset.canPin === '1' && chip.dataset.fileJson) {
+    try {
+      attachment = JSON.parse(chip.dataset.fileJson) as CanvasAiAttachment
+    } catch {
+      attachment = undefined
+    }
+  }
+  showHoverPreview(chip, url, chip.dataset.chipLabel ?? '', attachment, chip)
+}
+
+function onComposerMouseOut(event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) {
+    return
+  }
+  const chip = target.closest<HTMLElement>('.ai-inline-chip')
+  if (!chip) {
+    return
+  }
+  const related = event.relatedTarget
+  if (related instanceof Node && chip.contains(related)) {
+    return
+  }
+  scheduleHideHoverPreview()
+}
+
+function onSentChipEnter(
+  event: MouseEvent,
+  url: string | undefined,
+  label: string,
+  attachment?: CanvasAiAttachment,
+) {
+  if (!url || !(event.currentTarget instanceof HTMLElement)) {
+    return
+  }
+  showHoverPreview(event.currentTarget, url, label, attachment)
+}
+
+function onComposerPaste(event: ClipboardEvent) {
+  const files = Array.from(event.clipboardData?.files ?? [])
+  if (files.length) {
+    return
+  }
+  const text = event.clipboardData?.getData('text/plain')
+  if (!text || !composerRef.value) {
+    return
+  }
+  event.preventDefault()
+  insertPlainTextIntoEditor(composerRef.value, text)
+  syncDraftFromDom()
+  updateInlinePicker()
+}
+
 function onMentionCaret(event: KeyboardEvent) {
-  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
     updateInlinePicker()
   }
 }
 
 async function openSearch(kind: 'search' | 'skill-search') {
+  saveSelection()
   if (picker.value?.kind === kind) {
     picker.value = null
     focusInput()
@@ -404,68 +794,156 @@ async function openSearch(kind: 'search' | 'skill-search') {
   searchInputRef.value?.focus()
 }
 
-function removeReference(reference: CanvasAiNodeReference) {
-  const key = referenceKey(reference)
-  const thread = conversation.value
-  thread.explicitRefs = thread.explicitRefs.filter((entry) => referenceKey(entry) !== key)
-}
-
 function skillDisabled(id: string) {
   const selected = conversation.value.selectedSkillIds
   return selected.length >= MAX_SELECTED_SKILLS && !selected.includes(id)
 }
 
-function removeSkill(id: string) {
-  const thread = conversation.value
-  thread.selectedSkillIds = thread.selectedSkillIds.filter((selected) => selected !== id)
+function removeSkillChipsFromDom(id: string) {
+  const editor = composerRef.value
+  if (!editor) {
+    return
+  }
+  for (const chip of Array.from(editor.querySelectorAll<HTMLElement>('.ai-inline-chip.is-skill'))) {
+    if (chip.dataset.skillId === id) {
+      chip.remove()
+    }
+  }
 }
 
 async function toggleSkill(id: string) {
   if (skillDisabled(id)) {
     return
   }
+  const editor = composerRef.value
+  const current = picker.value
   const thread = conversation.value
   if (thread.selectedSkillIds.includes(id)) {
-    removeSkill(id)
-  } else {
-    thread.selectedSkillIds.push(id)
-  }
-  const current = picker.value
-  if (current?.kind === 'skill-slash') {
-    thread.draft = thread.draft.slice(0, current.start) + thread.draft.slice(current.end)
+    if (current?.kind === 'skill-slash' && current.node.isConnected) {
+      const range = document.createRange()
+      range.setStart(current.node, current.start)
+      range.setEnd(current.node, current.end)
+      range.deleteContents()
+    }
+    removeSkillChipsFromDom(id)
     picker.value = null
+    syncDraftFromDom()
     await nextTick()
     focusInput()
-    composerRef.value?.setSelectionRange(current.start, current.start)
-  } else {
-    searchInputRef.value?.focus()
+    return
   }
+  const skill = skills.value.find((entry) => entry.id === id)
+  const part: Exclude<CanvasDraftPart, { kind: 'text' }> = {
+    kind: 'skill',
+    skillId: id,
+    name: skill?.name ?? id,
+  }
+  picker.value = null
+  if (editor) {
+    const chip = createInlineChipElement(part, resolveChipMeta(part))
+    const target = current && 'node' in current ? current : savedRange
+    editor.focus({ preventScroll: true })
+    insertChipIntoEditor(editor, chip, target)
+    savedRange = captureEditorRange(editor)
+    syncDraftFromDom()
+  } else {
+    thread.selectedSkillIds.push(id)
+    thread.draftParts = [...(thread.draftParts ?? []), part, { kind: 'text', text: ' ' }]
+    thread.draft = serializeDraftParts(thread.draftParts)
+  }
+  await nextTick()
+  focusInput()
 }
 
-function pinReference(reference: CanvasChatReference) {
+function insertReferenceChips(
+  editor: HTMLElement,
+  references: CanvasChatReference[],
+  target: InlineTriggerMatch | Range | null,
+) {
+  editor.focus({ preventScroll: true })
+  for (const reference of references) {
+    const part = { kind: 'ref', reference } as const
+    const chip = createInlineChipElement(part, resolveChipMeta(part))
+    insertChipIntoEditor(editor, chip, target)
+    savedRange = captureEditorRange(editor)
+    target = savedRange
+  }
+  syncDraftFromDom()
+}
+
+function insertReferenceChip(
+  reference: CanvasChatReference,
+  trigger: InlineTriggerMatch | Range | null,
+) {
   if (pinnedKeys.value.has(referenceKey(reference))) {
+    if (trigger && 'node' in trigger && trigger.node.isConnected) {
+      const range = document.createRange()
+      range.setStart(trigger.node, trigger.start)
+      range.setEnd(trigger.node, trigger.end)
+      range.deleteContents()
+      syncDraftFromDom()
+    }
     return true
   }
   if (!canAttach.value) {
     return false
   }
-  conversation.value.explicitRefs.push(reference)
+  const editor = composerRef.value
+  if (!editor) {
+    return false
+  }
+  insertReferenceChips(editor, [reference], trigger)
   return true
 }
 
-function attachNodeReference(reference: CanvasAiNodeReference) {
-  const item = itemsById.value.get(reference.id)
-  if (!item || !referenceAvailable(reference)) {
-    throw new Error('引用的节点或结果已移除')
+function attachNodeReference(references: CanvasAiNodeReference[]) {
+  if (!references.length) {
+    return 0
   }
-  if (!pinReference(referenceFor(item, reference))) {
+  const thread = conversation.value
+  if (thread.importingAttachments) {
+    throw new Error('请等待当前附件读取完成')
+  }
+  const editor = composerRef.value
+  if (!editor) {
+    throw new Error('画布 AI 输入框尚未就绪')
+  }
+  if (lastDomSignature !== currentDraftSignature.value) {
+    renderComposerFromConversation()
+  }
+  syncDraftFromDom()
+  const existing = pinnedKeys.value
+  const additions = references.flatMap((reference) => {
+    const item = itemsById.value.get(reference.id)
+    if (!item || !referenceAvailable(reference)) {
+      throw new Error('引用的节点或结果已移除')
+    }
+    return existing.has(referenceKey(reference)) ? [] : [referenceFor(item, reference)]
+  })
+  if (existing.size + thread.attachments.length + additions.length > MAX_CANVAS_AI_REFERENCES) {
     throw new Error(`每条消息最多可添加 ${MAX_CANVAS_AI_REFERENCES} 个引用或附件`)
   }
   historyOpen.value = false
   picker.value = null
+  const caret = captureEditorRange(editor) ?? savedRange?.cloneRange()
+  caret?.collapse(false)
+  if (additions.length) {
+    insertReferenceChips(editor, additions, caret ?? null)
+  } else {
+    const firstKey = referenceKey(references[0])
+    const chip = Array.from(editor.querySelectorAll<HTMLElement>('[data-ref-key]')).find(
+      (entry) => entry.dataset.refKey === firstKey,
+    )
+    focusInput()
+    if (chip) {
+      placeCaretAfter(chip)
+      saveSelection()
+    }
+  }
+  return additions.length
 }
 
-async function useAttachment(file: CanvasAiAttachment) {
+async function useAttachment(file: CanvasAiAttachment, sourceChip?: HTMLElement) {
   const thread = conversation.value
   if (file.kind !== 'image' || thread.importingAttachments || thread.pending) {
     return
@@ -484,9 +962,30 @@ async function useAttachment(file: CanvasAiAttachment) {
   thread.error = ''
   try {
     const image = await props.placeAttachment(file)
-    thread.attachments = thread.attachments.filter((entry) => !sameFile(entry))
-    if (!thread.explicitRefs.some((ref) => ref.id === image.id)) {
-      thread.explicitRefs.push({ id: image.id, title: image.asset.label ?? file.label })
+    const refPayload: CanvasChatReference = { id: image.id, title: image.asset.label ?? file.label }
+    const editor = composerRef.value
+    if (!editor || thread !== conversation.value) {
+      throw new Error('图片已加入画布，请返回原对话后引用')
+    }
+    const fileJson = JSON.stringify(thread.attachments.find(sameFile))
+    const fileChip =
+      sourceChip && editor.contains(sourceChip)
+        ? sourceChip
+        : Array.from(editor.querySelectorAll<HTMLElement>('[data-file-json]')).find(
+            (chip) => chip.dataset.fileJson === fileJson,
+          )
+    if (fileChip) {
+      if (pinnedKeys.value.has(referenceKey(refPayload))) {
+        removeInlineChip(fileChip)
+      } else {
+        const part = { kind: 'ref', reference: refPayload } as const
+        fileChip.replaceWith(createInlineChipElement(part, resolveChipMeta(part)))
+      }
+      syncDraftFromDom()
+      focusInput()
+    } else {
+      thread.importingAttachments = false
+      attachNodeReference([refPayload])
     }
   } catch (error) {
     thread.error = cleanErr(error)
@@ -506,12 +1005,13 @@ function reviseProposal(message: CanvasChatMessage) {
           .reverse()
           .find((entry) => entry.role === 'user')
   const question = previous?.content
+  const parts: CanvasDraftPart[] = [...(thread.draftParts ?? [])]
   if (!hasCanvasChatDraft(thread) && previous) {
     thread.attachments = previous.attachments?.map((file) => ({ ...file })) ?? []
     for (const reference of previous.references ?? []) {
       const item = itemsById.value.get(reference.id)
-      if (item && canAttach.value) {
-        pinReference(referenceFor(item))
+      if (item && parts.filter((p) => p.kind === 'ref').length < MAX_CANVAS_AI_REFERENCES) {
+        parts.push({ kind: 'ref', reference: referenceFor(item) }, { kind: 'text', text: ' ' })
       }
     }
   }
@@ -519,28 +1019,29 @@ function reviseProposal(message: CanvasChatMessage) {
     ? '根据当前画布重新拟定方案：' + question
     : '请根据当前画布重新拟定上一个方案。'
   if (!thread.draft.includes(request)) {
-    thread.draft = [thread.draft, request].filter(Boolean).join('\n\n')
+    if (parts.length) {
+      parts.push({ kind: 'text', text: '\n\n' })
+    }
+    parts.push({ kind: 'text', text: request })
   }
-  thread.mode = 'edit'
+  thread.draftParts = parts
+  thread.draft = serializeDraftParts(parts)
+  thread.explicitRefs = parts
+    .filter((p): p is Extract<CanvasDraftPart, { kind: 'ref' }> => p.kind === 'ref')
+    .map((p) => p.reference)
+  renderComposerFromConversation(true)
   focusInput()
 }
 
 async function attachReference(item: CanvasRefItem) {
-  if (!pinReference(referenceFor(item))) {
+  const currentPicker = picker.value
+  const target = currentPicker && 'node' in currentPicker ? currentPicker : savedRange
+  if (!insertReferenceChip(referenceFor(item), target)) {
     return
   }
-  const thread = conversation.value
-  const currentPicker = picker.value
   picker.value = null
-  if (currentPicker?.kind === 'mention') {
-    thread.draft =
-      thread.draft.slice(0, currentPicker.start) + thread.draft.slice(currentPicker.end)
-  }
   await nextTick()
   focusInput()
-  if (currentPicker?.kind === 'mention') {
-    composerRef.value?.setSelectionRange(currentPicker.start, currentPicker.start)
-  }
 }
 
 function handlePickerKey(event: KeyboardEvent): boolean {
@@ -577,14 +1078,21 @@ function handleComposerKey(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || handlePickerKey(event)) {
     return
   }
-  if (event.key === 'Enter' && !event.shiftKey) {
+  if (event.key === 'Enter') {
     event.preventDefault()
-    send().catch(() => {})
+    if (event.shiftKey && composerRef.value) {
+      insertPlainTextIntoEditor(composerRef.value, '\n')
+      syncDraftFromDom()
+    } else if (!event.shiftKey) {
+      send().catch(() => {})
+    }
   }
 }
 
 function dismiss() {
-  if (picker.value) {
+  if (previewImage.value) {
+    previewImage.value = null
+  } else if (picker.value) {
     picker.value = null
     focusInput()
   } else if (historyOpen.value) {
@@ -602,11 +1110,6 @@ function closePopoversOnOutsidePress(event: PointerEvent) {
     picker.value = null
     historyOpen.value = false
   }
-}
-
-function toggleMode() {
-  const thread = conversation.value
-  thread.mode = thread.mode === 'chat' ? 'edit' : 'chat'
 }
 
 function cancelActiveRequest() {
@@ -672,7 +1175,7 @@ async function applyProposal(message: CanvasChatMessage, commandId?: string) {
 
 interface AgentQuestion {
   message: string
-  mode: CanvasConversation['mode']
+  mode: CanvasAiMode
   references: CanvasChatReference[]
   frontendId: string
 }
@@ -692,7 +1195,7 @@ async function submitQuestion(agent?: AgentQuestion) {
     emit('focusClassic')
     return
   }
-  const attached = agent?.references ?? [...explicitRefs.value, ...implicitRefs.value]
+  const attached = agent?.references ?? [...explicitRefs.value]
   if (attached.some((reference) => !referenceSendable(reference))) {
     thread.error = '引用的元素或结果已移除，请移除该引用后再发送'
     return
@@ -700,11 +1203,14 @@ async function submitQuestion(agent?: AgentQuestion) {
   picker.value = null
   historyOpen.value = false
   const references = attached.map(({ id, outputId, sourceId }) => ({ id, outputId, sourceId }))
+  const sentParts: CanvasDraftPart[] | undefined =
+    !agent && thread.draftParts?.length ? JSON.parse(JSON.stringify(thread.draftParts)) : undefined
   const userMessage: CanvasChatMessage = {
     id: crypto.randomUUID(),
     origin: agent ? 'external' : undefined,
     role: 'user',
     content,
+    parts: sentParts,
     attachments,
     references: attached.map((reference) => ({ ...reference })),
     skills: selectedSkills.value.map((skill) => skill.name),
@@ -712,7 +1218,7 @@ async function submitQuestion(agent?: AgentQuestion) {
   const messages = canvasRequestMessages([...thread.messages, userMessage])
   const historyReferences = canvasAiRecentReferences(messages).map(({ reference }) => reference)
   const request = {
-    mode: agent?.mode ?? thread.mode,
+    mode: agent?.mode ?? 'edit',
     skillIds: [...thread.selectedSkillIds],
     referencedIds: references.map(({ id }) => id),
     maskPreviews: canvasMaskPreviews(props.session, references),
@@ -842,13 +1348,25 @@ watch(
   { flush: 'post', immediate: true },
 )
 
+watch(
+  currentDraftSignature,
+  (signature) => {
+    if (signature !== lastDomSignature) {
+      renderComposerFromConversation()
+    }
+  },
+  { flush: 'post' },
+)
+
 onMounted(() => {
   offSkills = window.canvasApi.onSkillsChanged(loadSkills)
   document.addEventListener('pointerdown', closePopoversOnOutsidePress)
+  renderComposerFromConversation()
   return loadSkills()
 })
 
 onBeforeUnmount(() => {
+  clearHoverPreviewTimer()
   offSkills?.()
   document.removeEventListener('pointerdown', closePopoversOnOutsidePress)
 })
@@ -998,45 +1516,119 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
           <span>{{ message.origin === 'external' ? '外部 Agent' : '画布 AI' }}</span>
         </div>
         <div
-          v-if="message.role === 'user'"
+          v-if="message.role === 'user' && message.parts?.length"
+          class="ai-message-content is-rich"
+        >
+          <template
+            v-for="(part, partIndex) in message.parts"
+            :key="partIndex"
+          >
+            <span v-if="part.kind === 'text'">{{ part.text }}</span>
+            <button
+              v-else-if="part.kind === 'ref'"
+              type="button"
+              class="ai-sent-inline-chip is-ref"
+              :disabled="!referenceAvailable(part.reference)"
+              @mouseenter="
+                onSentChipEnter($event, referencePreviewUrl(part.reference), part.reference.title)
+              "
+              @mouseleave="scheduleHideHoverPreview"
+              @click="emit('focusReference', part.reference)"
+            >
+              <Icon
+                :name="itemsById.get(part.reference.id)?.icon ?? 'image'"
+                :size="14"
+              />
+              <span class="truncate"
+                >{{ part.reference.title
+                }}{{ referenceAvailable(part.reference) ? '' : '（已移除）' }}</span
+              >
+            </button>
+            <button
+              v-else-if="part.kind === 'file'"
+              type="button"
+              class="ai-sent-inline-chip is-file"
+              :disabled="part.attachment.kind !== 'image'"
+              @mouseenter="
+                onSentChipEnter(
+                  $event,
+                  part.attachment.kind === 'image'
+                    ? 'np-img://img/' + part.attachment.imageName
+                    : undefined,
+                  part.attachment.label,
+                  part.attachment.kind === 'image' ? part.attachment : undefined,
+                )
+              "
+              @mouseleave="scheduleHideHoverPreview"
+              @click="
+                part.attachment.kind === 'image' &&
+                openPreviewImage('np-img://img/' + part.attachment.imageName, part.attachment.label)
+              "
+            >
+              <Icon
+                :name="part.attachment.kind === 'image' ? 'image' : 'file'"
+                :size="14"
+              />
+              <span class="truncate">{{ part.attachment.label }}</span>
+            </button>
+            <span
+              v-else
+              class="ai-sent-inline-chip is-skill"
+            >
+              <Icon
+                name="skill"
+                :size="14"
+              />
+              <span class="truncate">{{ part.name }}</span>
+            </span>
+          </template>
+        </div>
+        <div
+          v-else-if="message.role === 'user'"
           class="ai-message-content"
         >
           {{ message.content }}
         </div>
         <div
-          v-if="message.references?.length || message.skills?.length || message.attachments?.length"
+          v-if="
+            extraSentReferences(message).length ||
+            (!message.parts?.length && (message.skills?.length || message.attachments?.length))
+          "
           class="ai-sent-references"
         >
-          <span
-            v-for="(file, fileIndex) in message.attachments"
-            :key="'file-' + fileIndex"
-            class="ai-file-label"
-            :title="file.label"
-          >
-            <img
-              v-if="file.kind === 'image'"
-              :src="'np-img://img/' + file.imageName"
-              alt=""
-            />
-            <Icon
-              v-else
-              name="file"
-              :size="13"
-            />
-            <span class="truncate">{{ file.label }}</span>
-            <button
-              v-if="file.kind === 'image'"
-              type="button"
-              class="ai-file-use"
-              :disabled="conversation.importingAttachments || conversation.pending"
-              :aria-label="'将 ' + file.label + ' 用作画布引用'"
-              @click="useAttachment(file)"
+          <template v-if="!message.parts?.length">
+            <span
+              v-for="(file, fileIndex) in message.attachments"
+              :key="'file-' + fileIndex"
+              class="ai-file-label"
+              :title="file.label"
             >
-              用作画布引用
-            </button>
-          </span>
+              <img
+                v-if="file.kind === 'image'"
+                :src="'np-img://img/' + file.imageName"
+                alt=""
+                @click="openPreviewImage('np-img://img/' + file.imageName, file.label)"
+              />
+              <Icon
+                v-else
+                name="file"
+                :size="13"
+              />
+              <span class="truncate">{{ file.label }}</span>
+              <button
+                v-if="file.kind === 'image'"
+                type="button"
+                class="ai-file-use"
+                :disabled="conversation.importingAttachments || conversation.pending"
+                :aria-label="'将 ' + file.label + ' 用作画布引用'"
+                @click="useAttachment(file)"
+              >
+                用作画布引用
+              </button>
+            </span>
+          </template>
           <button
-            v-for="reference in message.references"
+            v-for="reference in extraSentReferences(message)"
             :key="referenceKey(reference)"
             type="button"
             :title="
@@ -1048,7 +1640,14 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
             class="ai-sent-reference"
             @click="emit('focusReference', reference)"
           >
+            <img
+              v-if="referencePreviewUrl(reference)"
+              :src="referencePreviewUrl(reference)"
+              class="ai-sent-inline-thumb"
+              alt=""
+            />
             <Icon
+              v-else
               :name="itemsById.get(reference.id)?.icon ?? 'link'"
               :size="11"
             />
@@ -1056,13 +1655,15 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
               >{{ reference.title }}{{ referenceAvailable(reference) ? '' : '（已移除）' }}</span
             >
           </button>
-          <span
-            v-for="name in message.skills"
-            :key="name"
-            :title="name"
-            class="truncate"
-            >/{{ name }}</span
-          >
+          <template v-if="!message.parts?.length">
+            <span
+              v-for="name in message.skills"
+              :key="name"
+              :title="name"
+              class="truncate"
+              >/{{ name }}</span
+            >
+          </template>
         </div>
         <MarkdownText
           v-if="message.role === 'assistant'"
@@ -1160,6 +1761,29 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
       class="ai-composer"
       @submit.prevent="send"
     >
+      <svg
+        v-if="conversation.pending"
+        class="ai-composer-border-track"
+        aria-hidden="true"
+      >
+        <g class="ai-composer-beam">
+          <rect
+            pathLength="1000"
+            stroke-dasharray="92 908"
+            stroke="#c4c0d2"
+          />
+          <rect
+            pathLength="1000"
+            stroke-dasharray="58 942"
+            stroke="#d6a7b9"
+          />
+          <rect
+            pathLength="1000"
+            stroke-dasharray="18 982"
+            stroke="#e5ccd7"
+          />
+        </g>
+      </svg>
       <div
         v-if="picker"
         class="ai-popover ai-references"
@@ -1332,123 +1956,29 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
       </p>
 
       <div
-        v-if="
-          explicitRefs.length ||
-          implicitRefs.length ||
-          selectedSkills.length ||
-          conversation.attachments.length
-        "
-        class="ai-chips"
-      >
-        <span
-          v-for="(file, fileIndex) in conversation.attachments"
-          :key="'file-' + fileIndex"
-          class="ai-file-actions"
-        >
-          <button
-            type="button"
-            class="ai-chip ai-file-label"
-            :title="file.label"
-            :aria-label="'移除附件 ' + file.label"
-            :disabled="conversation.importingAttachments"
-            @click="conversation.attachments.splice(fileIndex, 1)"
-          >
-            <img
-              v-if="file.kind === 'image'"
-              :src="'np-img://img/' + file.imageName"
-              alt=""
-            />
-            <Icon
-              v-else
-              name="file"
-              :size="13"
-            />
-            <span class="truncate">{{ file.label }}</span>
-            <Icon
-              name="x"
-              :size="11"
-            />
-          </button>
-          <button
-            v-if="file.kind === 'image'"
-            type="button"
-            class="ai-file-use"
-            :disabled="conversation.importingAttachments || conversation.pending"
-            :aria-label="'将 ' + file.label + ' 用作画布引用'"
-            @click="useAttachment(file)"
-          >
-            用作画布引用
-          </button>
-        </span>
-        <button
-          v-for="skill in selectedSkills"
-          :key="skill.id"
-          type="button"
-          class="ai-chip"
-          :aria-label="'移除技能 ' + skill.name"
-          @click="removeSkill(skill.id)"
-        >
-          <span class="truncate">/{{ skill.name }}</span
-          ><Icon
-            name="x"
-            :size="11"
-          />
-        </button>
-        <button
-          v-for="item in explicitRefs"
-          :key="'exp-' + referenceKey(item)"
-          type="button"
-          class="ai-chip"
-          :title="
-            (referenceSendable(item) ? '点击移除引用 · ' : '引用已失效，点击移除 · ') + item.title
-          "
-          :aria-label="'移除引用 ' + item.title"
-          @click="removeReference(item)"
-        >
-          <Icon
-            :name="itemsById.get(item.id)?.icon ?? 'image'"
-            :size="12"
-          />
-          <span class="truncate"
-            >{{ item.title }}{{ referenceSendable(item) ? '' : '（已移除）' }}</span
-          >
-          <Icon
-            name="x"
-            :size="11"
-          />
-        </button>
-        <span
-          v-for="item in implicitRefs"
-          :key="'imp-' + referenceKey(item)"
-          class="ai-chip ai-chip-implicit"
-          :title="'当前画布选中 · ' + item.title"
-        >
-          <Icon
-            :name="itemsById.get(item.id)?.icon ?? 'image'"
-            :size="12"
-          />
-          <span class="truncate"
-            >{{ item.title }}{{ referenceSendable(item) ? '' : '（已移除）' }}</span
-          >
-        </span>
-      </div>
-
-      <textarea
         ref="composerRef"
-        v-model="conversation.draft"
-        rows="3"
-        :placeholder="
+        class="ai-inline-editor"
+        :class="{ 'is-empty': isEditorEmpty }"
+        contenteditable="true"
+        role="textbox"
+        aria-multiline="true"
+        aria-label="输入消息"
+        :data-placeholder="
           conversation.pending ? '等待回复中，可先写下一条消息' : '输入消息，@ 引用画布、/ 使用技能'
         "
-        aria-label="输入消息"
         :aria-controls="inlinePicker ? listboxId : undefined"
         :aria-activedescendant="inlinePicker ? highlightedOptionId : undefined"
         @input="onDraftInput"
-        @click="updateInlinePicker"
+        @click="onComposerClick"
+        @mouseover="onComposerMouseOver"
+        @mouseout="onComposerMouseOut"
+        @mouseup="saveSelection"
+        @blur="saveSelection"
+        @paste="onComposerPaste"
         @keyup="onMentionCaret"
         @compositionend="updateInlinePicker"
         @keydown="handleComposerKey"
-      />
+      ></div>
 
       <div class="ai-composer-actions">
         <input
@@ -1501,33 +2031,13 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
           />使用技能
         </button>
 
-        <button
-          type="button"
-          class="ai-composer-toggle"
-          title="切换只读对话或协助编辑画布"
-          :aria-label="conversation.mode === 'chat' ? '启用协助编辑' : '切回只读对话'"
-          :aria-pressed="conversation.mode === 'edit'"
-          @click="toggleMode"
-        >
-          <Icon
-            :name="conversation.mode === 'chat' ? 'chat' : 'edit'"
-            :size="13"
+        <span class="ai-model-picker-slot">
+          <AiModelPicker
+            compact
+            :disabled="conversation.pending"
+            :on-manage="() => emit('focusClassic')"
           />
-          <span>{{ conversation.mode === 'chat' ? '只读' : '协助编辑' }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="ai-model-trigger truncate"
-          :title="
-            configuredModel
-              ? `当前模型：${configuredModel}（在主窗口设置中修改）`
-              : '还没有可用模型，点击前往主窗口配置'
-          "
-          @click="emit('focusClassic')"
-        >
-          <span class="truncate">{{ configuredModel || '去设置模型' }}</span>
-        </button>
+        </span>
 
         <button
           v-if="conversation.pending"
@@ -1561,6 +2071,69 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
         </button>
       </div>
     </form>
+
+    <Teleport to="body">
+      <div
+        v-if="hoverPreview"
+        class="ai-hover-preview"
+        :style="{ left: hoverPreview.x + 'px', top: hoverPreview.y + 'px' }"
+        @mouseenter="clearHoverPreviewTimer"
+        @mouseleave="scheduleHideHoverPreview"
+      >
+        <img
+          :src="hoverPreview.url"
+          :alt="hoverPreview.label"
+          @click="openHoverPreviewImage"
+        />
+        <div
+          v-if="hoverPreview.attachment"
+          class="ai-hover-preview-bar"
+        >
+          <span class="truncate">{{ hoverPreview.label }}</span>
+          <button
+            type="button"
+            class="ai-hover-preview-pin"
+            :disabled="conversation.importingAttachments || conversation.pending"
+            @click="pinHoverPreviewAttachment"
+          >
+            用作画布引用
+          </button>
+        </div>
+      </div>
+    </Teleport>
+
+    <div
+      v-if="previewImage"
+      class="ai-lightbox"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="previewImage.label || '图片预览'"
+      @click="previewImage = null"
+    >
+      <div
+        class="ai-lightbox-card"
+        @click.stop
+      >
+        <img
+          :src="previewImage.url"
+          :alt="previewImage.label"
+        />
+        <div class="ai-lightbox-bar">
+          <span class="truncate">{{ previewImage.label }}</span>
+          <button
+            type="button"
+            class="icon-btn sm"
+            aria-label="关闭预览"
+            @click="previewImage = null"
+          >
+            <Icon
+              name="x"
+              :size="14"
+            />
+          </button>
+        </div>
+      </div>
+    </div>
   </aside>
 </template>
 
@@ -1568,12 +2141,13 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
 .ai-drawer {
   position: absolute;
   z-index: 14;
-  top: 52px;
-  right: 12px;
-  bottom: 12px;
+  top: var(--canvas-chrome-clearance);
+  right: var(--canvas-edge);
+  bottom: var(--canvas-edge);
   display: flex;
   flex-direction: column;
   width: var(--canvas-ai-width);
+  transform-origin: right bottom;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line2) 92%, transparent);
   border-radius: 14px;
@@ -1782,6 +2356,115 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
+  cursor: text;
+}
+
+.ai-message-content.is-rich {
+  line-height: 1.75;
+}
+
+.ai-sent-inline-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  max-width: 100%;
+  margin: 0 2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pink-deep);
+  font-size: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  vertical-align: baseline;
+  user-select: none;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.ai-sent-inline-chip > svg,
+.ai-sent-inline-chip > img {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.ai-sent-inline-chip > .truncate {
+  min-width: 0;
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-sent-inline-chip.is-ref,
+.ai-sent-inline-chip.is-file:not(:disabled) {
+  cursor: pointer;
+}
+
+.ai-sent-inline-chip.is-ref:hover:not(:disabled),
+.ai-sent-inline-chip.is-file:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pink) 11%, transparent);
+}
+
+.ai-sent-inline-chip.is-ref:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ai-sent-inline-chip.is-skill {
+  color: var(--text2);
+}
+
+.ai-sent-inline-chip.is-skill:hover {
+  background: color-mix(in srgb, var(--line2) 55%, transparent);
+}
+
+.ai-sent-inline-thumb {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.ai-lightbox {
+  position: absolute;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--text) 42%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.ai-lightbox-card {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow-pop);
+}
+
+.ai-lightbox-card img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 180px);
+  object-fit: contain;
+}
+
+.ai-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text2);
 }
 
 .ai-reply {
@@ -1851,11 +2534,6 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
 
 .ai-applied-list[open] .ai-applied-chevron {
   transform: rotate(90deg);
-}
-
-.ai-messages :is(button, summary):focus-visible,
-.ai-reply :deep(a:focus-visible) {
-  box-shadow: 0 0 0 2px var(--pink-deep);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1931,8 +2609,19 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   font-size: 12px;
 }
 
+@keyframes ai-border-beam {
+  from {
+    stroke-dashoffset: 0;
+  }
+
+  to {
+    stroke-dashoffset: 1000;
+  }
+}
+
 .ai-composer {
   position: relative;
+  z-index: 1;
   display: grid;
   flex: 0 0 auto;
   margin: 0 8px 8px;
@@ -1941,6 +2630,106 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   border-radius: 10px;
   background: var(--side);
   transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.ai-composer-border-track {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+  fill: none;
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+}
+
+.ai-composer-beam {
+  animation: ai-border-beam 3.4s linear infinite;
+}
+
+.ai-composer-beam rect {
+  x: 0.75px;
+  y: 0.75px;
+  width: calc(100% - 1.5px);
+  height: calc(100% - 1.5px);
+  rx: 9.25px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-composer-beam {
+    animation: none;
+  }
+
+  .ai-composer-beam rect:first-child {
+    stroke-dasharray: none;
+  }
+}
+
+:global(.ai-hover-preview) {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow-pop);
+  transform: translate(-50%, -100%);
+}
+
+:global(.ai-hover-preview::after) {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  border-right: 1px solid var(--line2);
+  border-bottom: 1px solid var(--line2);
+  background: var(--bg);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+:global(.ai-hover-preview img) {
+  display: block;
+  max-width: 224px;
+  max-height: 152px;
+  border-radius: 6px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+:global(.ai-hover-preview-bar) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 224px;
+  padding: 2px 4px;
+  font-size: 11px;
+  color: var(--text2);
+}
+
+:global(.ai-hover-preview-pin) {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--pink-soft);
+  color: var(--pink-deep);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+:global(.ai-hover-preview-pin:hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--pink-soft) 72%, var(--pink-line));
+}
+
+:global(.ai-hover-preview-pin:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ai-drawer.is-file-drag .ai-composer {
@@ -1969,23 +2758,121 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   object-fit: cover;
 }
 
-.ai-composer:focus-within {
-  border-color: var(--pink-line);
-  background: var(--bg);
-}
-
-.ai-composer textarea {
+.ai-inline-editor {
+  position: relative;
   min-width: 0;
   min-height: 62px;
+  max-height: 180px;
+  overflow-y: auto;
   padding: 3px 4px;
   border: 0;
   background: transparent;
   color: var(--text);
   font-family: inherit;
   font-size: 13px;
-  line-height: 1.5;
-  outline: 0;
-  resize: none;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+  outline: none;
+}
+
+.ai-inline-editor.is-empty::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset: 3px 4px auto;
+  color: var(--muted);
+  cursor: text;
+  pointer-events: none;
+}
+
+.ai-inline-editor :deep(.ai-inline-chip) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  max-width: 240px;
+  margin: 0 2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pink-deep);
+  font-size: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: default;
+  user-select: none;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.ai-inline-editor :deep(.ai-inline-chip:hover) {
+  background: color-mix(in srgb, var(--pink) 11%, transparent);
+}
+
+.ai-inline-editor :deep(.ai-inline-chip.is-skill) {
+  color: var(--text2);
+}
+
+.ai-inline-editor :deep(.ai-inline-chip.is-skill:hover) {
+  background: color-mix(in srgb, var(--line2) 55%, transparent);
+}
+
+.ai-inline-editor :deep(.ai-inline-chip.is-missing) {
+  color: var(--bad);
+}
+
+.ai-inline-editor :deep(.ai-inline-chip-lead) {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+
+.ai-inline-editor :deep(.ai-inline-chip-icon),
+.ai-inline-editor :deep(.ai-inline-chip-remove) {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.ai-inline-editor :deep(.ai-inline-chip-remove) {
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentcolor 18%, var(--bg));
+  color: inherit;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.ai-inline-editor :deep(.ai-inline-chip:hover .ai-inline-chip-icon) {
+  opacity: 0;
+}
+
+.ai-inline-editor :deep(.ai-inline-chip:hover .ai-inline-chip-remove) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ai-inline-editor :deep(.ai-inline-chip-remove:hover) {
+  background: color-mix(in srgb, currentcolor 28%, var(--bg));
+}
+
+.ai-inline-editor :deep(.ai-inline-chip-label) {
+  min-width: 0;
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-composer-actions {
@@ -2002,9 +2889,9 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
   height: 28px;
 }
 
-.ai-composer-toggle,
-.ai-model-trigger {
+.ai-composer-toggle {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -2022,26 +2909,19 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
     color var(--dur-fast) var(--ease-out);
 }
 
-.ai-composer-toggle {
-  flex-shrink: 0;
-}
-
-.ai-composer-toggle[aria-pressed='true'],
 .ai-composer-toggle.has-skills {
   background: var(--pink-soft);
   color: var(--pink-deep);
   font-weight: 560;
 }
 
-.ai-model-trigger {
-  max-width: 150px;
+.ai-model-picker-slot {
+  display: inline-flex;
+  min-width: 0;
   margin-left: auto;
-  background: color-mix(in srgb, var(--line) 65%, transparent);
-  color: var(--text2);
 }
 
-.ai-composer-toggle:hover:not(:disabled),
-.ai-model-trigger:hover {
+.ai-composer-toggle:hover:not(:disabled) {
   background: var(--line);
   color: var(--text);
 }

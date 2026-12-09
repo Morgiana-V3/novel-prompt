@@ -4,8 +4,9 @@ import { storageRoot } from '../../infrastructure/storage-root'
 import { storageInfo, scheduleMigration, cancelMigration } from '../../modules/settings/storage'
 import { listSnippets, saveSnippet, deleteSnippet } from '../../modules/prompts/snippets'
 import type { Settings } from '../../../shared/settings/types'
-import { getSettings, saveSettings } from '../../modules/settings/service'
+import { getSettings, saveSettings, selectAiProfile } from '../../modules/settings/service'
 import { testVision } from '../../modules/prompts/vision-test'
+import { fetchAvailableModels, requestChat } from '../../providers/chat/client'
 import type { IpcContext } from './context'
 import { handle } from './handle'
 
@@ -40,8 +41,18 @@ export function registerSettingsIpc(context: IpcContext): void {
     context.send('snippets:changed', null)
   })
   handle('ai:vision-test', (_e, provider) => testVision(provider))
+  handle('ai:test-connection', async (_event, config) => {
+    await requestChat([{ role: 'user', content: '请只回复 OK。' }], config)
+  })
+  handle('ai:list-models', (_e, provider) => fetchAvailableModels(provider))
   handle('settings:get', () => {
     return getSettings()
+  })
+
+  handle('settings:select-ai-profile', (_e, id: string) => {
+    const saved = selectAiProfile(id)
+    context.send('settings:changed', saved)
+    return saved
   })
 
   // Skill 配置只走 skills:* 接口，避免界面里旧的设置副本把它覆盖
@@ -59,6 +70,8 @@ export function registerSettingsIpc(context: IpcContext): void {
         rest.agentFreeOnly = true
       }
     }
-    return saveSettings(rest)
+    const saved = saveSettings(rest)
+    context.send('settings:changed', saved)
+    return saved
   })
 }

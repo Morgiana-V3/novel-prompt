@@ -17,6 +17,7 @@ import EvidenceNote from './components/EvidenceNote.vue'
 import AiFieldAdoption from './components/AiFieldAdoption.vue'
 import AiScopedReview from './components/AiScopedReview.vue'
 import AiReviewOverview from './components/AiReviewOverview.vue'
+import AiModelPicker from '../settings/AiModelPicker.vue'
 import { usePartialAdoption } from './use-partial-adoption'
 import { imageState } from '../generation/public'
 import { activeTask, cancelTask } from '../../shared/state/tasks'
@@ -469,6 +470,7 @@ defineExpose({ desktopState, frontendAction })
           class="creation-ai-actions creation-action-bar"
         >
           <div class="row run-bar">
+            <AiModelPicker :disabled="running" />
             <div class="run-actions">
               <RunButton
                 :label="runLabel"

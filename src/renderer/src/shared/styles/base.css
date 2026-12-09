@@ -73,14 +73,15 @@ button {
   padding: 0;
 }
 
-:focus:not(:focus-visible) {
+:focus {
   outline: none;
 }
 
-/* 部分组件有 scoped 的 outline 重置，键盘焦点仍需在这些控件上可见。 */
-:focus-visible {
-  outline: 2px solid var(--pink-deep) !important;
-  outline-offset: 2px;
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
 }
 
 ::placeholder {

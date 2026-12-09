@@ -408,13 +408,6 @@ onBeforeUnmount(() => dialog.value?.close())
   flex-shrink: 0;
 }
 
-.picker-filters button:focus-visible,
-.picker-footer button:focus-visible,
-.picker-heading button:focus-visible,
-.picker-more:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--pink-deep);
-}
-
 @media (width <= 620px) {
   .picker-grid {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 64px), 1fr));

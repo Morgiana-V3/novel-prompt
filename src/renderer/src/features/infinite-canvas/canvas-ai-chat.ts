@@ -3,7 +3,6 @@ import type {
   CanvasAiAttachment,
   CanvasAiEdit,
   CanvasAiMessage,
-  CanvasAiMode,
   CanvasAiNodeReference,
   CanvasAiRequest,
 } from '@shared/canvas-ai'
@@ -20,9 +19,16 @@ export interface CanvasChatReference extends CanvasAiNodeReference {
   title: string
 }
 
+export type CanvasDraftPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'ref'; reference: CanvasChatReference }
+  | { kind: 'skill'; skillId: string; name: string }
+  | { kind: 'file'; attachment: CanvasAiAttachment }
+
 export interface CanvasChatMessage extends CanvasAiMessage {
   id: string
   origin?: 'external'
+  parts?: CanvasDraftPart[]
   references?: CanvasChatReference[]
   skills?: string[]
   deliveryError?: string
@@ -33,12 +39,12 @@ export interface CanvasChatMessage extends CanvasAiMessage {
 export interface CanvasConversation {
   id: string
   draft: string
+  draftParts: CanvasDraftPart[]
   attachments: CanvasAiAttachment[]
   importingAttachments: boolean
   explicitRefs: CanvasChatReference[]
   selectedSkillIds: string[]
   messages: CanvasChatMessage[]
-  mode: CanvasAiMode
   pending: boolean
   taskId?: string
   step: string
@@ -55,12 +61,12 @@ export function createConversation(): CanvasConversation {
   return {
     id: crypto.randomUUID(),
     draft: '',
+    draftParts: [],
     attachments: [],
     importingAttachments: false,
     explicitRefs: [],
     selectedSkillIds: [],
     messages: [],
-    mode: 'edit',
     pending: false,
     step: '',
     error: '',
@@ -106,6 +112,7 @@ export async function askForCanvasConversation(
   }
   const requestId = crypto.randomUUID()
   const draft = thread.draft
+  const draftParts = thread.draftParts
   const attachments = thread.attachments
   const explicitRefs = thread.explicitRefs
   const selectedSkillIds = thread.selectedSkillIds
@@ -113,6 +120,7 @@ export async function askForCanvasConversation(
   thread.step = '正在理解画布与需求…'
   thread.error = ''
   thread.draft = ''
+  thread.draftParts = []
   thread.attachments = []
   thread.explicitRefs = []
   thread.selectedSkillIds = []
@@ -170,6 +178,7 @@ export async function askForCanvasConversation(
       thread.messages = thread.messages.filter((message) => message.id !== userMessage.id)
       thread.attachments = attachments
       thread.draft = draft
+      thread.draftParts = draftParts
       thread.explicitRefs = explicitRefs
       thread.selectedSkillIds = selectedSkillIds
       thread.error = error
