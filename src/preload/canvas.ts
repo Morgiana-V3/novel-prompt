@@ -66,6 +66,8 @@ const canvasApi: CanvasWindowApi = {
   favoriteImage: (id) => invoke('canvas:favorite-image', id),
   askCanvasAi: (req, ticket) =>
     ticket !== undefined ? invoke('canvas:agent-ask', ticket, req) : invoke('ai:canvas-ask', req),
+  compactCanvasAi: (req) => invoke('ai:canvas-compact', req),
+  onCanvasAiStream: (callback) => on('ai:canvas-stream', callback),
   collectionsList: () => invoke('collections:list'),
   naiCopyImage: (name) => invoke('nai:copyImage', name),
   naiReadImage: (name) => invoke('nai:readImage', name),

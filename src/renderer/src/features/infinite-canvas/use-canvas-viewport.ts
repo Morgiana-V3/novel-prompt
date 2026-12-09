@@ -44,6 +44,8 @@ interface CanvasGesture {
   startCamera: CanvasPoint
   extrema?: DragExtrema
   hasAutoPanned?: boolean
+  deselectOnClick?: boolean
+  moved?: boolean
   originSize?: { width: number; height: number }
   aspectRatio?: number
   minWidth?: number
@@ -269,7 +271,7 @@ export function useCanvasViewport(
     setZoom(zoom.value * factor, localPoint(event))
   }
 
-  function fitImages(availableWidth: number, selection?: CanvasBox[]) {
+  function fitImages(availableWidth: number, selection?: CanvasBox[], smooth = false) {
     cancelFlight()
     const session = getSession()
     const camera = session.camera
@@ -302,9 +304,26 @@ export function useCanvasViewport(
       return false
     }
     const fitted = Math.max(MIN_CANVAS_ZOOM, fitZoom)
-    camera.zoom = fitted
-    camera.x = (spanWidth - size.width) / 2 - (left / 2 + right / 2) * fitted
-    camera.y = -(top / 2 + bottom / 2) * fitted
+    const targetX = (spanWidth - size.width) / 2 - (left / 2 + right / 2) * fitted
+    const targetY = -(top / 2 + bottom / 2) * fitted
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!smooth || reduced) {
+      camera.zoom = fitted
+      camera.x = targetX
+      camera.y = targetY
+      return fitted === fitZoom
+    }
+    const start = { x: camera.x, y: camera.y, zoom: camera.zoom }
+    const startedAt = performance.now()
+    function fly(now: number) {
+      const progress = Math.min(1, (now - startedAt) / 300)
+      const remaining = (1 - progress) ** 3
+      camera.x = targetX * (1 - remaining) + start.x * remaining
+      camera.y = targetY * (1 - remaining) + start.y * remaining
+      camera.zoom = fitted * (1 - remaining) + start.zoom * remaining
+      flightFrame = progress < 1 ? requestAnimationFrame(fly) : 0
+    }
+    flightFrame = requestAnimationFrame(fly)
     return fitted === fitZoom
   }
 
@@ -447,6 +466,7 @@ export function useCanvasViewport(
         start,
         origin: { ...startCamera },
         startCamera,
+        deselectOnClick: !image && event.button === 0 && !event.shiftKey,
       }
       gestureType.value = 'pan'
       viewport.value.setPointerCapture(event.pointerId)
@@ -699,6 +719,9 @@ export function useCanvasViewport(
       worldGuides.value = snapped.lines
       return
     }
+    if (Math.hypot(dx, dy) >= 4) {
+      gesture.moved = true
+    }
     Object.assign(session.camera, { x: gesture.origin.x + dx, y: gesture.origin.y + dy })
   }
 
@@ -745,7 +768,12 @@ export function useCanvasViewport(
       stopAutoPan()
       freeDrag = event.altKey
       applyGesture(localPoint(event))
+      const shouldDeselect =
+        gesture.mode === 'pan' && Boolean(gesture.deselectOnClick) && !gesture.moved
       clearGesture()
+      if (shouldDeselect) {
+        selectImage()
+      }
     }
   }
 

@@ -27,7 +27,7 @@ const heading = computed(() => {
     case 'unchanged':
       return '画布已与方案一致'
     default:
-      return '画布修改'
+      return `画布修改方案 · ${preview.value.differences.length} 个节点`
   }
 })
 const issue = computed(() => {
@@ -58,15 +58,6 @@ const removed = computed(
         class="proposal-remove"
         >含 {{ removed }} 项删除</span
       >
-      <button
-        v-if="preview.status === 'pending'"
-        type="button"
-        class="btn small proposal-apply"
-        :disabled="proposal.applying"
-        @click="$emit('apply')"
-      >
-        {{ proposal.applying ? '正在应用…' : '应用到画布' }}
-      </button>
     </div>
     <p
       v-if="issue"
@@ -86,7 +77,6 @@ const removed = computed(
           :size="12"
         />
         <span>修改明细</span>
-        <small>{{ preview.differences.length }} 个节点</small>
       </summary>
       <div class="proposal-rows">
         <div
@@ -94,7 +84,17 @@ const removed = computed(
           :key="target.id"
           class="proposal-node"
         >
-          <strong>{{ actionLabels[target.action] }} · {{ target.title }}</strong>
+          <div class="proposal-node-title">
+            <span
+              class="proposal-action"
+              :data-action="target.action"
+              >{{ actionLabels[target.action] }}</span
+            >
+            <Icon
+              :name="target.icon"
+              :size="14"
+            /><strong>{{ target.title }}</strong>
+          </div>
           <dl>
             <template
               v-for="field in fields"
@@ -104,7 +104,7 @@ const removed = computed(
               <dd>
                 <span
                   v-if="field.before !== undefined"
-                  :class="{ 'proposal-before': field.after !== undefined }"
+                  class="proposal-before"
                   >{{ field.before }}</span
                 ><span
                   v-if="field.before !== undefined && field.after !== undefined"
@@ -118,6 +118,27 @@ const removed = computed(
         </div>
       </div>
     </details>
+    <div
+      v-if="preview.status === 'pending'"
+      class="proposal-actions"
+    >
+      <button
+        type="button"
+        class="btn small accent proposal-apply"
+        :disabled="proposal.applying"
+        @click="$emit('apply')"
+      >
+        {{ proposal.applying ? '正在应用…' : '应用到画布' }}
+      </button>
+      <button
+        class="btn small proposal-revise"
+        type="button"
+        :disabled="proposal.applying"
+        @click="$emit('revise')"
+      >
+        重新拟定
+      </button>
+    </div>
     <button
       v-if="preview.status === 'stale' || preview.status === 'unavailable'"
       type="button"
@@ -132,15 +153,31 @@ const removed = computed(
 <style scoped>
 .proposal-preview {
   display: grid;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
-  padding: 9px 10px;
+  padding: 12px;
   border: 1px solid var(--line2);
   border-radius: 9px;
   background: var(--panel);
   color: var(--text2);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.proposal-preview[data-status='pending'] {
+  border-color: color-mix(in srgb, var(--pink-line) 72%, var(--line2));
+  border-radius: 11px;
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+}
+
+.proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
 }
 
 .proposal-heading,
@@ -159,17 +196,20 @@ const removed = computed(
 
 .proposal-heading strong {
   color: var(--text);
-  font-size: 12px;
-  font-weight: 620;
+  font-size: 13px;
+  font-weight: 650;
 }
 
 .proposal-remove {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bad-soft);
   color: var(--bad);
   font-size: 11px;
 }
 
 .proposal-apply {
-  margin-inline-start: auto;
+  font-weight: 620;
 }
 
 .proposal-issue {
@@ -188,11 +228,6 @@ const removed = computed(
 
 .proposal-details summary::-webkit-details-marker {
   display: none;
-}
-
-.proposal-details small {
-  color: var(--text2);
-  font-size: 11px;
 }
 
 .proposal-chevron {
@@ -216,7 +251,38 @@ const removed = computed(
   overflow-wrap: anywhere;
 }
 
-.proposal-node > strong {
+.proposal-node-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proposal-action {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentcolor 9%, var(--bg));
+  color: var(--pink-deep);
+  font-size: 11px;
+}
+
+.proposal-action[data-action='created'] {
+  color: var(--ok);
+}
+
+.proposal-action[data-action='connected'] {
+  color: #42759c;
+}
+
+.proposal-action[data-action='disconnected'] {
+  color: #996830;
+}
+
+.proposal-action[data-action='removed'] {
+  color: var(--bad);
+}
+
+.proposal-node-title strong {
   color: var(--text);
   font-weight: 600;
 }
@@ -224,7 +290,7 @@ const removed = computed(
 .proposal-node dl {
   display: grid;
   grid-template-columns: fit-content(6em) minmax(0, 1fr);
-  gap: 2px 8px;
+  gap: 5px 8px;
   margin: 4px 0;
 }
 
@@ -234,6 +300,10 @@ const removed = computed(
   overflow-wrap: anywhere;
   color: var(--text);
   user-select: text;
+}
+
+.proposal-before {
+  text-decoration: line-through;
 }
 
 .proposal-before,

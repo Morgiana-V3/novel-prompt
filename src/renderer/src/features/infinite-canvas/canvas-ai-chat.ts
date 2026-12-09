@@ -5,6 +5,7 @@ import type {
   CanvasAiMessage,
   CanvasAiNodeReference,
   CanvasAiRequest,
+  CanvasAiUsage,
 } from '@shared/canvas-ai'
 import { CANVAS_AI_HISTORY_WINDOW, canvasAiRecentReferences } from '@shared/canvas-ai'
 import { taskIsActive } from '@shared/tasks/model'
@@ -14,6 +15,7 @@ import {
   type CanvasAiAppliedTarget,
   type CanvasAiEditGuard,
 } from './canvas-ai-edits'
+import { createReplyBuffer } from './stream-smoother'
 
 export interface CanvasChatReference extends CanvasAiNodeReference {
   title: string
@@ -28,12 +30,20 @@ export type CanvasDraftPart =
 export interface CanvasChatMessage extends CanvasAiMessage {
   id: string
   origin?: 'external'
+  streaming?: boolean
   parts?: CanvasDraftPart[]
   references?: CanvasChatReference[]
   skills?: string[]
   deliveryError?: string
   appliedTargets?: CanvasAiAppliedTarget[]
   proposal?: { edit: CanvasAiEdit; guard: CanvasAiEditGuard; applying: boolean; error: string }
+}
+
+export interface CanvasContextSummaryState {
+  text: string
+  upToMessageId: string
+  compactedCount: number
+  updatedAt: number
 }
 
 export interface CanvasConversation {
@@ -46,6 +56,9 @@ export interface CanvasConversation {
   selectedSkillIds: string[]
   messages: CanvasChatMessage[]
   pending: boolean
+  compacting?: boolean
+  contextSummary?: CanvasContextSummaryState
+  lastUsage?: CanvasAiUsage
   taskId?: string
   step: string
   error: string
@@ -68,6 +81,7 @@ export function createConversation(): CanvasConversation {
     selectedSkillIds: [],
     messages: [],
     pending: false,
+    compacting: false,
     step: '',
     error: '',
   }
@@ -87,16 +101,96 @@ export function hasCanvasChatDraft(thread: CanvasConversation) {
   )
 }
 
+export function conversationBusy(entry: CanvasConversation) {
+  return (
+    entry.pending ||
+    Boolean(entry.compacting) ||
+    entry.importingAttachments ||
+    entry.messages.some((message) => message.proposal?.applying)
+  )
+}
+
+export function removeCanvasConversation(chat: CanvasAiChatState, id: string) {
+  const index = chat.conversations.findIndex((entry) => entry.id === id)
+  const entry = chat.conversations[index]
+  if (!entry || conversationBusy(entry)) {
+    return
+  }
+  chat.conversations.splice(index, 1)
+  if (!chat.conversations.length) {
+    chat.conversations.push(createConversation())
+  }
+  if (chat.activeId === id) {
+    chat.activeId = chat.conversations[Math.min(index, chat.conversations.length - 1)].id
+  }
+}
+
+const MAX_UNCOMPACTED_REQUEST_MESSAGES = Math.max(CANVAS_AI_HISTORY_WINDOW * 2, 48)
+
+/** 返回尚未被压缩摘要覆盖的有效消息列表 */
+export function uncompactedConversationMessages(
+  thread: Pick<CanvasConversation, 'messages' | 'contextSummary'>,
+  extra?: CanvasChatMessage,
+): CanvasChatMessage[] {
+  const valid = thread.messages.filter((message) => !message.deliveryError)
+  if (extra) {
+    valid.push(extra)
+  }
+  const anchorId = thread.contextSummary?.upToMessageId
+  if (!anchorId) {
+    return valid
+  }
+  const index = valid.findIndex((message) => message.id === anchorId)
+  return index >= 0 ? valid.slice(index + 1) : valid
+}
+
 export function canvasRequestMessages(messages: CanvasChatMessage[]): CanvasAiMessage[] {
   return messages
     .filter((message) => !message.deliveryError)
-    .slice(-CANVAS_AI_HISTORY_WINDOW)
+    .slice(-MAX_UNCOMPACTED_REQUEST_MESSAGES)
     .map(({ role, content, references, attachments }) => ({
       role,
       content,
       attachments: attachments?.map((file) => ({ ...file })),
       references: references?.map(({ id, outputId, sourceId }) => ({ id, outputId, sourceId })),
     }))
+}
+
+export async function compactCanvasThread(thread: CanvasConversation, canvasTitle?: string) {
+  if (thread.pending || thread.compacting) {
+    return
+  }
+  const active = uncompactedConversationMessages(thread).slice(-MAX_UNCOMPACTED_REQUEST_MESSAGES)
+  if (active.length < 4) {
+    return
+  }
+  const requestId = crypto.randomUUID()
+  thread.compacting = true
+  thread.error = ''
+  thread.step = '正在压缩上下文…'
+  try {
+    const result = await window.canvasApi.compactCanvasAi({
+      requestId,
+      previousSummary: thread.contextSummary?.text,
+      messages: canvasRequestMessages(active),
+      canvasTitle,
+    })
+    const boundary = active[result.compactedDeltaCount - 1]
+    if (boundary) {
+      thread.contextSummary = {
+        text: result.summary,
+        upToMessageId: boundary.id,
+        compactedCount: (thread.contextSummary?.compactedCount ?? 0) + result.compactedDeltaCount,
+        updatedAt: Date.now(),
+      }
+      thread.lastUsage = undefined
+    }
+  } catch (reason) {
+    thread.error = cleanErr(reason)
+  } finally {
+    thread.compacting = false
+    thread.step = ''
+  }
 }
 
 // A request belongs to the originating conversation even while its drawer is unmounted.
@@ -106,8 +200,9 @@ export async function askForCanvasConversation(
   userMessage: CanvasChatMessage,
   guard?: CanvasAiEditGuard,
   frontendId?: string,
+  sentValidMessages?: CanvasChatMessage[],
 ) {
-  if (thread.pending) {
+  if (thread.pending || thread.compacting) {
     return
   }
   const requestId = crypto.randomUUID()
@@ -125,7 +220,32 @@ export async function askForCanvasConversation(
   thread.explicitRefs = []
   thread.selectedSkillIds = []
   thread.messages.push(userMessage)
+  const replyId = crypto.randomUUID()
+  let replyMessage: CanvasChatMessage | undefined
+  function ensureReplyMessage(): CanvasChatMessage {
+    if (!replyMessage) {
+      thread.messages.push({
+        id: replyId,
+        role: 'assistant',
+        content: '',
+        streaming: true,
+      })
+      replyMessage = thread.messages.find((entry) => entry.id === replyId)
+    }
+    return replyMessage!
+  }
+  const buffer = createReplyBuffer(
+    (chunk) => {
+      ensureReplyMessage().content += chunk
+    },
+    () => {
+      if (replyMessage) {
+        replyMessage.content = ''
+      }
+    },
+  )
   let offTasks: (() => void) | undefined
+  let offStream: (() => void) | undefined
   try {
     offTasks = window.canvasApi.onTasks((snapshot) => {
       const task = snapshot.tasks.find(
@@ -138,11 +258,39 @@ export async function askForCanvasConversation(
         }
       }
     })
+    offStream = window.canvasApi.onCanvasAiStream((event) => {
+      if (event.requestId !== requestId) {
+        return
+      }
+      if (event.kind === 'delta' && event.text) {
+        buffer.push(event.text)
+      } else if (event.kind === 'reset') {
+        buffer.reset()
+      } else if (event.kind === 'step' && event.step) {
+        thread.step = event.step
+      }
+    })
     const result = await window.canvasApi.askCanvasAi({ ...request, requestId }, frontendId)
-    const reply: CanvasChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: result.message,
+    await buffer.finish(result.message)
+    const reply = ensureReplyMessage()
+    if (reply.content !== result.message) {
+      reply.content = result.message
+    }
+    delete reply.streaming
+    if (result.compaction && sentValidMessages?.length) {
+      const boundary = sentValidMessages[result.compaction.compactedDeltaCount - 1]
+      if (boundary) {
+        thread.contextSummary = {
+          text: result.compaction.text,
+          upToMessageId: boundary.id,
+          compactedCount:
+            (thread.contextSummary?.compactedCount ?? 0) + result.compaction.compactedDeltaCount,
+          updatedAt: Date.now(),
+        }
+      }
+    }
+    if (result.usage) {
+      thread.lastUsage = result.usage
     }
     if (request.mode === 'edit' && result.edit && guard) {
       const referencedIds = new Set(request.referencedIds)
@@ -165,9 +313,12 @@ export async function askForCanvasConversation(
         error: '',
       }
     }
-    thread.messages.push(reply)
     return reply
   } catch (reason) {
+    buffer.stop()
+    if (replyMessage) {
+      thread.messages = thread.messages.filter((message) => message.id !== replyId)
+    }
     const error = cleanErr(reason)
     if (hasCanvasChatDraft(thread) || thread.importingAttachments) {
       const failedMessage = thread.messages.find((message) => message.id === userMessage.id)
@@ -187,6 +338,8 @@ export async function askForCanvasConversation(
       throw reason
     }
   } finally {
+    buffer.stop()
+    offStream?.()
     offTasks?.()
     thread.pending = false
     thread.step = ''

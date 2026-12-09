@@ -22,8 +22,9 @@ import {
   CANVAS_TOOLS,
   defaultCanvasVersion,
   isGenerateKind,
+  activeOperationOutput,
   allOperationOutputs,
-  ensureOutputBranch,
+  fitInlineOutput,
   type CanvasAsset,
   type CanvasImage,
   type CanvasOperation,
@@ -56,6 +57,10 @@ export function operationLabel(kind: CanvasTool): string {
   return isGenerateKind(kind) ? '生图' : CANVAS_TOOLS[kind]
 }
 
+export function operationTitle(node: Pick<CanvasOperation, 'id' | 'kind' | 'label'>): string {
+  return node.label?.trim() || `${operationLabel(node.kind)} ${node.id}`
+}
+
 export function setCanvasReferenceMode(
   reference: PreciseReference,
   mode: PreciseReference['mode'],
@@ -82,7 +87,12 @@ export function connectImageToOperation(
   if (role === 'source' || role === 'img2img') {
     const sourceChanged = node.sourceId !== image.id
     node.sourceId = image.id
-    fitOperationBoxToImage(node, image)
+    const output = activeOperationOutput(node)
+    if (output) {
+      fitInlineOutput(node, output)
+    } else {
+      fitOperationBoxToImage(node, image)
+    }
     if (node.kind === 'inpaint') {
       if (sourceChanged) {
         node.strokes = []
@@ -355,7 +365,7 @@ export function newOperation(kind: CanvasTool, id: number, source?: CanvasImage)
     scale: 1,
     margins: { left: 0, right: 0, top: 0, bottom: 0 },
     strokes: [],
-    outputMode: 'branch',
+    outputMode: 'inline',
     outputs: [],
   }
   if (isGenerateKind(kind)) {
@@ -571,7 +581,8 @@ export async function executeCard(
       }
       node.outputs.push(output)
       node.activeOutputId = output.id
-      ensureOutputBranch(session, node, output)
+      node.outputMode = 'inline'
+      fitInlineOutput(node, output)
     }
     node.lastRun.message = workspace.messages.at(-1)?.text ?? '执行完成'
     return workspace.id

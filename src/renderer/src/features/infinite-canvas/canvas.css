@@ -3,7 +3,6 @@
   --canvas-chrome-clearance: 52px;
   --canvas-gallery-width: 296px;
   --canvas-left-offset: 0px;
-  --canvas-ai-width: min(384px, 42vw);
   --canvas-surface-bg: color-mix(in srgb, var(--side) 92%, var(--line));
   --canvas-dock-bg: color-mix(in srgb, var(--bg) 90%, transparent);
   --canvas-dock-border: color-mix(in srgb, var(--line2) 86%, transparent);
@@ -23,6 +22,12 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background-color: var(--canvas-surface-bg);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in srgb, var(--text2) 18%, transparent) 1px,
+    transparent 1.25px
+  );
 }
 
 .infinite-canvas.has-drawer {
@@ -31,17 +36,11 @@
 
 .canvas-viewport {
   position: absolute;
-  inset: 0;
+  inset: 0 var(--canvas-ai-inset, 0) 0 0;
   overflow: hidden;
   cursor: default;
   touch-action: none;
   user-select: none;
-  background-color: var(--canvas-surface-bg);
-  background-image: radial-gradient(
-    circle at 1px 1px,
-    color-mix(in srgb, var(--text2) 18%, transparent) 1px,
-    transparent 1.25px
-  );
 }
 
 .canvas-viewport.mode-pan {
@@ -249,10 +248,48 @@
   color: var(--muted);
 }
 
+.canvas-title-slot {
+  position: relative;
+  display: grid;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline: -4px;
+}
+
+.canvas-image-name,
+input.canvas-inline-title {
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 4px;
+  margin: 0;
+  overflow: hidden;
+  font: inherit;
+  line-height: 18px;
+}
+
 .canvas-image-name {
   min-width: 0;
-  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: pre;
+  cursor: text;
+}
+
+.canvas-image-name.is-hidden {
+  visibility: hidden;
+}
+
+input.canvas-inline-title {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--pink-line);
 }
 
 .canvas-image-meta {
@@ -264,11 +301,11 @@
 }
 
 .canvas-image-wrap:hover .canvas-image-label,
-.canvas-image[aria-pressed='true'] .canvas-image-label {
+.canvas-image-wrap.is-selected .canvas-image-label {
   color: var(--text);
 }
 
-.canvas-image[aria-pressed='true'] .canvas-image-label .icon {
+.canvas-image-wrap.is-selected .canvas-image-label .icon {
   color: var(--pink);
 }
 

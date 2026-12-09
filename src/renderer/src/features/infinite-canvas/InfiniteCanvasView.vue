@@ -51,6 +51,7 @@ import {
   isGenerateKind,
   newOperation,
   operationLabel,
+  operationTitle,
   TOOL_ICONS,
   type CanvasWireRole,
 } from './operations'
@@ -174,7 +175,28 @@ const leftSidebarInset = computed(() => {
   }
   return (isCompactLayout.value ? 248 : 296) + 12
 })
-const rightDrawerInset = computed(() => (aiOpen.value ? 384 + 12 : 0))
+const widthStorageKey = 'np-canvas-ai-width'
+const savedWidth = Number(localStorage.getItem(widthStorageKey))
+const preferredDrawerWidth = ref(Number.isFinite(savedWidth) && savedWidth > 0 ? savedWidth : 384)
+const drawerWidthLimit = ref(Math.floor(window.innerWidth * 0.65))
+const drawerWidth = computed(() =>
+  Math.min(drawerWidthLimit.value, 560, Math.max(340, preferredDrawerWidth.value)),
+)
+const rightDrawerInset = computed(() => (aiOpen.value ? drawerWidth.value + 12 : 0))
+
+function syncDrawerWidthLimit() {
+  drawerWidthLimit.value = Math.floor(window.innerWidth * 0.65)
+}
+
+function resizeAiDrawer(width: number, persist: boolean) {
+  preferredDrawerWidth.value = Math.min(drawerWidthLimit.value, 560, Math.max(340, width))
+  if (persist) {
+    localStorage.setItem(widthStorageKey, String(preferredDrawerWidth.value))
+  }
+}
+
+onMounted(() => window.addEventListener('resize', syncDrawerWidthLimit))
+onBeforeUnmount(() => window.removeEventListener('resize', syncDrawerWidthLimit))
 
 const browsingGallery = computed(() => galleryOpen.value && materialSource.value === 'gallery')
 const browsingFavorites = computed(() => galleryOpen.value && materialSource.value === 'favorites')
@@ -212,7 +234,6 @@ const {
   cancelGesture,
 } = useCanvasViewport(() => props.session, {
   leftInset: leftSidebarInset,
-  rightInset: rightDrawerInset,
 })
 const history = canvasHistory(props.session)
 const editingGroup = computed(() => !!(gestureType.value || dialogNode.value))
@@ -580,6 +601,11 @@ const visibleNodeAssets = computed(() => {
     if (!fitsCanvasThumbnail(bounds.width, bounds.height)) {
       continue
     }
+    const output = activeOperationOutput(node, allOperationOutputs(props.session, node))
+    if (output) {
+      assets.push(output.asset)
+      continue
+    }
     const source = props.session.images.find((image) => image.id === node.sourceId)?.asset
     if (source?.kind === 'gallery') {
       assets.push(source)
@@ -670,7 +696,8 @@ function wireHint(edge: WorkflowConnection) {
 
 function operationAspectRatio(node: CanvasOperation) {
   const source = props.session.images.find((image) => image.id === node.sourceId)
-  return source ? imageAspectRatio(source, node) : node.width / node.height
+  const hasInlineOutput = allOperationOutputs(props.session, node).length > 0
+  return source && !hasInlineOutput ? imageAspectRatio(source, node) : node.width / node.height
 }
 
 function resizeByKey(event: KeyboardEvent, box: CanvasBox, ratio: number, min = 120, max = 1400) {
@@ -795,8 +822,7 @@ function connectWire(origin: CanvasImage | CanvasOperation, target: CanvasImage 
 }
 
 function wireTargetLabel(box: CanvasImage | CanvasOperation) {
-  const label = 'asset' in box ? box.asset.label || '图片' : operationLabel(box.kind)
-  return `${label} #${box.id}`
+  return 'asset' in box ? box.asset.label?.trim() || `图片 ${box.id}` : operationTitle(box)
 }
 
 const wireOptions = computed(() => {
@@ -1416,7 +1442,7 @@ function focusAiNode(id: number, tab?: OperationDialogTab) {
     return
   }
   selectImage(box)
-  fitImages(unobstructedWidth(), [box])
+  fitImages(unobstructedWidth(), [box], true)
   highlightLocated(box.id)
   if (tab && operation) {
     openOperationDialog(operation, tab)
@@ -1457,10 +1483,11 @@ function handleAiEdit(
   edit: CanvasAiEdit,
   guard: CanvasAiEditGuard,
   done: (targets: CanvasAiAppliedTarget[], error?: string) => void,
+  placedDimensions?: ReadonlyMap<string, { width: number; height: number }>,
 ) {
   try {
     const result = history.transaction(() =>
-      applyCanvasAiEdit(props.session, edit, worldPoint(), guard),
+      applyCanvasAiEdit(props.session, edit, worldPoint(), guard, placedDimensions),
     )
     if (result.selectedId !== null) {
       const target = props.session.operations.find((item) => item.id === result.selectedId)
@@ -1546,6 +1573,81 @@ function openCanvasMenu(event: MouseEvent) {
     world: worldPoint(event),
     serial: ++menuSerial,
     nodeIds,
+  }
+}
+
+const renameTarget = ref<{ id: number; request: number }>()
+let renameSerial = 0
+const renamingImageId = ref<number | null>(null)
+const imageRenameDraft = ref('')
+const imageRenameInput = ref<HTMLInputElement | null>(null)
+
+async function startImageRename(image: CanvasImage) {
+  renamingImageId.value = image.id
+  imageRenameDraft.value = image.asset.label ?? `图片 ${image.id}`
+  await nextTick()
+  const input = Array.isArray(imageRenameInput.value)
+    ? imageRenameInput.value[0]
+    : imageRenameInput.value
+  input?.focus({ preventScroll: true })
+  input?.select()
+}
+
+function finishImageRename(image: CanvasImage, save = true) {
+  if (renamingImageId.value !== image.id) {
+    return
+  }
+  const next = imageRenameDraft.value.trim()
+  renamingImageId.value = null
+  if (!save) {
+    return
+  }
+  const defaultName = `图片 ${image.id}`
+  const current = image.asset.label?.trim() ?? ''
+  if (image.asset.kind === 'favorite') {
+    const label = next || defaultName
+    if (label !== current) {
+      history.transaction(() => {
+        image.asset.label = label
+      })
+    }
+    return
+  }
+  const normalized = !next || next === defaultName ? undefined : next
+  if ((normalized ?? '') !== current) {
+    history.transaction(() => {
+      image.asset.label = normalized
+    })
+  }
+}
+
+function onImageRenameEnter(event: KeyboardEvent, image: CanvasImage) {
+  if (event.isComposing || event.keyCode === 229) {
+    return
+  }
+  event.preventDefault()
+  finishImageRename(image, true)
+}
+
+function renameOperationNode(node: CanvasOperation, nextLabel: string) {
+  const normalized = nextLabel.trim() || undefined
+  if ((normalized ?? '') === (node.label?.trim() ?? '')) {
+    return
+  }
+  history.transaction(() => {
+    node.label = normalized
+  })
+}
+
+function triggerNodeRename(target?: SelectedCanvasTarget | null) {
+  const active = target ?? selectedTarget.value
+  if (!active) {
+    return
+  }
+  if (active.kind === 'image') {
+    startImageRename(active.image).catch(() => {})
+  } else {
+    renameTarget.value = { id: active.node.id, request: ++renameSerial }
   }
 }
 
@@ -1937,10 +2039,15 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
     disabled: !asset,
     run: () => asset && imageFileAction(action, asset),
   })
+  const renameItem: CanvasMenuItem = {
+    label: '重命名',
+    shortcut: 'F2',
+    run: () => triggerNodeRename(target),
+  }
   if (target.kind === 'image') {
     const image = target.image
     return [
-      [addToChat],
+      [addToChat, renameItem],
       [copy, duplicate, fileItem('copy', '复制图片', image.asset), paste],
       [newNodes, { label: '用此图配方生图', run: () => createFromRecipe(image) }],
       [fileItem('save', '另存为…', image.asset), fileItem('reveal', '在文件夹中显示', image.asset)],
@@ -1995,7 +2102,7 @@ const menuGroups = computed<CanvasMenuItem[][]>(() => {
   }
   actions.push(fileItem('save', '另存为…', output?.asset))
   return [
-    [addToChat],
+    [addToChat, renameItem],
     [copy, duplicate, extract, fileItem('copy', '复制图片', asset), paste],
     actions,
     [remove],
@@ -2050,6 +2157,12 @@ function handleCanvasShortcut(event: KeyboardEvent) {
     if (key === 'h') {
       event.preventDefault()
       interactionMode.value = 'pan'
+      return
+    }
+    if (key === 'f2' && selectedIds.value.length <= 1 && selectedTarget.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      triggerNodeRename(selectedTarget.value)
       return
     }
   }
@@ -2151,6 +2264,10 @@ onBeforeUnmount(() => {
 <template>
   <section
     class="infinite-canvas"
+    :style="{
+      '--canvas-ai-width': drawerWidth + 'px',
+      '--canvas-ai-inset': rightDrawerInset + 'px',
+    }"
     :class="{ 'has-drawer': galleryOpen }"
     aria-label="画布"
     @keydown.esc="handleEscape"
@@ -2412,7 +2529,10 @@ onBeforeUnmount(() => {
       @create-operation="(request) => placeOperation('generate', undefined, request)"
     />
 
-    <div class="canvas-surface">
+    <div
+      class="canvas-surface"
+      :style="canvasBackground"
+    >
       <div
         ref="viewport"
         class="canvas-viewport"
@@ -2425,7 +2545,6 @@ onBeforeUnmount(() => {
           'is-wiring': Boolean(wireDrag),
           'has-alt-key': altPressed,
         }"
-        :style="canvasBackground"
         tabindex="0"
         aria-label="画布视口"
         aria-description="拖动或缩放元素时自动对齐，按住 Alt 暂停吸附。方向键微调选中元素，按住 Shift 每次移动 10 个画布单位"
@@ -2582,7 +2701,10 @@ onBeforeUnmount(() => {
           v-for="{ image, bounds } in visibleImages"
           :key="image.id"
           class="canvas-image-wrap"
-          :class="{ 'canvas-target-located': locatedId === image.id }"
+          :class="{
+            'is-selected': isSelected(image.id),
+            'canvas-target-located': locatedId === image.id,
+          }"
           :data-image-id="image.id"
           :data-port-node="image.id"
           :bounds="bounds"
@@ -2594,6 +2716,51 @@ onBeforeUnmount(() => {
           @wire="(event, side) => startWire(image, event, side)"
           @choose-wire="chooseWire(image)"
         >
+          <div
+            v-if="bounds.width >= 65 || renamingImageId === image.id"
+            class="canvas-image-label"
+            :title="assetTitle(image.asset)"
+            @pointerdown.stop
+          >
+            <Icon
+              name="image"
+              :size="12"
+            />
+            <span class="canvas-title-slot">
+              <input
+                v-if="renamingImageId === image.id"
+                ref="imageRenameInput"
+                v-model="imageRenameDraft"
+                class="canvas-inline-title"
+                aria-label="重命名图片"
+                @pointerdown.stop
+                @click.stop
+                @dblclick.stop
+                @keydown.stop
+                @blur="finishImageRename(image, true)"
+                @keydown.enter="onImageRenameEnter($event, image)"
+                @keydown.esc.stop.prevent="finishImageRename(image, false)"
+              />
+              <span
+                class="canvas-image-name"
+                :class="{ 'is-hidden': renamingImageId === image.id }"
+                @pointerdown.stop
+                @click.stop="selectImage(image)"
+                @dblclick.stop="startImageRename(image)"
+                >{{
+                  renamingImageId === image.id
+                    ? imageRenameDraft || '\u00a0'
+                    : (image.asset.label ?? `图片 ${image.id}`)
+                }}</span
+              >
+            </span>
+            <span
+              v-if="image.asset.width && image.asset.height && bounds.width >= 160"
+              class="canvas-image-meta"
+            >
+              {{ image.asset.width }}×{{ image.asset.height }}
+            </span>
+          </div>
           <button
             class="canvas-image"
             :class="{ 'wire-hovered': wireDrag?.target?.id === image.id }"
@@ -2606,23 +2773,6 @@ onBeforeUnmount(() => {
             @focus="selectImage(image)"
             @click="selectImage(image)"
           >
-            <span
-              v-if="bounds.width >= 65"
-              class="canvas-image-label"
-              :title="assetTitle(image.asset)"
-            >
-              <Icon
-                name="image"
-                :size="12"
-              />
-              <span class="canvas-image-name">{{ image.asset.label ?? `图片 ${image.id}` }}</span>
-              <span
-                v-if="image.asset.width && image.asset.height && bounds.width >= 160"
-                class="canvas-image-meta"
-              >
-                {{ image.asset.width }}×{{ image.asset.height }}
-              </span>
-            </span>
             <span class="canvas-image-frame">
               <CanvasThumbnail
                 :preview="nodePreview(image.asset, bounds)"
@@ -2662,8 +2812,10 @@ onBeforeUnmount(() => {
             :node="node"
             :session="session"
             :source-preview="operationSourcePreview(node, bounds)"
+            :image-preview="(asset) => nodePreview(asset, bounds)"
             :selected="isSelected(node.id)"
             :wire-hovered="wireDrag?.target?.id === node.id"
+            :rename-request="renameTarget?.id === node.id ? renameTarget.request : undefined"
             :style="{
               width: node.width + 'px',
               height: node.height + 'px',
@@ -2675,6 +2827,7 @@ onBeforeUnmount(() => {
             @nudge="nudgeSelection"
             @select="selectImage(node)"
             @open-primary="openSelectedPrimaryTool(node)"
+            @rename="renameOperationNode(node, $event)"
           />
         </CanvasPortNode>
       </div>
@@ -2886,11 +3039,14 @@ onBeforeUnmount(() => {
       <CanvasAiDrawer
         v-if="aiOpen"
         ref="aiDrawerRef"
+        :width="drawerWidth"
+        :max-width="Math.min(drawerWidthLimit, 560)"
         :place-attachment="placeChatAttachment"
         :session="session"
         :title="title"
         :chat="chat"
         :image-preview="imagePreview"
+        @resize="resizeAiDrawer"
         @focus-reference="focusAiReference"
         @close="closeAiDrawer"
         @focus-classic="emit('exit')"

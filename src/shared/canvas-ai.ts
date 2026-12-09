@@ -134,6 +134,7 @@ export interface CanvasAiOutputSummary {
 export interface CanvasAiOperationSummary {
   id: number
   kind: CanvasTool
+  label?: string
   x: number
   y: number
   width: number
@@ -177,10 +178,17 @@ export interface CanvasAiSnapshot {
   operations: CanvasAiOperationSummary[]
 }
 
+export interface CanvasAiPlaceImage {
+  tempId: string
+  imageName: string
+  label?: string
+}
+
 export interface CanvasAiCreateOperation {
   tempId?: string
   kind: Exclude<CanvasTool, 'img2img'>
   sourceImageId?: number
+  sourceImageTempId?: string
   afterTempId?: string
   base?: string
   negative?: string
@@ -202,7 +210,8 @@ export interface CanvasAiCreateOperation {
   scale?: 1 | 1.5
   margins?: Partial<{ left: number; right: number; top: number; bottom: number }>
   preciseReferences?: {
-    imageId: number
+    imageId?: number
+    imageTempId?: string
     mode?: CanvasAiReferenceMode
     strength?: number
     fidelity?: number
@@ -210,7 +219,8 @@ export interface CanvasAiCreateOperation {
     bindingOverrides?: PreciseReference['bindingOverrides']
   }[]
   vibeReferences?: {
-    imageId: number
+    imageId?: number
+    imageTempId?: string
     strength?: number
     information?: number
   }[]
@@ -220,6 +230,7 @@ export interface CanvasAiUpdateOperation {
   id: number
   kind?: Exclude<CanvasTool, 'img2img'>
   sourceImageId?: number | null
+  sourceImageTempId?: string
   base?: string
   negative?: string
   characters?: AiCharacter[]
@@ -242,7 +253,8 @@ export interface CanvasAiUpdateOperation {
 }
 
 export interface CanvasAiConnectWire {
-  imageId: number
+  imageId?: number
+  imageTempId?: string
   operationId?: number
   operationTempId?: string
   role: CanvasAiWireRole
@@ -260,6 +272,7 @@ export interface CanvasAiDisconnectWire {
 }
 
 export interface CanvasAiEdit {
+  placeImages?: CanvasAiPlaceImage[]
   createOperations?: CanvasAiCreateOperation[]
   updateOperations?: CanvasAiUpdateOperation[]
   connectWires?: CanvasAiConnectWire[]
@@ -273,10 +286,47 @@ export interface CanvasAiMaskPreview {
   png: string
 }
 
+export interface CanvasContextCompaction {
+  text: string
+  /** 本次新压缩覆盖的未压缩消息条数（从请求 messages 头部起算） */
+  compactedDeltaCount: number
+}
+
+export interface CanvasAiUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  contextWindow: number
+  estimated?: boolean
+}
+
+export interface CanvasAiStreamEvent {
+  requestId: string
+  kind: 'delta' | 'step' | 'reset'
+  text?: string
+  step?: string
+}
+
+export interface CanvasAiCompactRequest {
+  requestId?: string
+  previousSummary?: string
+  messages: CanvasAiMessage[]
+  canvasTitle?: string
+}
+
+export interface CanvasAiCompactResult {
+  summary: string
+  compactedDeltaCount: number
+}
+
 export interface CanvasAiRequest {
   maskPreviews?: CanvasAiMaskPreview[]
   mode: CanvasAiMode
   messages: CanvasAiMessage[]
+  /** 更早对话的压缩摘要（Codex 风格自动/手动上下文压缩结果） */
+  contextSummary?: string
+  /** 上一轮服务端返回的真实 prompt tokens，用于判断是否接近自动压缩阈值 */
+  lastPromptTokens?: number
   requestId?: string
   references?: CanvasAiNodeReference[]
   referencedIds: number[]
@@ -288,6 +338,8 @@ export interface CanvasAiRequest {
 export interface CanvasAiResult {
   message: string
   edit?: CanvasAiEdit
+  compaction?: CanvasContextCompaction
+  usage?: CanvasAiUsage
 }
 
 export function canvasEditTargets(edit: CanvasAiEdit) {
@@ -303,11 +355,15 @@ export function canvasEditTargets(edit: CanvasAiEdit) {
   }
   for (const spec of edit.createOperations ?? []) {
     for (const ref of [...(spec.preciseReferences ?? []), ...(spec.vibeReferences ?? [])]) {
-      imageIds.add(ref.imageId)
+      if (typeof ref.imageId === 'number') {
+        imageIds.add(ref.imageId)
+      }
     }
   }
   for (const wire of [...(edit.connectWires ?? []), ...(edit.disconnectWires ?? [])]) {
-    imageIds.add(wire.imageId)
+    if (typeof wire.imageId === 'number') {
+      imageIds.add(wire.imageId)
+    }
     if (wire.operationId !== undefined) {
       operationIds.add(wire.operationId)
     }

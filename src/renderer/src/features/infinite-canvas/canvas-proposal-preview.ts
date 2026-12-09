@@ -25,10 +25,12 @@ export function previewCanvasProposal(
         imageIds.add(node.sourceId)
       }
     }
+    const placedNames = new Set((proposal.edit.placeImages ?? []).map((item) => item.imageName))
     const images = session.images.filter(
       (image) =>
         imageIds.has(image.id) ||
-        (image.operationId !== undefined && operationIds.has(image.operationId)),
+        (image.operationId !== undefined && operationIds.has(image.operationId)) ||
+        (image.asset.kind === 'gallery' && placedNames.has(image.asset.name)),
     )
     // Evaluate the actual edit on copies of its targets, keeping preview and receipt in sync.
     const simulation: CanvasSession = {

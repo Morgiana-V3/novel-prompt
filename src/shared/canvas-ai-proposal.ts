@@ -1,4 +1,9 @@
-import type { CanvasAiCreateOperation, CanvasAiEdit, CanvasAiUpdateOperation } from './canvas-ai'
+import type {
+  CanvasAiCreateOperation,
+  CanvasAiEdit,
+  CanvasAiPlaceImage,
+  CanvasAiUpdateOperation,
+} from './canvas-ai'
 import { assertCanvasReferenceKinds } from './canvas-ai'
 import { defaultCanvasVersion } from './canvas-project'
 import { MAX_CHARACTERS, isGridPosition, parsePosition } from './generation/presets'
@@ -67,43 +72,53 @@ const fields = {
   scale: { type: 'number', enum: [1, 1.5] },
   margins: object({ left: margin, right: margin, top: margin, bottom: margin }),
 }
+const placeImage = object(
+  {
+    tempId,
+    imageName: { type: 'string', minLength: 1, maxLength: 120 },
+    label: { type: 'string', minLength: 1, maxLength: 120 },
+  } satisfies Record<keyof CanvasAiPlaceImage, Schema>,
+  ['tempId', 'imageName'],
+)
 const create = object(
   {
     ...fields,
     tempId,
     afterTempId: tempId,
     sourceImageId: id,
+    sourceImageTempId: tempId,
     preciseReferences: list(
-      object(
-        {
-          imageId: id,
-          mode,
-          strength: amount,
-          fidelity: fraction,
-          bindingOverrides: REFERENCE_SCHEMA.items.properties.bindingOverrides,
-          targetCharacterIds: REFERENCE_SCHEMA.items.properties.targetCharacterIds,
-        },
-        ['imageId'],
-      ),
+      object({
+        imageId: id,
+        imageTempId: tempId,
+        mode,
+        strength: amount,
+        fidelity: fraction,
+        bindingOverrides: REFERENCE_SCHEMA.items.properties.bindingOverrides,
+        targetCharacterIds: REFERENCE_SCHEMA.items.properties.targetCharacterIds,
+      }),
       MAX_REFERENCES,
     ),
     vibeReferences: list(
-      object({ imageId: id, strength: fraction, information: fraction }, ['imageId']),
+      object({ imageId: id, imageTempId: tempId, strength: fraction, information: fraction }),
       MAX_VIBES,
     ),
   } satisfies Record<keyof CanvasAiCreateOperation, Schema>,
   ['kind'],
 )
 const update = object(
-  { ...fields, id, sourceImageId: { ...id, type: ['integer', 'null'] } } satisfies Record<
-    keyof CanvasAiUpdateOperation,
-    Schema
-  >,
+  {
+    ...fields,
+    id,
+    sourceImageId: { ...id, type: ['integer', 'null'] },
+    sourceImageTempId: tempId,
+  } satisfies Record<keyof CanvasAiUpdateOperation, Schema>,
   ['id'],
 )
 const connect = object(
   {
     imageId: id,
+    imageTempId: tempId,
     operationId: id,
     operationTempId: tempId,
     role,
@@ -113,7 +128,7 @@ const connect = object(
     fidelity: fraction,
     information: fraction,
   },
-  ['imageId', 'role'],
+  ['role'],
 )
 const disconnect = object({ imageId: id, operationId: id, role }, [
   'imageId',
@@ -123,6 +138,7 @@ const disconnect = object({ imageId: id, operationId: id, role }, [
 const MAX_EDIT_ITEMS = 64
 
 export const CANVAS_EDIT_SCHEMA = object({
+  placeImages: list(placeImage, MAX_EDIT_ITEMS, 1),
   createOperations: list(create, MAX_EDIT_ITEMS, 1),
   updateOperations: list(update, MAX_EDIT_ITEMS, 1),
   connectWires: list(connect, MAX_EDIT_ITEMS, 1),
@@ -166,11 +182,36 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
   if (!count || count > MAX_EDIT_ITEMS) {
     throw new Error('一份画布建议需要包含 1～64 项修改')
   }
+  const imageTempIds = new Set<string>()
+  for (const placed of edit.placeImages ?? []) {
+    if (!placed.tempId.trim() || imageTempIds.has(placed.tempId)) {
+      throw new Error('放入画布图片的 tempId 不能为空或重复')
+    }
+    if (!/^ref-[a-f0-9]{64}\.png$/.test(placed.imageName)) {
+      throw new Error('放入画布图片的 imageName 格式无效')
+    }
+    imageTempIds.add(placed.tempId)
+  }
+  const assertImageSource = (imageId: number | undefined, imageTempId: string | undefined) => {
+    if ((imageId === undefined) === (imageTempId === undefined)) {
+      throw new Error('图片引用必须指定且只指定 imageId 或 imageTempId 之一')
+    }
+    if (imageTempId !== undefined && !imageTempIds.has(imageTempId)) {
+      throw new Error(`引用的临时图片 ${imageTempId} 未在 placeImages 中声明`)
+    }
+  }
   const tempIds = new Set<string>()
   for (const spec of edit.createOperations ?? []) {
+    if (spec.sourceImageId !== undefined && spec.sourceImageTempId !== undefined) {
+      throw new Error('新建操作卡不能同时指定 sourceImageId 和 sourceImageTempId')
+    }
+    if (spec.sourceImageTempId !== undefined && !imageTempIds.has(spec.sourceImageTempId)) {
+      throw new Error(`底图临时引用 ${spec.sourceImageTempId} 未在 placeImages 中声明`)
+    }
     const version = spec.version ?? defaultCanvasVersion(spec.kind)
     checkParameters({ ...spec, version })
     for (const ref of spec.preciseReferences ?? []) {
+      assertImageSource(ref.imageId, ref.imageTempId)
       if (!validBindingOverrides(ref.bindingOverrides, ref.targetCharacterIds)) {
         throw new Error('参考覆盖的角色、描述或坐标无效')
       }
@@ -182,6 +223,9 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
       ) {
         throw new Error('仅 V5 角色类精确参考支持不重复的关联角色')
       }
+    }
+    for (const vibe of spec.vibeReferences ?? []) {
+      assertImageSource(vibe.imageId, vibe.imageTempId)
     }
     checkReferenceTargets(spec.preciseReferences ?? [], spec.characters ?? [])
     if (
@@ -213,9 +257,16 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
     if (Object.keys(update).length === 1) {
       throw new Error('更新操作卡必须提供需要修改的字段')
     }
+    if (update.sourceImageId !== undefined && update.sourceImageTempId !== undefined) {
+      throw new Error('更新操作卡不能同时指定 sourceImageId 和 sourceImageTempId')
+    }
+    if (update.sourceImageTempId !== undefined && !imageTempIds.has(update.sourceImageTempId)) {
+      throw new Error(`底图临时引用 ${update.sourceImageTempId} 未在 placeImages 中声明`)
+    }
     checkParameters(update)
   }
   for (const wire of edit.connectWires ?? []) {
+    assertImageSource(wire.imageId, wire.imageTempId)
     if ((wire.operationId === undefined) === (wire.operationTempId === undefined)) {
       throw new Error('连线必须指定且只指定一个现有卡片或新建卡片')
     }

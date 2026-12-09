@@ -318,10 +318,25 @@ export function insertChipIntoEditor(
   placeCaretAfter(space)
 }
 
-export function insertPlainTextIntoEditor(root: HTMLElement, text: string) {
-  const range = safeInsertionRange(root, captureEditorRange(root))
+export function insertPlainTextIntoEditor(
+  root: HTMLElement,
+  text: string,
+  fallbackRange: Range | null = null,
+) {
+  if (root.childNodes.length === 1 && root.firstChild instanceof HTMLBRElement) {
+    root.replaceChildren()
+  }
+  const range = safeInsertionRange(root, captureEditorRange(root) ?? fallbackRange)
   range.deleteContents()
   const textNode = document.createTextNode(text)
   range.insertNode(textNode)
-  placeCaretAfter(textNode)
+  const selection = window.getSelection()
+  if (!selection) {
+    return
+  }
+  const caret = document.createRange()
+  caret.setStart(textNode, textNode.length)
+  caret.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(caret)
 }

@@ -12,8 +12,8 @@ import CanvasMask from './CanvasMask.vue'
 import {
   cardErrors,
   isGenerateKind,
-  operationLabel,
   operationSize,
+  operationTitle,
   runningCards,
   TOOL_ICONS,
   TOOL_TONES,
@@ -170,7 +170,7 @@ const backdrop = backdropCloser(() => emit('close'))
               :size="16"
             />
           </span>
-          <h2>{{ operationLabel(card.kind) }} #{{ card.id }}</h2>
+          <h2>{{ operationTitle(card) }}</h2>
           <span
             v-if="mode"
             class="mode-pill"

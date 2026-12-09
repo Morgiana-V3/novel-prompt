@@ -13,8 +13,8 @@ import { reportError, toast } from '../../shared/lib/notifications'
 import {
   activeOperationOutput,
   allOperationOutputs,
-  ensureOutputBranch,
   extractOutputAsCanvasImage,
+  fitInlineOutput,
   type CanvasOperationOutput,
 } from './session'
 import {
@@ -332,14 +332,15 @@ function selectVersion(output: CanvasOperationOutput) {
   if (node) {
     node.outputs = outputs.value
     node.activeOutputId = output.id
-    const image = ensureOutputBranch(props.session, node, output)
-    if (image) {
-      emit('extracted', image)
-    }
+    node.outputMode = 'inline'
+    fitInlineOutput(node, output)
   }
 }
 
 async function revealVersion(output: CanvasOperationOutput) {
+  if (activeOutput.value?.id !== output.id) {
+    selectVersion(output)
+  }
   openHistory()
   await nextTick()
   const versionButton = panelRef.value?.querySelector<HTMLButtonElement>(

@@ -68,7 +68,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | `canvas:session-save`、`canvas:session-restore`                                                                                               | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `canvas:project-open`、`canvas:project-save`、`canvas:project-close`、`canvas:favorite-image`                                                 | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `agents:list`                                                                                                                                 | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/workspace/task-actions.ts`                                                                    |
-| `ai:canvas-ask`                                                                                                                               | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
+| `ai:canvas-ask`、`ai:canvas-compact`                                                                                                          | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
 | `ai:inpaint-plan-cancel`                                                                                                                      | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
 | `ai:inpaint-plan`                                                                                                                             | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
 | `ai:optimize`                                                                                                                                 | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
@@ -189,6 +189,7 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 | `update:state`                                                   | `src/preload/api/application.ts` |
 | `progress`                                                       | `src/preload/api/application.ts` |
 | `ai:step`                                                        | `src/preload/api/application.ts` |
+| `ai:canvas-stream`                                               | `src/preload/canvas.ts`          |
 | `desktop:state`                                                  | `src/preload/api/desktop.ts`     |
 | `desktop:reply`                                                  | `src/preload/api/desktop.ts`     |
 | `canvas:command`、`canvas:command-cancel`                        | `src/preload/canvas.ts`          |

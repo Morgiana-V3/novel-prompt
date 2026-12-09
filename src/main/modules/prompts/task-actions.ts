@@ -1,4 +1,4 @@
-import type { CanvasAiRequest } from '../../../shared/canvas-ai'
+import type { CanvasAiCompactRequest, CanvasAiRequest } from '../../../shared/canvas-ai'
 import type { IpcActions } from '../../../shared/contracts/api'
 import type {
   AiInpaintRequest,
@@ -6,7 +6,7 @@ import type {
   AiPreviewRequest,
 } from '../../../shared/prompts/types'
 import type { TaskContext } from '../tasks/context'
-import { askCanvasAi } from './canvas-agent'
+import { askCanvasAi, compactCanvasConversation } from './canvas-agent'
 import { planInpaint } from './inpaint-planner'
 import { optimizePrompt } from './optimizer'
 import { previewPrompt } from './previewer'
@@ -81,6 +81,9 @@ export function createPromptsActions(context: TaskContext) {
                 }
               },
               signal,
+              (event) => {
+                send('ai:canvas-stream', event)
+              },
             )
           } finally {
             front?.signal.removeEventListener('abort', cancel)
@@ -89,5 +92,20 @@ export function createPromptsActions(context: TaskContext) {
         { targetId: req.requestId, ...(front ? { origin: 'agent', label: front.label } : {}) },
       )
     },
+    'ai:canvas-compact': (req: CanvasAiCompactRequest) =>
+      tasks.run(
+        'canvas-ai',
+        ({ id, signal, progress }) =>
+          compactCanvasConversation(
+            req,
+            (step) => {
+              if (progress(step)) {
+                send('ai:step', { id, kind: 'canvas', step })
+              }
+            },
+            signal,
+          ),
+        { targetId: req.requestId },
+      ),
   } satisfies Partial<IpcActions>
 }

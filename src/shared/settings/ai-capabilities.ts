@@ -234,3 +234,42 @@ export function buildChatModelParams(params: {
   out.temperature = params.temperature ?? 0.7
   return out
 }
+
+/** 估算各厂商/模型的上下文窗口上限（token），用于自动上下文压缩阈值计算。 */
+export function estimateModelContextWindow(baseUrl: string, model: string): number {
+  const vendor = detectAiVendor(baseUrl, model)
+  const id = normalizeModelId(model)
+
+  if (vendor === 'gemini') {
+    return 1_000_000
+  }
+  if (vendor === 'openai') {
+    if (/^(gpt-[56]|o[34])/i.test(id)) {
+      return 200_000
+    }
+    return 128_000
+  }
+  if (vendor === 'grok') {
+    return 131_072
+  }
+  if (vendor === 'deepseek') {
+    return 128_000
+  }
+  if (vendor === 'kimi' || vendor === 'qwen' || vendor === 'glm') {
+    return 128_000
+  }
+  return 64_000
+}
+
+/** 已知支持 OpenAI `stream_options: { include_usage: true }` 的主流厂商。 */
+export function supportsStreamUsageOption(baseUrl: string, model: string): boolean {
+  const vendor = detectAiVendor(baseUrl, model)
+  return (
+    vendor === 'openai' ||
+    vendor === 'deepseek' ||
+    vendor === 'gemini' ||
+    vendor === 'grok' ||
+    vendor === 'qwen' ||
+    vendor === 'kimi'
+  )
+}

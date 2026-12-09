@@ -62,6 +62,7 @@ function chatCloseState(tab: CanvasProjectTab) {
       thread.attachments,
       thread.explicitRefs,
       thread.selectedSkillIds,
+      thread.contextSummary?.updatedAt ?? 0,
       thread.messages.map((message) => [message.id, !!message.proposal]),
     ]),
   )

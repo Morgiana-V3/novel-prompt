@@ -5,7 +5,6 @@ import {
   aiProfileLabel,
   resolveAiProfiles,
 } from '@shared/settings/ai-profiles'
-import { modelVision, visionProvider } from '@shared/settings/vision'
 import type { AiModelProfile } from '@shared/settings/types'
 import { cleanErr } from '../../shared/lib/format'
 import { toast } from '../../shared/lib/notifications'
@@ -35,8 +34,9 @@ const activeText = computed(() =>
   active.value && configured.value ? aiProfileLabel(active.value) : '配置 AI 模型',
 )
 
-function hasVision(profile: AiModelProfile): boolean {
-  return modelVision(profile.model) === 'yes' || Boolean(visionProvider(profile))
+function profileTooltip(profile: AiModelProfile): string {
+  const label = aiProfileLabel(profile)
+  return profile.model && profile.model !== label ? `${label} · ${profile.model}` : label
 }
 
 function place() {
@@ -144,26 +144,15 @@ function openSettings() {
         class="amp-item"
         :class="{ active: profile.id === active?.id }"
         :aria-selected="profile.id === active?.id"
+        :title="profileTooltip(profile)"
         @click="choose(profile)"
       >
-        <span class="amp-item-main">
-          <span class="amp-item-head">
-            <strong class="amp-item-name">{{ aiProfileLabel(profile) }}</strong>
-            <span
-              v-if="!aiProfileConfigured(profile)"
-              class="amp-badge warn"
-              >未配置</span
-            >
-            <span
-              v-else-if="hasVision(profile)"
-              class="amp-badge"
-              >识图</span
-            >
-          </span>
-          <small
-            v-if="profile.model && profile.model !== aiProfileLabel(profile)"
-            class="amp-item-model"
-            >{{ profile.model }}</small
+        <span class="amp-item-head">
+          <span class="amp-item-name">{{ aiProfileLabel(profile) }}</span>
+          <span
+            v-if="!aiProfileConfigured(profile)"
+            class="amp-badge warn"
+            >未配置</span
           >
         </span>
         <Icon
@@ -279,7 +268,8 @@ function openSettings() {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  height: 32px;
+  padding: 0 8px;
   border-radius: 8px;
   text-align: left;
   color: var(--text);
@@ -295,15 +285,9 @@ function openSettings() {
   color: var(--pink-deep);
 }
 
-.amp-item-main {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  gap: 2px;
-}
-
 .amp-item-head {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -314,15 +298,7 @@ function openSettings() {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12.5px;
-  font-weight: 560;
-}
-
-.amp-item-model {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 11px;
+  font-weight: 500;
 }
 
 .amp-badge {

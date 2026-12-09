@@ -1,8 +1,11 @@
 import { authorizePaidOperation, operationSignal } from '../../infrastructure/operation-policy'
 import { net } from 'electron'
 import { reportUsage } from '../../infrastructure/usage-context'
-import { readTokenUsage } from '../../../shared/statistics/model'
-import { buildChatModelParams } from '../../../shared/settings/ai-capabilities'
+import { readTokenUsage, type TokenUsage } from '../../../shared/statistics/model'
+import {
+  buildChatModelParams,
+  supportsStreamUsageOption,
+} from '../../../shared/settings/ai-capabilities'
 import type { AiModelOption, AiModelsResult, ReasoningEffort } from '../../../shared/settings/types'
 
 export interface ToolCall {
@@ -37,6 +40,14 @@ export interface ChatOptions {
   onDispatch?: () => void
   /** A valid provider message was returned; this does not assert content correctness. */
   onResponse?: () => void
+  /** 开启 SSE 流式输出，并在收到可见正文分片时实时回调 */
+  onTextDelta?: (delta: string) => void
+  /** 流式收到思考链分片时回调 */
+  onReasoningDelta?: (delta: string) => void
+  /** 流式解析出工具调用名称时回调一次 */
+  onToolCallStart?: (name: string) => void
+  /** 返回本次请求解析后的 Token 用量 */
+  onTokenUsage?: (usage: TokenUsage) => void
 }
 
 export function normalizeApiBaseUrl(baseUrl: string): string {
@@ -148,6 +159,7 @@ export async function requestChat(
   }
   const url = `${normalizeApiBaseUrl(baseUrl)}/chat/completions`
   const thinkingOn = opts.thinking !== false && reasoningEffort !== 'off'
+  const streaming = Boolean((opts.onTextDelta || opts.onReasoningDelta) && !opts.json)
 
   const body: Record<string, unknown> = {
     model: model.trim().replace(/^models\//i, ''),
@@ -160,6 +172,12 @@ export async function requestChat(
       thinking: opts.thinking,
       hasTools: Boolean(opts.tools?.length),
     }),
+  }
+  if (streaming) {
+    body.stream = true
+    if (supportsStreamUsageOption(baseUrl, model)) {
+      body.stream_options = { include_usage: true }
+    }
   }
   if (opts.tools?.length) {
     body.tools = opts.tools
@@ -208,9 +226,18 @@ export async function requestChat(
       requestSignal,
       (usage) => {
         recorded = true
-        reportUsage(provider, model, readTokenUsage(usage))
+        const parsed = readTokenUsage(usage)
+        reportUsage(provider, model, parsed)
+        opts.onTokenUsage?.(parsed)
       },
       opts.onDispatch,
+      streaming
+        ? {
+            onTextDelta: opts.onTextDelta,
+            onReasoningDelta: opts.onReasoningDelta,
+            onToolCallStart: opts.onToolCallStart,
+          }
+        : undefined,
     )
     opts.onResponse?.()
     validateReply(reply, opts.tools)
@@ -366,6 +393,235 @@ function httpError(status: number, detail: string): AiServiceError {
   return new AiServiceError(`AI 服务请求失败（HTTP ${status}）${tail}`, status, detail)
 }
 
+interface StreamCallbacks {
+  onTextDelta?: (delta: string) => void
+  onReasoningDelta?: (delta: string) => void
+  onToolCallStart?: (name: string) => void
+}
+
+function extractTextContent(
+  content: string | null | undefined | { type?: string; text?: string }[],
+  refusal?: string | null,
+): string | null {
+  if (typeof content === 'string') {
+    return content
+  }
+  if (Array.isArray(content)) {
+    return content.map((part) => (part && typeof part.text === 'string' ? part.text : '')).join('')
+  }
+  if (typeof refusal === 'string' && refusal.trim()) {
+    return refusal.trim()
+  }
+  return null
+}
+
+function parseJsonReply(
+  text: string,
+  apiKey: string,
+  onUsage: (usage: unknown) => void,
+  stream?: StreamCallbacks,
+): ChatMessage {
+  if (!text.trim()) {
+    throw paidChatError('AI 服务返回了空响应')
+  }
+  let data: {
+    choices?: {
+      message?: Omit<ChatMessage, 'content'> & {
+        content?: string | null | { type?: string; text?: string }[]
+        refusal?: string | null
+      }
+    }[]
+    usage?: unknown
+  }
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw paidChatError(
+      `AI 服务返回的不是有效数据，请检查 Base URL 是否指向 OpenAI 兼容接口：${serverDetail(text, apiKey).slice(0, 120)}`,
+    )
+  }
+  onUsage(data?.usage)
+  const msg = data?.choices?.[0]?.message
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    throw paidChatError('AI 服务响应缺少有效消息')
+  }
+  const normalizedContent = extractTextContent(msg.content, msg.refusal)
+  const out: ChatMessage = { role: 'assistant', content: normalizedContent }
+  if (msg.reasoning_content) {
+    out.reasoning_content = msg.reasoning_content
+  }
+  if (msg.tool_calls != null) {
+    out.tool_calls = msg.tool_calls
+  }
+  if (stream && normalizedContent) {
+    stream.onTextDelta?.(normalizedContent)
+  }
+  return out
+}
+
+interface SseDeltaToolCall {
+  index?: number
+  id?: string
+  type?: string
+  function?: { name?: string; arguments?: string }
+}
+
+interface SseChunkPayload {
+  error?: { message?: string } | string
+  usage?: unknown
+  choices?: {
+    delta?: {
+      content?: string | null | { type?: string; text?: string }[]
+      refusal?: string | null
+      reasoning_content?: string | null
+      reasoning?: string | null
+      tool_calls?: SseDeltaToolCall[]
+    }
+  }[]
+}
+
+async function readSseReply(
+  res: Response,
+  apiKey: string,
+  onUsage: (usage: unknown) => void,
+  stream: StreamCallbacks,
+): Promise<ChatMessage> {
+  if (!res.body) {
+    return parseJsonReply(await res.text(), apiKey, onUsage, stream)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let done = false
+  let lastUsage: unknown
+  const contentParts: string[] = []
+  const reasoningParts: string[] = []
+  const toolCalls = new Map<
+    number,
+    { id: string; type: 'function'; function: { name: string; arguments: string } }
+  >()
+  const announcedTools = new Set<number>()
+
+  const consumeLine = (rawLine: string) => {
+    const line = rawLine.trim()
+    if (!line || line.startsWith(':') || !line.startsWith('data:')) {
+      return
+    }
+    const payload = line.slice(5).trim()
+    if (!payload) {
+      return
+    }
+    if (payload === '[DONE]') {
+      done = true
+      return
+    }
+    let chunk: SseChunkPayload
+    try {
+      chunk = JSON.parse(payload) as SseChunkPayload
+    } catch {
+      return
+    }
+    if (chunk.error) {
+      const detail =
+        typeof chunk.error === 'string'
+          ? chunk.error
+          : (chunk.error.message ?? JSON.stringify(chunk.error))
+      throw paidChatError(`AI 流式响应中断：${serverDetail(detail, apiKey)}`)
+    }
+    if (chunk.usage != null) {
+      lastUsage = chunk.usage
+    }
+    const delta = chunk.choices?.[0]?.delta
+    if (!delta || typeof delta !== 'object') {
+      return
+    }
+    let reasoning = ''
+    if (typeof delta.reasoning_content === 'string') {
+      reasoning = delta.reasoning_content
+    } else if (typeof delta.reasoning === 'string') {
+      reasoning = delta.reasoning
+    }
+    if (reasoning) {
+      reasoningParts.push(reasoning)
+      stream.onReasoningDelta?.(reasoning)
+    }
+    const textChunk = extractTextContent(delta.content, delta.refusal)
+    if (textChunk) {
+      contentParts.push(textChunk)
+      stream.onTextDelta?.(textChunk)
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = typeof tc.index === 'number' ? tc.index : 0
+        const entry = toolCalls.get(idx) ?? {
+          id: '',
+          type: 'function' as const,
+          function: { name: '', arguments: '' },
+        }
+        if (typeof tc.id === 'string' && tc.id) {
+          entry.id += tc.id
+        }
+        if (typeof tc.function?.name === 'string' && tc.function.name) {
+          entry.function.name += tc.function.name
+        }
+        if (typeof tc.function?.arguments === 'string' && tc.function.arguments) {
+          entry.function.arguments += tc.function.arguments
+        }
+        toolCalls.set(idx, entry)
+        if (entry.function.name && !announcedTools.has(idx)) {
+          announcedTools.add(idx)
+          stream.onToolCallStart?.(entry.function.name)
+        }
+      }
+    }
+  }
+
+  try {
+    while (!done) {
+      const { value, done: readerDone } = await reader.read()
+      if (readerDone) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      let newlineIndex = buffer.indexOf('\n')
+      while (newlineIndex >= 0) {
+        consumeLine(buffer.slice(0, newlineIndex))
+        buffer = buffer.slice(newlineIndex + 1)
+        if (done) {
+          break
+        }
+        newlineIndex = buffer.indexOf('\n')
+      }
+    }
+    buffer += decoder.decode()
+    if (!done && buffer.trim()) {
+      for (const tailLine of buffer.split('\n')) {
+        consumeLine(tailLine)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+
+  onUsage(lastUsage)
+  const out: ChatMessage = {
+    role: 'assistant',
+    content: contentParts.length ? contentParts.join('') : null,
+  }
+  if (reasoningParts.length) {
+    out.reasoning_content = reasoningParts.join('')
+  }
+  if (toolCalls.size) {
+    out.tool_calls = [...toolCalls.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, call], idx) => ({
+        ...call,
+        id: call.id || `call_${idx}`,
+      }))
+  }
+  return out
+}
+
 async function requestOnce(
   url: string,
   apiKey: string,
@@ -374,6 +630,7 @@ async function requestOnce(
   signal: AbortSignal | undefined,
   onUsage: (usage: unknown) => void,
   onDispatch?: () => void,
+  stream?: StreamCallbacks,
 ): Promise<ChatMessage> {
   if (signal?.aborted) {
     throw new Error('已取消')
@@ -389,17 +646,32 @@ async function requestOnce(
   const timeout = AbortSignal.timeout(limitMs)
   onDispatch?.()
   let res: Response
-  let text: string
   try {
     res = await net.fetch(url, {
       method: 'POST',
       redirect: 'error',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        ...(stream ? { Accept: 'text/event-stream, application/json' } : {}),
+      },
       body: payload,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
-    text = await res.text()
+    if (!res.ok) {
+      const errorText = await res.text()
+      throw httpError(res.status, serverDetail(errorText, apiKey))
+    }
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (stream && !contentType.includes('application/json')) {
+      return await readSseReply(res, apiKey, onUsage, stream)
+    }
+    const text = await res.text()
+    return parseJsonReply(text, apiKey, onUsage, stream)
   } catch (error) {
+    if (error instanceof AiServiceError) {
+      throw error
+    }
     if (signal?.aborted) {
       throw error
     }
@@ -425,51 +697,6 @@ async function requestOnce(
     const hint = resolveHint()
     throw paidChatError(`AI 请求发生网络异常：${hint}（${raw.slice(0, 120)}）`)
   }
-  if (!res.ok) {
-    throw httpError(res.status, serverDetail(text, apiKey))
-  }
-  if (!text.trim()) {
-    throw paidChatError('AI 服务返回了空响应')
-  }
-  let data: {
-    choices?: {
-      message?: Omit<ChatMessage, 'content'> & {
-        content?: string | null | { type?: string; text?: string }[]
-        refusal?: string | null
-      }
-    }[]
-    usage?: unknown
-  }
-  try {
-    data = JSON.parse(text)
-  } catch {
-    throw paidChatError(
-      `AI 服务返回的不是有效数据，请检查 Base URL 是否指向 OpenAI 兼容接口：${serverDetail(text, apiKey).slice(0, 120)}`,
-    )
-  }
-  onUsage(data?.usage)
-  const msg = data?.choices?.[0]?.message
-  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
-    throw paidChatError('AI 服务响应缺少有效消息')
-  }
-  let normalizedContent: string | null = null
-  if (typeof msg.content === 'string') {
-    normalizedContent = msg.content
-  } else if (Array.isArray(msg.content)) {
-    normalizedContent = msg.content
-      .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
-      .join('')
-  } else if (typeof msg.refusal === 'string' && msg.refusal.trim()) {
-    normalizedContent = msg.refusal.trim()
-  }
-  const out: ChatMessage = { role: 'assistant', content: normalizedContent }
-  if (msg.reasoning_content) {
-    out.reasoning_content = msg.reasoning_content
-  }
-  if (msg.tool_calls != null) {
-    out.tool_calls = msg.tool_calls
-  }
-  return out
 }
 
 /** 从模型输出中提取 JSON 对象 */

@@ -32,8 +32,8 @@ import {
   connectImageToOperation,
   disconnectImageFromOperation,
   newOperation,
-  operationLabel,
   operationSize,
+  operationTitle,
   removeCanvasNode,
   resolvedReferenceName,
   setCanvasReferenceMode,
@@ -57,6 +57,10 @@ export function canvasAiNodeReference(session: CanvasSession, id: number): Canva
   const node = session.operations.find((operation) => operation.id === id)
   if (!node) {
     return { id }
+  }
+  const output = activeOperationOutput(node, allOperationOutputs(session, node))
+  if (output) {
+    return { id, outputId: output.id }
   }
   return node.sourceId === null ? { id } : { id, sourceId: node.sourceId }
 }
@@ -117,7 +121,7 @@ export function buildCanvasAiSnapshot(
         pinned.has(output.id),
     )
     return {
-      outputMode: 'branch',
+      outputMode: 'inline',
       activeOutputId,
       outputCount: outputs.length,
       outputs: history.map((output) => ({
@@ -131,6 +135,7 @@ export function buildCanvasAiSnapshot(
       })),
       id: node.id,
       kind: node.kind,
+      label: node.label,
       x: Math.round(node.x),
       y: Math.round(node.y),
       width: node.width,
@@ -288,7 +293,7 @@ function operationTarget(
     id: node.id,
     nodeKind: 'operation',
     action,
-    title: `${operationLabel(node.kind)} #${node.id}`,
+    title: operationTitle(node),
     summary: action === 'removed' ? '节点已从画布移除' : summary.join(' · '),
     icon: TOOL_ICONS[node.kind],
     openTab: action === 'removed' ? undefined : openTab,
@@ -311,6 +316,7 @@ export function applyCanvasAiEdit(
   edit: CanvasAiEdit,
   anchorPoint: CanvasPoint,
   guard: CanvasAiEditGuard,
+  placedDimensions?: ReadonlyMap<string, { width: number; height: number }>,
 ) {
   assertCanvasAiEditCurrent(session, guard)
   assertCanvasProposalTargets(session, edit)
@@ -322,11 +328,80 @@ export function applyCanvasAiEdit(
     }
   }
   const changes = new Map<number, OperationChange>()
+  const placedImageResults: {
+    target: CanvasAiAppliedTarget
+    fields: { label: string; before?: string; after?: string }[]
+  }[] = []
   const focusBoxes: CanvasBox[] = []
   const imagesById = new Map(session.images.map((image) => [image.id, image]))
+  const imagesByTempId = new Map<string, CanvasImage>()
   const createdByTempId = new Map<string, CanvasOperation>()
   let lastCreated: CanvasOperation | null = null
   let selectedId: number | null = null
+
+  const resolveImage = (imageId?: number, imageTempId?: string) => {
+    if (imageTempId !== undefined) {
+      return imagesByTempId.get(imageTempId)
+    }
+    if (imageId !== undefined) {
+      return imagesById.get(imageId)
+    }
+    return undefined
+  }
+
+  // 0. Place chat attachment images requested by the AI proposal
+  for (const [index, placed] of (edit.placeImages ?? []).entries()) {
+    const existing = session.images.find(
+      (image) => image.asset.kind === 'gallery' && image.asset.name === placed.imageName,
+    )
+    if (existing) {
+      imagesByTempId.set(placed.tempId, existing)
+      focusBoxes.push(existing)
+      continue
+    }
+    const dim = placedDimensions?.get(placed.imageName)
+    const naturalWidth = dim?.width || 832
+    const naturalHeight = dim?.height || 1216
+    const ratio = naturalWidth / naturalHeight
+    const width = 300 * Math.min(1, ratio)
+    const height = 300 / Math.max(1, ratio)
+    const targetY = anchorPoint.y - height / 2 + index * (height + 28)
+    const targetX = anchorPoint.x - width - WORKFLOW_GAP_X / 2
+    const image: CanvasImage = {
+      id: session.nextImageId++,
+      asset: {
+        kind: 'gallery',
+        name: placed.imageName,
+        label: placed.label?.trim() || undefined,
+        width: dim?.width,
+        height: dim?.height,
+      },
+      x: 0,
+      y: targetY,
+      width,
+      height,
+    }
+    image.x = freePosition(session, { ...image, x: targetX, y: targetY })
+    session.images.push(image)
+    imagesById.set(image.id, image)
+    imagesByTempId.set(placed.tempId, image)
+    focusBoxes.push(image)
+    const title = image.asset.label?.trim() || `图片 ${image.id}`
+    placedImageResults.push({
+      target: {
+        id: image.id,
+        nodeKind: 'image',
+        action: 'created',
+        title,
+        summary: '从对话附图放入画布',
+        icon: 'image',
+      },
+      fields: [
+        { label: '类型', after: '画布图片' },
+        { label: '来源', after: image.asset.label ?? placed.imageName },
+      ],
+    })
+  }
 
   function recordChange(
     node: CanvasOperation,
@@ -360,25 +435,40 @@ export function applyCanvasAiEdit(
       node.kind = update.kind
     }
     applyFields(node, update)
-    if (update.sourceImageId !== undefined && update.sourceImageId !== node.sourceId) {
-      const previousSource = node.sourceId === null ? undefined : imagesById.get(node.sourceId)
-      if (previousSource) {
-        disconnectImageFromOperation(node, previousSource, 'source')
-      }
-      const newSource =
-        update.sourceImageId === null ? undefined : imagesById.get(update.sourceImageId)
-      if (newSource) {
-        connectImageToOperation(node, newSource, 'source')
+    const hasSourcePatch =
+      update.sourceImageId !== undefined || update.sourceImageTempId !== undefined
+    if (hasSourcePatch) {
+      const nextSource =
+        update.sourceImageId === null
+          ? undefined
+          : resolveImage(update.sourceImageId, update.sourceImageTempId)
+      const nextSourceId = nextSource?.id ?? null
+      if (nextSourceId !== node.sourceId) {
+        const previousSource = node.sourceId === null ? undefined : imagesById.get(node.sourceId)
+        if (previousSource) {
+          disconnectImageFromOperation(node, previousSource, 'source')
+        }
+        if (nextSource) {
+          connectImageToOperation(node, nextSource, 'source')
+        }
       }
     }
-    const { id: _id, base, negative, characters, sourceImageId, ...params } = update
+    const {
+      id: _id,
+      base,
+      negative,
+      characters,
+      sourceImageId,
+      sourceImageTempId,
+      ...params
+    } = update
     if (base !== undefined || negative !== undefined || characters !== undefined) {
       recordChange(node, 'updated', 'prompt', '已更新提示词')
     }
     if (Object.values(params).some((value) => value !== undefined)) {
       recordChange(node, 'updated', 'params', '已更新参数')
     }
-    if (sourceImageId !== undefined) {
+    if (sourceImageId !== undefined || sourceImageTempId !== undefined) {
       recordChange(node, 'updated', 'references', '已调整底图')
     }
     focusBoxes.push(node)
@@ -387,8 +477,12 @@ export function applyCanvasAiEdit(
 
   // 2. Create new operations (chaining workflow nodes left-to-right cleanly)
   for (const spec of edit.createOperations ?? []) {
-    const sourceImage =
-      spec.sourceImageId !== undefined ? imagesById.get(spec.sourceImageId) : undefined
+    const sourceImage = resolveImage(spec.sourceImageId, spec.sourceImageTempId)
+    const firstRefImage =
+      resolveImage(
+        spec.preciseReferences?.[0]?.imageId,
+        spec.preciseReferences?.[0]?.imageTempId,
+      ) ?? resolveImage(spec.vibeReferences?.[0]?.imageId, spec.vibeReferences?.[0]?.imageTempId)
     const node = newOperation(spec.kind, session.nextImageId++, sourceImage)
     applyFields(node, spec)
     if (sourceImage) {
@@ -396,9 +490,10 @@ export function applyCanvasAiEdit(
     }
     recordChange(node, 'created', spec.kind === 'generate' ? 'prompt' : 'params')
 
+    const anchorImage = sourceImage ?? firstRefImage
     const predecessor =
       (spec.afterTempId ? createdByTempId.get(spec.afterTempId) : undefined) ??
-      (sourceImage && !createdByTempId.size ? sourceImage : lastCreated)
+      (anchorImage && !createdByTempId.size ? anchorImage : lastCreated)
 
     let targetX = anchorPoint.x - node.width / 2
     let targetY = anchorPoint.y - node.height / 2
@@ -422,7 +517,7 @@ export function applyCanvasAiEdit(
 
     // Attach inline precise references declared directly on createOperations
     for (const ref of spec.preciseReferences ?? []) {
-      const image = imagesById.get(ref.imageId)
+      const image = resolveImage(ref.imageId, ref.imageTempId)
       if (!image || image.asset.kind !== 'gallery') {
         continue
       }
@@ -451,7 +546,7 @@ export function applyCanvasAiEdit(
 
     // Attach inline Vibe references declared directly on createOperations (V4.5 only)
     for (const vibe of spec.vibeReferences ?? []) {
-      const image = imagesById.get(vibe.imageId)
+      const image = resolveImage(vibe.imageId, vibe.imageTempId)
       if (!image || image.asset.kind !== 'gallery' || node.request.version === 'v5') {
         continue
       }
@@ -472,7 +567,7 @@ export function applyCanvasAiEdit(
 
   // 3. Connect explicit wires
   for (const wire of edit.connectWires ?? []) {
-    const image = imagesById.get(wire.imageId)
+    const image = resolveImage(wire.imageId, wire.imageTempId)
     const node = wire.operationTempId
       ? createdByTempId.get(wire.operationTempId)
       : session.operations.find((item) => item.id === wire.operationId)
@@ -487,7 +582,7 @@ export function applyCanvasAiEdit(
       node,
       'connected',
       'references',
-      '已连接' + (image.asset.label ?? `图片 #${image.id}`),
+      '已连接' + (image.asset.label?.trim() || `图片 ${image.id}`),
     )
     if (wire.role === 'img2img' || wire.role === 'source') {
       if (wire.strength !== undefined) {
@@ -545,7 +640,7 @@ export function applyCanvasAiEdit(
       node,
       'disconnected',
       'references',
-      '已断开' + (image.asset.label ?? `图片 #${image.id}`),
+      '已断开' + (image.asset.label?.trim() || `图片 ${image.id}`),
     )
     focusBoxes.push(node)
     selectedId = node.id
@@ -564,28 +659,31 @@ export function applyCanvasAiEdit(
     }
   }
 
-  const results = Array.from(changes.values()).flatMap((change) => {
-    const original = before.get(change.node.id)
-    const after = change.action === 'removed' ? undefined : describeOperation(change.node)
-    const fields = proposalDifferences(original, after)
-    if (!fields.length) {
-      return []
-    }
-    const target = operationTarget(change, imagesById)
-    if (original && after) {
-      const links = fields.filter((field) => ['底图', '精确参考', 'Vibe'].includes(field.label))
-      target.action = 'updated'
-      if (links.length === fields.length && links.every((field) => field.before === '无')) {
-        target.action = 'connected'
-      } else if (links.length === fields.length && links.every((field) => field.after === '无')) {
-        target.action = 'disconnected'
+  const results = [
+    ...placedImageResults,
+    ...Array.from(changes.values()).flatMap((change) => {
+      const original = before.get(change.node.id)
+      const after = change.action === 'removed' ? undefined : describeOperation(change.node)
+      const fields = proposalDifferences(original, after)
+      if (!fields.length) {
+        return []
       }
-      target.summary = fields.map(({ label }) => label).join('、') + '已更改'
-    } else if (after) {
-      target.summary = [after.模型, after.画幅, '底图 ' + after.底图].join(' · ')
-    }
-    return [{ target, fields }]
-  })
+      const target = operationTarget(change, imagesById)
+      if (original && after) {
+        const links = fields.filter((field) => ['底图', '精确参考', 'Vibe'].includes(field.label))
+        target.action = 'updated'
+        if (links.length === fields.length && links.every((field) => field.before === '无')) {
+          target.action = 'connected'
+        } else if (links.length === fields.length && links.every((field) => field.after === '无')) {
+          target.action = 'disconnected'
+        }
+        target.summary = fields.map(({ label }) => label).join('、') + '已更改'
+      } else if (after) {
+        target.summary = [after.模型, after.画幅, '底图 ' + after.底图].join(' · ')
+      }
+      return [{ target, fields }]
+    }),
+  ]
   return {
     summaries: results.map(({ target }) => target.title + ' · ' + target.summary),
     targets: results.map(({ target }) => target),

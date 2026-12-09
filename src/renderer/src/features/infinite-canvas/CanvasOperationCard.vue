@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import Icon from '../../shared/ui/Icon.vue'
 import CanvasThumbnail from './CanvasThumbnail.vue'
 import {
@@ -7,20 +7,29 @@ import {
   isGenerateKind,
   operationLabel,
   operationSize,
+  operationTitle,
   runningCards,
   TOOL_ICONS,
   TOOL_TONES,
 } from './operations'
-import { allOperationOutputs, type CanvasOperation, type CanvasSession } from './session'
+import {
+  activeOperationOutput,
+  allOperationOutputs,
+  type CanvasAsset,
+  type CanvasOperation,
+  type CanvasSession,
+} from './session'
 import type { CanvasPreview } from './use-canvas-previews'
 
 const props = defineProps<{
   node: CanvasOperation
   session: CanvasSession
   sourcePreview?: CanvasPreview
+  imagePreview?: (asset: CanvasAsset) => CanvasPreview | undefined
   selected: boolean
   preview?: boolean
   wireHovered?: boolean
+  renameRequest?: number
 }>()
 
 const emit = defineEmits<{
@@ -30,7 +39,57 @@ const emit = defineEmits<{
   nudge: [event: KeyboardEvent]
   select: []
   openPrimary: []
+  rename: [label: string]
 }>()
+
+const renaming = ref(false)
+const renameDraft = ref('')
+const renameInput = ref<HTMLInputElement | null>(null)
+const defaultName = computed(() => `${operationLabel(props.node.kind)} ${props.node.id}`)
+const displayName = computed(() => operationTitle(props.node))
+
+async function startRename() {
+  if (props.preview) {
+    return
+  }
+  renameDraft.value = displayName.value
+  renaming.value = true
+  await nextTick()
+  renameInput.value?.focus({ preventScroll: true })
+  renameInput.value?.select()
+}
+
+function finishRename(save = true) {
+  if (!renaming.value) {
+    return
+  }
+  const next = renameDraft.value.trim()
+  renaming.value = false
+  if (!save) {
+    return
+  }
+  const normalized = !next || next === defaultName.value ? '' : next
+  if (normalized !== (props.node.label?.trim() ?? '')) {
+    emit('rename', normalized)
+  }
+}
+
+function onRenameEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) {
+    return
+  }
+  event.preventDefault()
+  finishRename(true)
+}
+
+watch(
+  () => props.renameRequest,
+  (request) => {
+    if (request) {
+      startRename().catch(() => {})
+    }
+  },
+)
 
 const busy = computed(() => runningCards.has(props.node))
 const errorMessage = computed(() => cardErrors.get(props.node) ?? '')
@@ -39,6 +98,7 @@ const sourceImage = computed(() =>
 )
 const sourceAsset = computed(() => sourceImage.value?.asset)
 const outputs = computed(() => allOperationOutputs(props.session, props.node))
+const inlineOutput = computed(() => activeOperationOutput(props.node, outputs.value))
 const generate = computed(() => isGenerateKind(props.node.kind))
 const preciseCount = computed(() => props.node.request.params.preciseReferences?.length ?? 0)
 const vibeCount = computed(() => props.node.request.params.vibeReferences?.length ?? 0)
@@ -120,7 +180,7 @@ function handlePointerDown(event: PointerEvent) {
     }"
     :data-canvas-operation-id="node.id"
     tabindex="0"
-    :aria-label="`${operationLabel(node.kind)} #${node.id}`"
+    :aria-label="displayName"
     :aria-pressed="selected"
     :aria-busy="busy"
     @pointerdown.stop="handlePointerDown"
@@ -141,12 +201,30 @@ function handlePointerDown(event: PointerEvent) {
           :size="12"
         />
       </span>
-      <span class="op-box-name">{{ operationLabel(node.kind) }}</span>
-      <span
-        v-if="!preview"
-        class="op-box-id"
-      >
-        #{{ node.id }}
+      <span class="canvas-title-slot op-title-slot">
+        <input
+          v-if="renaming"
+          ref="renameInput"
+          v-model="renameDraft"
+          class="canvas-inline-title"
+          aria-label="重命名节点"
+          @pointerdown.stop
+          @click.stop
+          @dblclick.stop
+          @keydown.stop
+          @blur="finishRename(true)"
+          @keydown.enter="onRenameEnter"
+          @keydown.esc.stop.prevent="finishRename(false)"
+        />
+        <span
+          class="op-box-name"
+          :class="{ 'is-hidden': renaming }"
+          :title="displayName"
+          @pointerdown.stop
+          @click.stop="emit('select')"
+          @dblclick.stop="startRename"
+          >{{ renaming ? renameDraft || '\u00a0' : displayName }}</span
+        >
       </span>
       <span
         v-if="busy"
@@ -156,7 +234,16 @@ function handlePointerDown(event: PointerEvent) {
     </header>
 
     <div class="op-box-surface">
-      <template v-if="sourceAsset">
+      <div
+        v-if="inlineOutput"
+        class="op-box-media"
+      >
+        <CanvasThumbnail
+          :preview="imagePreview?.(inlineOutput.asset)"
+          show-error
+        />
+      </div>
+      <template v-else-if="sourceAsset">
         <div
           v-if="node.kind === 'outpaint' && !outputs.length && outpaintInsetStyle"
           class="op-box-outpaint-stage"
@@ -252,13 +339,16 @@ function handlePointerDown(event: PointerEvent) {
       </div>
 
       <span
-        v-if="outputs.length && !busy"
+        v-if="outputs.length && !inlineOutput && !busy"
         class="op-box-result-badge"
       >
         已出 {{ outputs.length }} 张
       </span>
 
-      <footer class="op-box-meta-bar">
+      <footer
+        v-if="!inlineOutput || errorMessage"
+        class="op-box-meta-bar"
+      >
         <span
           v-if="errorMessage"
           class="op-box-chip is-error"
@@ -366,17 +456,47 @@ function handlePointerDown(event: PointerEvent) {
   color: var(--ok);
 }
 
-.op-box-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.op-title-slot {
+  position: relative;
+  display: grid;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline: -4px;
 }
 
-.op-box-id {
-  flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+.op-box-name,
+input.canvas-inline-title {
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 4px;
+  margin: 0;
+  overflow: hidden;
+  font: inherit;
+  line-height: 18px;
+}
+
+.op-box-name {
+  text-overflow: ellipsis;
+  white-space: pre;
+  cursor: text;
+}
+
+.op-box-name.is-hidden {
+  visibility: hidden;
+}
+
+input.canvas-inline-title {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--pink-line);
 }
 
 .op-box-busy-dot {

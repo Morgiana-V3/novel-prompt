@@ -132,6 +132,7 @@ export function startApplication(): void {
   })
   const canvasEvents = new Set([
     'ai:step',
+    'ai:canvas-stream',
     'nai:step',
     'settings:changed',
     'snippets:changed',

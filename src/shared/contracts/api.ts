@@ -1,7 +1,13 @@
 import type { CanvasRecoveryResult, CanvasRecoverySession } from './canvas-recovery'
 import type { CanvasCommandReply, CanvasCommandRequest } from './canvas-command'
 import type { CanvasContextReply, CanvasContextRequest } from './canvas-context'
-import type { CanvasAiRequest, CanvasAiResult } from '../canvas-ai'
+import type {
+  CanvasAiCompactRequest,
+  CanvasAiCompactResult,
+  CanvasAiRequest,
+  CanvasAiResult,
+  CanvasAiStreamEvent,
+} from '../canvas-ai'
 import type { CanvasSession, CanvasGalleryAsset } from '../canvas-project'
 import type { VibeCacheStatus, VibeReference } from '../generation/vibes'
 import type { ArtistCatalogPage, ArtistCatalogQuery } from '../artists/catalog'
@@ -337,6 +343,8 @@ export type CanvasWindowApi = Pick<
   closeProject: (tab: string) => Promise<void>
   favoriteImage: (id: string) => Promise<CanvasGalleryAsset>
   askCanvasAi: (req: CanvasAiRequest, canvasRequestId?: string) => Promise<CanvasAiResult>
+  compactCanvasAi: (req: CanvasAiCompactRequest) => Promise<CanvasAiCompactResult>
+  onCanvasAiStream: (callback: (event: CanvasAiStreamEvent) => void) => () => void
   focusClassicWindow: () => Promise<void>
   onCloseRequest: (callback: (requestId: string) => void) => () => void
   notifyCloseReady: () => Promise<void>
@@ -385,6 +393,10 @@ export interface IpcContract {
   'ai:canvas-ask': {
     args: [CanvasAiRequest]
     result: Awaited<ReturnType<CanvasWindowApi['askCanvasAi']>>
+  }
+  'ai:canvas-compact': {
+    args: [CanvasAiCompactRequest]
+    result: CanvasAiCompactResult
   }
   'window:main-action': { args: Parameters<Api['windowAction']>; result: void }
   'window:open-canvas': { args: Parameters<Api['openCanvasWindow']>; result: void }
@@ -794,6 +806,7 @@ export interface AppEvents {
   'update:state': UpdateInfo
   progress: UpdateProgress
   'ai:step': AiStep
+  'ai:canvas-stream': CanvasAiStreamEvent
 }
 
 export type IpcActions = {

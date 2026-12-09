@@ -38,10 +38,20 @@ export function restoreCanvasChat(entry: CanvasRecoveryTab): CanvasAiChatState {
       thread.error = '上次退出时回复尚未完成。请核对对话后再发送。'
     }
     thread.pending = false
+    thread.compacting = false
     thread.importingAttachments = false
     thread.taskId = undefined
     thread.step = ''
+    if (
+      thread.contextSummary &&
+      (typeof thread.contextSummary.text !== 'string' ||
+        typeof thread.contextSummary.upToMessageId !== 'string' ||
+        typeof thread.contextSummary.compactedCount !== 'number')
+    ) {
+      delete thread.contextSummary
+    }
     for (const message of thread.messages) {
+      delete message.streaming
       const proposal = message.proposal
       if (!proposal) {
         continue

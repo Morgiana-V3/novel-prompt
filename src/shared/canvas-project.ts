@@ -39,6 +39,7 @@ export interface CanvasOperationOutput {
 
 export interface CanvasOperation extends CanvasBox {
   kind: CanvasTool
+  label?: string
   sourceId: number | null
   referenceBindings?: { role: 'precise' | 'vibe'; imageName: string; imageId: number }[]
   saveToGallery?: boolean
