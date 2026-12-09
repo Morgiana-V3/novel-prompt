@@ -1,3 +1,4 @@
+import { latestPageExecution } from '@shared/workspace/events'
 import { renderCanvasMask } from './canvas-mask-preview'
 import { reactive } from 'vue'
 import { estimateGeneration, estimateLabel, estimateUpscale } from '@shared/generation/pricing'
@@ -585,7 +586,7 @@ export async function executeCard(
       fitInlineOutput(node, output)
     }
     node.lastRun.message = workspace.messages.at(-1)?.text ?? '执行完成'
-    return workspace.id
+    return { workspaceId: workspace.id, latestExecution: latestPageExecution(workspace.messages) }
   } catch (error) {
     if (node.lastRun?.message === '正在执行') {
       node.lastRun.message = '执行未完成，请核对工作台记录：' + cleanErr(error)

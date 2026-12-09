@@ -11,12 +11,14 @@ interface CanvasCommandView {
 
 const stepLabels = {
   open_window: '打开画布窗口',
+  close_window: '保留所有标签并关闭画布',
   fit_all: '定位所有元素',
   new_tab: '新建画布',
   undo: '撤销画布编辑',
   redo: '重做画布编辑',
   switch_tab: '切换画布标签',
   place_image: '放置图库图片',
+  extract_output: '提取节点结果',
   select_node: '定位画布元素',
   nudge_node: '微调画布元素',
   add_ai_reference: '添加节点到 AI 对话',
@@ -93,7 +95,7 @@ export function useCanvasMcpCommands(
         activeId.value = target.id
       } else if (action.kind === 'new_tab') {
         target = create(action.title)
-      } else if (action.kind !== 'open_window') {
+      } else if (action.kind !== 'open_window' && action.kind !== 'close_window') {
         if (!view.value) {
           throw new Error('当前画布尚未就绪')
         }

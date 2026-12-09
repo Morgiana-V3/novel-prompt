@@ -16,6 +16,7 @@ const nodeId = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
 const actionDomains = {
   窗口与视图: {
     open_window: [],
+    close_window: [],
     new_tab: ['title'],
     switch_tab: ['target_tab_id'],
     fit_all: [],
@@ -24,6 +25,7 @@ const actionDomains = {
   },
   素材与编辑: {
     place_image: ['image_name'],
+    extract_output: ['node_id', 'output_id'],
     nudge_node: ['node_id', 'direction', 'large'],
     undo: [],
     redo: [],
@@ -81,6 +83,7 @@ function actionFrom(args: Record<string, unknown>): CanvasCommandAction {
     case 'undo':
     case 'redo':
     case 'fit_all':
+    case 'close_window':
     case 'open_window':
       return { kind }
     case 'new_tab':
@@ -94,6 +97,7 @@ function actionFrom(args: Record<string, unknown>): CanvasCommandAction {
       }
       return { kind, image }
     }
+    case 'extract_output':
     case 'add_ai_reference':
     case 'select_node':
       return { kind, nodeId: Number(args.node_id), outputId: args.output_id as string | undefined }
@@ -155,7 +159,7 @@ export function canvasCommandTool(
   return {
     name: 'ui_infinite_canvas',
     title: '前台 · 操作画布',
-    description: `${signatures}。? 为可选参数。每次先生成 operation_id；除 open_window 外须传活动 tab_id、expected_revision。propose_edit 仅提议，apply_proposal 仅采纳；ask_ai 与 run_operation 单独授权并传 confirm:true。结果未知查询 get_operation。`,
+    description: `${signatures}。? 为可选参数。每次先生成 operation_id；除 open_window 外须传活动 tab_id、expected_revision。close_window 将所有标签与草稿写入本机恢复记录后关闭画布。propose_edit 仅提议，apply_proposal 仅采纳；ask_ai 与 run_operation 单独授权并传 confirm:true。结果未知查询 get_operation。`,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',

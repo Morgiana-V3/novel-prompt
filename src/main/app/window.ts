@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { writeFileAtomic } from '../infrastructure/atomic-file'
 import { appWindowIcon, configureWindowIdentity } from './identity'
 
+import type { CanvasCloseScope } from '../../shared/contracts/canvas-command'
+
 export function restoreWindowBounds(
   bounds: Electron.Rectangle,
   area: Electron.Rectangle,
@@ -46,15 +48,17 @@ export function createWindowManager(onClosed: () => void) {
     canvasWindow.close()
   }
 
-  function closeCanvasForQuit(): Promise<boolean> {
+  let preserveScope: CanvasCloseScope | undefined
+  function closeCanvasForQuit(preserve?: CanvasCloseScope): Promise<boolean> {
     const window = canvasWindow
     if (!window || window.isDestroyed()) {
       return Promise.resolve(true)
     }
-    if (resolveCanvasQuit) {
+    if (resolveCanvasQuit || pendingClose || (preserve && !canvasReady)) {
       return Promise.resolve(false)
     }
     return new Promise<boolean>((resolve) => {
+      preserveScope = preserve
       resolveCanvasQuit = resolve
       if (canvasReady) {
         window.show()
@@ -62,6 +66,7 @@ export function createWindowManager(onClosed: () => void) {
       }
       window.close()
     }).finally(() => {
+      preserveScope = undefined
       resolveCanvasQuit = undefined
     })
   }
@@ -215,7 +220,10 @@ export function createWindowManager(onClosed: () => void) {
       event.preventDefault()
       if (!pendingClose) {
         pendingClose = randomUUID()
-        window.webContents.send('canvas:close-request', pendingClose)
+        window.webContents.send(
+          'canvas:close-request',
+          preserveScope ? { requestId: pendingClose, preserve: preserveScope } : pendingClose,
+        )
       }
     })
     // A new document must register its own close listener. A lost renderer cannot reply.

@@ -276,6 +276,10 @@ const namedSchemas: Record<string, Schema> = {
       imageName: str,
       message: str,
       aiOpen: bool,
+      outputs: array(
+        shape({ outputId: str, versionId: str, imageName: str }, ['outputId', 'imageName']),
+      ),
+      latestExecution: nullable(pageExecutionObservationSchema),
     },
     ['tabId', 'revision', 'selectedId'],
   ),
@@ -300,6 +304,7 @@ const namedSchemas: Record<string, Schema> = {
           canRedo: bool,
           totalNodes: int,
           nextOffset: nullable(int),
+          nextOutputOffset: nullable(int),
           images: array(),
           operations: array(),
           connections: array(shape({ from: int, to: int, role: str })),
@@ -322,6 +327,14 @@ const namedSchemas: Record<string, Schema> = {
                     type: 'string',
                     enum: ['pending', 'unchanged', 'stale', 'unavailable', 'applied'],
                   },
+                  references: array(shape({ id: int, outputId: str, sourceId: int }, ['id'])),
+                  edit: objectSchema,
+                  differences: array(
+                    shape({
+                      nodeId: int,
+                      fields: array(shape({ label: str, before: str, after: str }, ['label'])),
+                    }),
+                  ),
                   proposalIssue: str,
                   targetIds: array(int),
                   attachments: canvasAttachments,
@@ -432,6 +445,9 @@ const namedSchemas: Record<string, Schema> = {
   navigate_app: desktop,
   apply_app_prompt: desktop,
   ui_capture_infinite_canvas: shape({
+    tabId: str,
+    revision: int,
+    selectedId: nullable(int),
     capturedAt: str,
     original: dimensions,
     displayed: dimensions,

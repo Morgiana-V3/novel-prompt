@@ -14,13 +14,13 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 画布 AI 回复与经典工作台共用 `MarkdownText`。助手回复可显示 Markdown，用户输入按原文展示；回复中的图片只显示替代文本。点击 HTTP(S) 链接经画布 preload 的 `openWebUrl` 调用既有 `web:open` 校验后在外部浏览器打开。
 
-新建的生图节点（含图生图）采用 V5，其他节点采用 V4.5。`shared/canvas-project.ts` 的 `defaultCanvasVersion` 供画布、内置 AI 和前台 MCP 共用。从收藏或图片配方创建的节点继承配方模型，打开 `.npcanvas` 时沿用已保存的模型。配置编辑立即同步到当前节点，点击「完成」返回画布；节点工具栏的「执行」触发已有生成流程，结果统一作为独立图片并排输出在节点旁（旧档含 `inline` 标记兼容读取）。没有底图时，节点面仅显示图像占位和规格，提示词可在配置中查看；素材面板支持悬停预览浮层（`CanvasMaterialPreview`），工作流连线常显并支持 `Alt+点击` 剪断。
+新建的生图节点（含图生图）采用 V5，其他节点采用 V4.5。`shared/canvas-project.ts` 的 `defaultCanvasVersion` 供画布、内置 AI 和前台 MCP 共用。从收藏或图片配方创建的节点继承配方模型，打开 `.npcanvas` 时沿用已保存的模型。配置编辑立即同步到当前节点，点击「完成」返回画布；节点工具栏的「执行」触发已有生成流程，最新结果显示在操作卡内，历次输出保留在节点历史中。从历史中提取为独立图片时保留工作台和版本编号。没有底图时，节点面仅显示图像占位和规格，提示词可在配置中查看；素材面板支持悬停预览浮层（`CanvasMaterialPreview`），工作流连线常显并支持 `Alt+点击` 剪断。
 
 画布的 MCP 入口为前台组的 `get_infinite_canvas_context`（外部工具名保持不变以兼容既有客户端）。窗口按请求从现有标签读取，返回标签、revision、selectedId，以及文档的分页图片、节点、引用关系和结果版本。省略 tab_id 读取活动标签；指定 tab_id 不切换可见标签。关闭窗口时返回 open=false。按 node_id 可读一个节点，配合 output_id 补读特定版本。像素通过 `read_image` 的 name 或 favorite_id 读取。
 
-画布 AI 的会话、草稿和待采纳建议随已打开的项目标签保留。收起抽屉、切换标签时，`ai:canvas-ask` 仍向原会话返回结果，`CanvasAiRequest.requestId` 对应任务的 `targetId`。同一用户的数据目录自动记住打开的标签、活动标签、视口、选择、会话、草稿与待采纳建议；显式关闭标签会将该标签从下次恢复列表移除。引用以节点编号和当时显示的输出编号或底图编号定位，读取历史结果时复用画布的版本信息。编辑建议在用户点击「应用到画布」时统一检查涉及的节点、底图和运行状态，应用到原标签。卡片执行继续使用现有运行入口与费用确认。
+画布 AI 按时间顺序处理尚未覆盖的消息，长文本与文档分批送入摘要；全部分批成功后才推进边界。旧版未记录完整覆盖的摘要从本地原消息重新建立。画布 AI 的会话、草稿和待采纳建议随已打开的项目标签保留。收起抽屉、切换标签时，`ai:canvas-ask` 仍向原会话返回结果，`CanvasAiRequest.requestId` 对应任务的 `targetId`。同一用户的数据目录自动记住打开的标签、活动标签、视口、选择、会话、草稿与待采纳建议；显式关闭标签会将该标签从下次恢复列表移除。引用以节点编号和当时显示的输出编号或底图编号定位，读取历史结果时复用画布的版本信息。编辑建议在用户点击「应用到画布」时统一检查涉及的节点、底图和运行状态，应用到原标签。卡片执行继续使用现有运行入口与费用确认。
 
-前台工具 `ui_infinite_canvas` 保留同一调用名和扁平参数。ask_ai 省略 mode 时可回答问题或提出待采纳的编辑建议，显式 chat 保留外部调用方的只读约束。窗口与视图动作包括 open_window、new_tab、switch_tab、fit_all、select_node 和 set_ai_drawer。素材与编辑动作包括 place_image、nudge_node、undo、redo、add_ai_reference、propose_edit 和 apply_proposal。ask_ai 和 run_operation 属于单独授权执行的动作，须提供 confirm:true 并通过现有 Agent 权限检查。工具描述从与运行校验共用的动作字段表生成，问号表示可选。每次调用先生成 operation_id；除 open_window 外须带活动 tab_id 与 expected_revision，step_delay_ms 默认 300。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。
+前台工具 `ui_infinite_canvas` 保留同一调用名和扁平参数。ask_ai 省略 mode 时可回答问题或提出待采纳的编辑建议，显式 chat 保留外部调用方的只读约束。窗口与视图动作包括 open_window、new_tab、switch_tab、fit_all、select_node 和 set_ai_drawer。素材与编辑动作包括 place_image、nudge_node、undo、redo、add_ai_reference、propose_edit 和 apply_proposal。ask_ai 和 run_operation 属于单独授权执行的动作，须提供 confirm:true 并通过现有 Agent 权限检查。工具描述从与运行校验共用的动作字段表生成，问号表示可选。每次调用先生成 operation_id；除 open_window 外须带活动 tab_id 与 expected_revision，step_delay_ms 默认 300。`extract_output` 提取指定或当前结果。指定 `node_id` 与 `output_offset`、`output_limit` 可按时间顺序列出历史版本，按 `nextOutputOffset` 续读。待采纳消息提供 `edit`、`differences` 和 `references`。执行回执通过 `outputs` 返回本次全部已保存结果，通过 `latestExecution` 提供来源版本、完成与计费状态。`ui_capture_infinite_canvas` 等待新绘制帧并校验前后状态，返回 `tabId`、`revision`、`selectedId`。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。
 
 画布 AI 的本地 PNG、JPEG、WebP 附图复用参考图库导入与哈希去重；Markdown、TXT 作为 UTF-8 正文随对话与本机会话记忆保存。外部附件与显式画布引用每条消息合计最多 6 项，每份文档最多 16,384 个字符，当前请求文档正文预算为 48,000 个字符。前台拖放、粘贴与文件选择使用同一入口。发送后图片经现有视觉路由，文档作为用户引用资料随消息传递。附件只参与讨论。只读 `get_infinite_canvas_context` 的 `chat.draftReferences`、`draftAttachments` 与 `message.attachments` 返回各自归属的引用。附图以 `read_image(name=imageName)` 查看；`include_attachment_text=true` 读取待发送文档，加上 `message_id` 则读取指定消息的文档。
 
@@ -389,7 +389,7 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 ## 工作台输入组织与传输
 
 - `shared/workspace/context.ts` 定义 `PageInputContext`；`modules/workspace/input-context.ts` 在提交时冻结目标、保留要求、讨论对象、修改底稿与参数、图片用途、规则目录和历史范围。内置讨论及外部需求复用该构建入口，原规则正文仍保存在同一请求的 `skillSnapshot`。内置回复通过 `requestId` 关联请求；旧记录没有冻结输入时，不将当前状态当作历史事实。
-- 内置模型输入使用同一清单核心，保留原有最近消息及较早摘录，不新增规则删减或历史摘要替换。当前 Chat Completions 接口按无状态请求组织，每次仍携带本轮所需的完整 `messages` 和规则正文；之前通过工具读入的参考正文也须保留在后续请求的消息中。本地缓存和供应商报告的缓存命中都不代表模型记得此前内容，不能据此省略必要文本。
+- 内置模型输入使用同一清单核心，保留原有最近消息及较早摘录，不新增规则删减或历史摘要替换。模型请求按无状态方式组织，gpt-6.2-astra 使用 Responses，其他模型使用 Chat Completions。每次携带本轮所需的消息和规则正文，Responses 在同一工具循环回传调用编号、执行结果和供应商加密的推理项；之前通过工具读入的参考正文也须保留在后续请求的消息中。本地缓存和供应商报告的缓存命中都不代表模型记得此前内容，不能据此省略必要文本。
 - `discussion-images.ts` 保留每张图的讨论、修改、参考或区域用途；同一条模型请求内，编码内容相同的图片只装配一次字节，不同版本的角色说明和生成记录仍保留。JPEG 编码缓存最多 24 项、以字符串存储估算 16 MiB；源图内容、文件签名、遮罩与尺寸参与校验，外部替换不会沿用旧图。`images.mode` 及各项 `status` 说明装配带图、纯文本降级、缺图或外部可读取材料；部分装配失败会清除此前的 `included`、共用关系和区域边界，不能把半成品当作已发送输入。
 - 图片装配与请求投递分别记录。可选 `images.delivery` 表示最近一次供应商请求的阶段：`prepared` 为已准备、尚未进入该次网络提交；`attempted` 为通过本地 Key 存在、授权、地址及请求前取消检查后进入网络提交尝试；`responded` 为返回有效供应商消息。`attempts` / `responses` 累计本轮实际尝试及有效消息数，保留多轮处理中此前已发生的请求。网络失败或 HTTP 鉴权拒绝可能已有尝试而无有效回复；这些状态都不证明模型理解、方案正确或执行完成。外部客户端和旧快照没有这些字段时，不推断其投递状态。
 - `prompts/chat.ts` 在确定实际识图路由、必要时移除图片之后，通过可选 `onRoute` 同步快照的 `images` 字段及其 JSON 表示，再交给供应商序列化；纯文本降级按 `images.mode=text-only` 记录。供应商的可选 `onDispatch` 在实际提交前记录尝试，`onResponse` 在有效消息返回后记录回复。目标、草稿、规则和历史范围保持提交时的事实，图片路由及投递字段则记录本轮随后观察到的发送过程。

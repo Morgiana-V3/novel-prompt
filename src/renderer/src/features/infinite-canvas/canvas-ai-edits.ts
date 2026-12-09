@@ -70,6 +70,7 @@ export function buildCanvasAiSnapshot(
   title: string,
   references: CanvasAiNodeReference[] = [],
   nodeIds?: ReadonlySet<number>,
+  outputPage?: { offset: number; limit: number },
 ): CanvasAiSnapshot {
   const linkedImages = new Map<number, CanvasImage[]>()
   const referenceSource = referenceSourceLookup(session.images)
@@ -114,12 +115,14 @@ export function buildCanvasAiSnapshot(
     const pinned = new Set(
       references.filter((ref) => ref.id === node.id).map((ref) => ref.outputId),
     )
-    const history = outputs.filter(
-      (output, index) =>
-        index >= outputs.length - OUTPUT_HISTORY_LIMIT ||
-        output.id === activeOutputId ||
-        pinned.has(output.id),
-    )
+    const history = outputPage
+      ? outputs.slice(outputPage.offset, outputPage.offset + outputPage.limit)
+      : outputs.filter(
+          (output, index) =>
+            index >= outputs.length - OUTPUT_HISTORY_LIMIT ||
+            output.id === activeOutputId ||
+            pinned.has(output.id),
+        )
     return {
       outputMode: 'inline',
       activeOutputId,

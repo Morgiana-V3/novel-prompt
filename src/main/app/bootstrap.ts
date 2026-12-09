@@ -175,6 +175,7 @@ export function startApplication(): void {
       getWindow: () => windowManager.current,
       getCanvasWindow: () => windowManager.canvas,
       focusClassicWindow: createWindow,
+      closeCanvasPreservingSession: windowManager.closeCanvasForQuit,
       openCanvasWindow: async () => {
         if (isInstallingUpdate?.()) {
           throw new Error('正在准备安装更新，请等待安装或取消退出')
@@ -332,7 +333,7 @@ export function startApplication(): void {
               ...frontendTools(desktop),
               canvasContextTool(canvasContext.read),
               canvasCommandTool(canvasContext.run),
-              canvasCaptureTool(() => windowManager.canvas),
+              canvasCaptureTool(() => windowManager.canvas, canvasContext.read),
             ],
             { name: 'novel-prompt', version: app.getVersion(), instructions: MCP_INSTRUCTIONS },
             { state: appState, execute: agentExecutor(tasks, desktop, send) },

@@ -1,5 +1,5 @@
 import type { CanvasRecoveryResult, CanvasRecoverySession } from './canvas-recovery'
-import type { CanvasCommandReply, CanvasCommandRequest } from './canvas-command'
+import type { CanvasCloseScope, CanvasCommandReply, CanvasCommandRequest } from './canvas-command'
 import type { CanvasContextReply, CanvasContextRequest } from './canvas-context'
 import type {
   CanvasAiCompactRequest,
@@ -268,6 +268,8 @@ export interface Api {
   onAiStep: (kind: AiStep['kind'], cb: (text: string) => void) => () => void
 }
 
+export type CanvasCloseRequest = string | { requestId: string; preserve: CanvasCloseScope }
+
 export type CanvasWindowAction = 'minimize' | 'toggle-maximized' | 'close'
 
 export type CanvasWindowApi = Pick<
@@ -346,7 +348,7 @@ export type CanvasWindowApi = Pick<
   compactCanvasAi: (req: CanvasAiCompactRequest) => Promise<CanvasAiCompactResult>
   onCanvasAiStream: (callback: (event: CanvasAiStreamEvent) => void) => () => void
   focusClassicWindow: () => Promise<void>
-  onCloseRequest: (callback: (requestId: string) => void) => () => void
+  onCloseRequest: (callback: (request: CanvasCloseRequest) => void) => () => void
   notifyCloseReady: () => Promise<void>
   finishCloseRequest: (requestId: string, approved: boolean) => Promise<void>
   canvasWindowAction: (action: CanvasWindowAction) => Promise<void>
@@ -790,7 +792,7 @@ export interface RendererMessages {
 export interface AppEvents {
   'canvas:command': CanvasCommandRequest
   'canvas:command-cancel': string
-  'canvas:close-request': string
+  'canvas:close-request': CanvasCloseRequest
   'canvas:context-request': CanvasContextRequest
   'confirmations:changed': ConfirmationRequest[]
   'desktop:command': DesktopCommand

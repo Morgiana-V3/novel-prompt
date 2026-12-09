@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import type {
+  CanvasCloseScope,
   CanvasCommandRequest,
   CanvasCommandReply,
   CanvasCommandResult,
@@ -21,6 +22,7 @@ export function requireCanvasAgentPermission(kind: 'ask_ai' | 'run_operation') {
 export function createCanvasCommands(
   getWindow: () => BrowserWindow | null,
   openWindow: () => Promise<void>,
+  closePreservingSession: (scope: CanvasCloseScope) => Promise<boolean>,
 ) {
   let pending:
     | {
@@ -109,7 +111,7 @@ export function createCanvasCommands(
         }
         const owner = win.webContents
         const request = { ...input, requestId: ticket }
-        return new Promise<CanvasCommandResult>((resolve, reject) => {
+        const result = await new Promise<CanvasCommandResult>((resolve, reject) => {
           const closed = () => finish({ error: '画布已关闭，请读取操作记录和结果后再继续' })
           const cancel = () => {
             if (!owner.isDestroyed()) {
@@ -136,6 +138,13 @@ export function createCanvasCommands(
             closed()
           }
         })
+        if (input.action.kind === 'close_window') {
+          frontSignal.throwIfAborted()
+          if (!(await closePreservingSession({ tabId: result.tabId, revision: result.revision }))) {
+            throw new Error('未关闭画布，请检查恢复记录、活动编辑和运行中任务')
+          }
+        }
+        return result
       },
     )
   }

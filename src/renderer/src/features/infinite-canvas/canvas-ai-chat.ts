@@ -7,7 +7,7 @@ import type {
   CanvasAiRequest,
   CanvasAiUsage,
 } from '@shared/canvas-ai'
-import { CANVAS_AI_HISTORY_WINDOW, canvasAiRecentReferences } from '@shared/canvas-ai'
+import { canvasAiRecentReferences } from '@shared/canvas-ai'
 import { taskIsActive } from '@shared/tasks/model'
 import { cleanErr } from '../../shared/lib/format'
 import {
@@ -40,6 +40,7 @@ export interface CanvasChatMessage extends CanvasAiMessage {
 }
 
 export interface CanvasContextSummaryState {
+  coverageVersion: 2
   text: string
   upToMessageId: string
   compactedCount: number
@@ -125,8 +126,6 @@ export function removeCanvasConversation(chat: CanvasAiChatState, id: string) {
   }
 }
 
-const MAX_UNCOMPACTED_REQUEST_MESSAGES = Math.max(CANVAS_AI_HISTORY_WINDOW * 2, 48)
-
 /** 返回尚未被压缩摘要覆盖的有效消息列表 */
 export function uncompactedConversationMessages(
   thread: Pick<CanvasConversation, 'messages' | 'contextSummary'>,
@@ -147,7 +146,6 @@ export function uncompactedConversationMessages(
 export function canvasRequestMessages(messages: CanvasChatMessage[]): CanvasAiMessage[] {
   return messages
     .filter((message) => !message.deliveryError)
-    .slice(-MAX_UNCOMPACTED_REQUEST_MESSAGES)
     .map(({ role, content, references, attachments }) => ({
       role,
       content,
@@ -160,7 +158,7 @@ export async function compactCanvasThread(thread: CanvasConversation, canvasTitl
   if (thread.pending || thread.compacting) {
     return
   }
-  const active = uncompactedConversationMessages(thread).slice(-MAX_UNCOMPACTED_REQUEST_MESSAGES)
+  const active = uncompactedConversationMessages(thread)
   if (active.length < 4) {
     return
   }
@@ -178,6 +176,7 @@ export async function compactCanvasThread(thread: CanvasConversation, canvasTitl
     const boundary = active[result.compactedDeltaCount - 1]
     if (boundary) {
       thread.contextSummary = {
+        coverageVersion: 2,
         text: result.summary,
         upToMessageId: boundary.id,
         compactedCount: (thread.contextSummary?.compactedCount ?? 0) + result.compactedDeltaCount,
@@ -281,6 +280,7 @@ export async function askForCanvasConversation(
       const boundary = sentValidMessages[result.compaction.compactedDeltaCount - 1]
       if (boundary) {
         thread.contextSummary = {
+          coverageVersion: 2,
           text: result.compaction.text,
           upToMessageId: boundary.id,
           compactedCount:

@@ -536,9 +536,9 @@ async function runOperation(canvasRequestId?: string) {
   }
   cardErrors.delete(card)
   try {
-    const workspaceId = await executeCard(props.session, card, props.title, canvasRequestId)
+    const receipt = await executeCard(props.session, card, props.title, canvasRequestId)
     activePopover.value = null
-    return workspaceId
+    return receipt
   } catch (reason) {
     const message = cleanErr(reason)
     cardErrors.set(card, message)

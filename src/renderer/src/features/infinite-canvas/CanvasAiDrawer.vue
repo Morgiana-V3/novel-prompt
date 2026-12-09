@@ -1858,9 +1858,7 @@ async function submitQuestion(agent?: AgentQuestion) {
     references: attached.map((reference) => ({ ...reference })),
     skills: selectedSkills.value.map((skill) => skill.name),
   }
-  const activeValid = uncompactedConversationMessages(thread, userMessage).slice(
-    -Math.max(CANVAS_AI_HISTORY_WINDOW * 2, 48),
-  )
+  const activeValid = uncompactedConversationMessages(thread, userMessage)
   const messages = canvasRequestMessages(activeValid)
   const historyReferences = canvasAiRecentReferences(messages).map(({ reference }) => reference)
   const request = {

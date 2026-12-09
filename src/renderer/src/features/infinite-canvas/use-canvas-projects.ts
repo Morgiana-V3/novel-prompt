@@ -1,8 +1,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import type { CanvasCloseRequest } from '@shared/contracts/api'
 import type { CanvasRecoveryTab } from '@shared/contracts/canvas-recovery'
 import { useCanvasSessionMemory, restoreCanvasChat } from './use-canvas-session-memory'
 import { createCanvasSession, type CanvasSession } from './session'
-import { hasCanvasChatDraft, createCanvasAiChat, type CanvasAiChatState } from './canvas-ai-chat'
+import {
+  conversationBusy,
+  hasCanvasChatDraft,
+  createCanvasAiChat,
+  type CanvasAiChatState,
+} from './canvas-ai-chat'
 import { canvasHistory } from './canvas-history'
 import { runningCards } from './operations'
 import { reportError, toast } from '../../shared/lib/notifications'
@@ -217,12 +223,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     return (
       tab.saving ||
       pendingInsertions.has(tab.session) ||
-      tab.chat.conversations.some(
-        (thread) =>
-          thread.pending ||
-          thread.importingAttachments ||
-          thread.messages.some((message) => message.proposal?.applying),
-      ) ||
+      tab.chat.conversations.some(conversationBusy) ||
       tab.session.operations.some((node) => runningCards.has(node))
     )
   }
@@ -271,7 +272,11 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     return true
   }
 
-  async function confirmClose(targets: CanvasProjectTab[], keepForNextOpen = false) {
+  async function confirmClose(
+    targets: CanvasProjectTab[],
+    keepForNextOpen = false,
+    preserveAll = false,
+  ) {
     await nextTick()
     if (!canClose(targets)) {
       return
@@ -281,7 +286,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
       const revision = tab.revision
       const chat = chatCloseState(tab)
       const dirty = isCanvasProjectDirty(tab)
-      if (dirty || (chat && !keepForNextOpen)) {
+      if (!preserveAll && (dirty || (chat && !keepForNextOpen))) {
         const answer = await askToClose(tab, dirty, !!chat, keepForNextOpen)
         if (answer === 'cancel') {
           return
@@ -343,11 +348,21 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     }
   }
 
-  async function closeWindow(requestId: string) {
+  async function closeWindow(request: CanvasCloseRequest) {
+    const requestId = typeof request === 'string' ? request : request.requestId
+    const preserve = typeof request === 'string' ? undefined : request.preserve
     if (requestId === activeCloseRequest) {
       return
     }
-    if (closing.value || restoring.value) {
+    if (
+      closing.value ||
+      restoring.value ||
+      (preserve &&
+        (memoryPaused.value ||
+          recoveryError.value ||
+          activeId.value !== preserve.tabId ||
+          active.value.revision !== preserve.revision))
+    ) {
       await window.canvasApi.finishCloseRequest(requestId, false)
       return
     }
@@ -357,7 +372,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     try {
       try {
         const targets = [...tabs.value]
-        const approvals = await confirmClose(targets, !memoryPaused.value)
+        const approvals = await confirmClose(targets, !memoryPaused.value, !!preserve)
         if (approvals) {
           if (!recoveryError.value && !memoryPaused.value) {
             try {
@@ -368,7 +383,12 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
             }
           }
           await nextTick()
-          if (canClose(targets) && targets.every((tab) => approvedTab(approvals, tab))) {
+          if (
+            (!preserve || activeId.value === preserve.tabId) &&
+            targets.length === tabs.value.length &&
+            canClose(targets) &&
+            targets.every((tab) => approvedTab(approvals, tab))
+          ) {
             approvedUnload = approvals
           }
         }

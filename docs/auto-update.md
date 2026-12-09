@@ -4,11 +4,11 @@ Windows NSIS 安装版在启动后和每 6 小时检查 GitHub Releases，发现
 
 便携版、开发预览和缺少更新配置的旧安装包只提供下载入口。v0.6.0 是首个包含本功能的正式版本；v0.5.0 及更早版本需要用户先手动安装一次新版安装版，后续版本才能走应用内更新。
 
-## 1.1.0 发布准备
+## 1.3.0 发布准备
 
-package.json 与 package-lock.json 同步为 1.1.0，CHANGELOG 发布日期为 2026-11-08。用户已明确要求发布本版；以下保留准备与发布流程，实际验收范围见 [测试记录](testing.md)。
+本次候选版本为 1.3.0。发布前核对 package.json、package-lock.json 和 CHANGELOG，实际验收范围见 [测试记录](testing.md)。
 
-- 对照 v1.0.0 审查新增功能、MCP 工具说明与使用文档；接口目录以 tools/list 与共享契约为准。
+- 对照 v1.2.0 审查新增功能、MCP 工具说明与使用文档；接口目录以 tools/list 与共享契约为准。
 - 完成当前开发实例的真实验收与外部 Agent 交互，记录未覆盖的图鉴点击、冷启动、安装升级和断线恢复等范围。不能把构建成功当成这些链路通过。
 - 开发实例运行时，在仓库外建立当前源码的构建快照，只编译与打包，不启动隔离应用、不复制用户数据。快照须包含本次修改和新增文件，记录对应提交及文件摘要；不要在原目录执行 dist 覆盖 out/。
 - 检查安装包、便携版、blockmap、latest.yml 的版本、文件名、大小及 SHA-512；检查包内 MCP 代理、反推 worker、内置规则和默认词库。
@@ -18,9 +18,9 @@ package.json 与 package-lock.json 同步为 1.1.0，CHANGELOG 发布日期为 2
 
 ## 发布步骤
 
-1. 用 `npm version <新版本号> --no-git-tag-version` 同步更新 package.json 和 package-lock.json。版本必须递增；本轮准备从 1.0.0 发布到 1.1.0。
+1. 用 `npm version <新版本号> --no-git-tag-version` 同步更新 package.json 和 package-lock.json。版本必须递增；本轮准备从 1.2.0 更新到 1.3.0。
 2. 完成依赖安装后，按 [测试说明](testing.md) 连接已加载当前代码的本机开发实例，运行 `npm run check:full` 的自动真实灰度；涉及 MCP、AI 或工作台行为时，再完成外部 Agent 交互验收。明确记录未覆盖的安装更新链路。完成当前实例验收后再安排 `npm run dist`，不要与同目录开发服务并行改写构建输出，也不要打断未保存编辑或执行中的任务。
-3. 提交全部源码、文档和新增文件，以对应提交创建版本标签；在 `Morgiana-V3/novel-prompt` 创建 GitHub Release（本轮为 `v1.1.0`），先保存为草稿。
+3. 提交全部源码、文档和新增文件，以对应提交创建版本标签；在 `Morgiana-V3/novel-prompt` 创建 GitHub Release（本轮为 `v1.3.0`），先保存为草稿。
 4. 将同一次构建的以下文件一起上传，保持原名：
    - `release/NovelPrompt-Setup-<版本>.exe`
    - `release/NovelPrompt-Setup-<版本>.exe.blockmap`

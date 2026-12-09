@@ -5,8 +5,11 @@ import { readTokenUsage, type TokenUsage } from '../../../shared/statistics/mode
 import {
   buildChatModelParams,
   supportsStreamUsageOption,
+  usesResponsesApi,
 } from '../../../shared/settings/ai-capabilities'
 import type { AiModelOption, AiModelsResult, ReasoningEffort } from '../../../shared/settings/types'
+
+import { responsesBody, readResponsesReply, type ResponseReasoningItem } from './responses'
 
 export interface ToolCall {
   id: string
@@ -19,6 +22,7 @@ export interface ChatMessage {
   content: string | null
   /** 思考模式的思维链；带 tools 的多轮调用必须原样回传 */
   reasoning_content?: string | null
+  responseReasoning?: ResponseReasoningItem[]
   tool_calls?: ToolCall[]
   tool_call_id?: string
 }
@@ -54,7 +58,7 @@ export function normalizeApiBaseUrl(baseUrl: string): string {
   return baseUrl
     .trim()
     .replace(/\/+$/, '')
-    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/(?:chat\/completions|responses)$/i, '')
     .replace(/\/models$/i, '')
 }
 
@@ -157,7 +161,8 @@ export async function requestChat(
   if (!apiKey) {
     throw new Error('请先在「设置」中填写 AI 服务的 API Key')
   }
-  const url = `${normalizeApiBaseUrl(baseUrl)}/chat/completions`
+  const responses = usesResponsesApi(model)
+  const url = normalizeApiBaseUrl(baseUrl) + (responses ? '/responses' : '/chat/completions')
   const thinkingOn = opts.thinking !== false && reasoningEffort !== 'off'
   const streaming = Boolean((opts.onTextDelta || opts.onReasoningDelta) && !opts.json)
 
@@ -197,7 +202,9 @@ export async function requestChat(
     return 300_000
   }
   const limitMs = resolveLimitMs()
-  const payload = JSON.stringify(body)
+  const payload = JSON.stringify(
+    responses ? responsesBody(messages, model, opts, reasoningEffort, streaming) : body,
+  )
   let provider = '自定义接口'
   try {
     provider = new URL(url).origin
@@ -231,6 +238,7 @@ export async function requestChat(
         opts.onTokenUsage?.(parsed)
       },
       opts.onDispatch,
+      responses,
       streaming
         ? {
             onTextDelta: opts.onTextDelta,
@@ -470,6 +478,7 @@ interface SseChunkPayload {
   error?: { message?: string } | string
   usage?: unknown
   choices?: {
+    finish_reason?: string | null
     delta?: {
       content?: string | null | { type?: string; text?: string }[]
       refusal?: string | null
@@ -493,6 +502,7 @@ async function readSseReply(
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
   let done = false
+  let finishedChoice = false
   let lastUsage: unknown
   const contentParts: string[] = []
   const reasoningParts: string[] = []
@@ -519,7 +529,7 @@ async function readSseReply(
     try {
       chunk = JSON.parse(payload) as SseChunkPayload
     } catch {
-      return
+      throw paidChatError('AI 流式响应包含无法解析的数据')
     }
     if (chunk.error) {
       const detail =
@@ -530,6 +540,9 @@ async function readSseReply(
     }
     if (chunk.usage != null) {
       lastUsage = chunk.usage
+    }
+    if (chunk.choices?.[0]?.finish_reason) {
+      finishedChoice = true
     }
     const delta = chunk.choices?.[0]?.delta
     if (!delta || typeof delta !== 'object') {
@@ -603,6 +616,9 @@ async function readSseReply(
     reader.releaseLock()
   }
 
+  if (!done && !finishedChoice) {
+    throw paidChatError('AI 流式响应提前结束，未收到完成标记')
+  }
   onUsage(lastUsage)
   const out: ChatMessage = {
     role: 'assistant',
@@ -629,7 +645,8 @@ async function requestOnce(
   limitMs: number,
   signal: AbortSignal | undefined,
   onUsage: (usage: unknown) => void,
-  onDispatch?: () => void,
+  onDispatch: (() => void) | undefined,
+  responses: boolean,
   stream?: StreamCallbacks,
 ): Promise<ChatMessage> {
   if (signal?.aborted) {
@@ -661,6 +678,11 @@ async function requestOnce(
     if (!res.ok) {
       const errorText = await res.text()
       throw httpError(res.status, serverDetail(errorText, apiKey))
+    }
+    if (responses) {
+      return await readResponsesReply(res, onUsage, stream, (detail) =>
+        paidChatError(serverDetail(detail, apiKey)),
+      )
     }
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
     if (stream && !contentType.includes('application/json')) {

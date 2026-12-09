@@ -47,7 +47,11 @@ export function registerCanvasProjectIpc(context: IpcContext) {
       canvasContext.reply(event.sender, requestId, reply)
     }
   })
-  const commands = createCanvasCommands(context.getCanvasWindow, context.openCanvasWindow)
+  const commands = createCanvasCommands(
+    context.getCanvasWindow,
+    context.openCanvasWindow,
+    context.closeCanvasPreservingSession,
+  )
   function commandOwner(event: IpcMainInvokeEvent) {
     const owner = sender(event).webContents
     if (event.senderFrame !== owner.mainFrame) {

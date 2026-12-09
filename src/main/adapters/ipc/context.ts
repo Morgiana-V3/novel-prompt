@@ -1,3 +1,4 @@
+import type { CanvasCloseScope } from '../../../shared/contracts/canvas-command'
 import type { BrowserWindow } from 'electron'
 import type { TaskManager } from '../../modules/tasks/task-manager'
 
@@ -5,6 +6,7 @@ export interface IpcContext {
   getWindow: () => BrowserWindow | null
   getCanvasWindow: () => BrowserWindow | null
   focusClassicWindow: () => void
+  closeCanvasPreservingSession: (scope: CanvasCloseScope) => Promise<boolean>
   openCanvasWindow: () => Promise<void>
   canvasCloseReady: () => void
   finishCanvasClose: (requestId: string, approved: boolean) => void

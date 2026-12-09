@@ -44,7 +44,8 @@ export function restoreCanvasChat(entry: CanvasRecoveryTab): CanvasAiChatState {
     thread.step = ''
     if (
       thread.contextSummary &&
-      (typeof thread.contextSummary.text !== 'string' ||
+      (thread.contextSummary.coverageVersion !== 2 ||
+        typeof thread.contextSummary.text !== 'string' ||
         typeof thread.contextSummary.upToMessageId !== 'string' ||
         typeof thread.contextSummary.compactedCount !== 'number')
     ) {

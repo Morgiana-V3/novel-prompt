@@ -69,6 +69,22 @@ export function assertMcpCatalog(tools) {
     generate.characters.items.properties.id,
   )
   const canvas = tools.find((tool) => tool.name === 'ui_infinite_canvas').inputSchema.properties
+  assert.ok(canvas.action.enum.includes('extract_output'))
+  assert.ok(canvas.action.enum.includes('close_window'))
+  const canvasContext = tools.find((tool) => tool.name === 'get_infinite_canvas_context')
+  assert.equal(canvasContext.inputSchema.properties.output_limit.maximum, 100)
+  const message =
+    canvasContext.outputSchema.anyOf[0].properties.document.anyOf[0].properties.chat.properties
+      .message.properties
+  for (const field of ['references', 'edit', 'differences']) {
+    assert.ok(message[field], 'Missing proposal field ' + field)
+  }
+  const receipt = tools.find((tool) => tool.name === 'ui_infinite_canvas').outputSchema.anyOf[0]
+    .properties
+  assert.ok(receipt.latestExecution && receipt.outputs)
+  const capture = tools.find((tool) => tool.name === 'ui_capture_infinite_canvas').outputSchema
+    .anyOf[0].properties
+  assert.ok(capture.tabId && capture.revision)
   const create = canvas.edit.properties.createOperations.items.properties
   assert.deepEqual(
     create.preciseReferences.items.properties.bindingOverrides,

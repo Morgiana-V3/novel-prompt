@@ -48,6 +48,10 @@ export function detectAiVendor(baseUrl: string, model: string): AiVendor {
   return 'custom'
 }
 
+export function usesResponsesApi(model: string) {
+  return /^gpt-6\.2-astra(?:-|$)/i.test(normalizeModelId(model))
+}
+
 export function modelReasoningCapability(baseUrl: string, model: string): ReasoningCapability {
   const vendor = detectAiVendor(baseUrl, model)
   const id = normalizeModelId(model)
@@ -61,6 +65,14 @@ export function modelReasoningCapability(baseUrl: string, model: string): Reason
   }
 
   if (vendor === 'openai') {
+    if (usesResponsesApi(id)) {
+      return {
+        supported: true,
+        label: 'OpenAI 思考强度',
+        options: ['low', 'medium', 'high', 'max'],
+        note: '此模型通过 Responses 接口调用工具。',
+      }
+    }
     if (/^gpt-6-(sol|luna)(?:-|$)/i.test(id)) {
       return {
         supported: true,

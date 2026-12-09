@@ -46,9 +46,11 @@ function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasConte
     ? thread.messages.find((entry) => entry.id === messageId)
     : thread.messages.at(-1)
   let proposalStatus: 'pending' | 'unchanged' | 'stale' | 'unavailable' | 'applied' | undefined
+  let differences: NonNullable<NonNullable<CanvasContextDocument['chat']>['message']>['differences']
   let proposalIssue: string | undefined
   if (message?.proposal) {
     const preview = previewCanvasProposal(tab.session, message.proposal)
+    differences = preview.differences.map(({ target, fields }) => ({ nodeId: target.id, fields }))
     proposalStatus = preview.status
     proposalIssue = preview.error || undefined
   } else if (message?.appliedTargets) {
@@ -80,6 +82,13 @@ function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasConte
         message.attachments,
         !!messageId && !!includeAttachmentText,
       ),
+      references: message.references?.map(({ id, outputId, sourceId }) => ({
+        id,
+        outputId,
+        sourceId,
+      })),
+      edit: message.proposal?.edit,
+      differences,
       proposalId: proposalStatus ? message.id : undefined,
       proposalStatus,
       proposalIssue,
@@ -106,7 +115,20 @@ function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasC
       nodeIds.add(node.id)
     }
   }
-  const { images, operations } = buildCanvasAiSnapshot(session, tab.name, references, nodeIds)
+  const outputPage =
+    query.outputOffset !== undefined
+      ? { offset: query.outputOffset, limit: query.outputLimit ?? 30 }
+      : undefined
+  const { images, operations } = buildCanvasAiSnapshot(
+    session,
+    tab.name,
+    references,
+    nodeIds,
+    outputPage,
+  )
+  if (outputPage && !operations.length) {
+    throw new Error('请指定操作节点读取结果历史')
+  }
   if (query.nodeId !== undefined && !images.length && !operations.length) {
     throw new Error('此节点已移除，请重新读取画布')
   }
@@ -142,6 +164,11 @@ function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasC
       connections.push({ from: image.operationId, to: image.id, role: 'output' })
     }
   }
+  let nextOutputOffset: number | null | undefined
+  if (outputPage) {
+    const end = outputPage.offset + outputPage.limit
+    nextOutputOffset = end < operations[0].outputCount ? end : null
+  }
   const history = canvasHistory(session)
   const idle = !session.operations.some((node) => runningCards.has(node))
   return {
@@ -152,6 +179,7 @@ function readDocument(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasC
     canRedo: idle && history.canRedo.value,
     selectedId: tab.session.selectedId,
     totalNodes,
+    nextOutputOffset,
     nextOffset: query.nodeId === undefined && end < totalNodes ? end : null,
     images,
     operations,

@@ -1434,7 +1434,7 @@ function closeAiDrawer() {
   focusViewport()
 }
 
-function focusAiNode(id: number, tab?: OperationDialogTab) {
+function focusAiNode(id: number, tab?: OperationDialogTab, smooth = true) {
   const operation = props.session.operations.find((node) => node.id === id)
   const box = operation ?? props.session.images.find((image) => image.id === id)
   if (!box) {
@@ -1442,16 +1442,16 @@ function focusAiNode(id: number, tab?: OperationDialogTab) {
     return
   }
   selectImage(box)
-  fitImages(unobstructedWidth(), [box], true)
+  fitImages(unobstructedWidth(), [box], smooth)
   highlightLocated(box.id)
   if (tab && operation) {
     openOperationDialog(operation, tab)
   }
 }
 
-async function focusAiReference(reference: CanvasAiNodeReference) {
+async function focusAiReference(reference: CanvasAiNodeReference, smooth = true) {
   if (!reference.outputId) {
-    focusAiNode(reference.sourceId ?? reference.id)
+    focusAiNode(reference.sourceId ?? reference.id, undefined, smooth)
     return
   }
   const operation = props.session.operations.find((node) => node.id === reference.id)
@@ -1471,10 +1471,10 @@ async function focusAiReference(reference: CanvasAiNodeReference) {
       image.versionId === output.versionId,
   )
   if (branch) {
-    focusAiNode(branch.id)
+    focusAiNode(branch.id, undefined, smooth)
     return
   }
-  focusAiNode(operation.id)
+  focusAiNode(operation.id, undefined, smooth)
   await nextTick()
   await toolbarRef.value?.revealVersion(output)
 }
@@ -1762,6 +1762,31 @@ async function runCanvasCommand(
     }
     return {}
   }
+  if (action.kind === 'extract_output') {
+    const node = session.operations.find((entry) => entry.id === action.nodeId)
+    if (!node) {
+      throw new Error('目标操作卡已移除')
+    }
+    const outputs = allOperationOutputs(session, node)
+    const output = action.outputId
+      ? outputs.find((entry) => entry.id === action.outputId)
+      : activeOperationOutput(node, outputs)
+    if (!output) {
+      throw new Error('未找到指定结果版本')
+    }
+    const image = extractOutputAsCanvasImage(session, node, output)
+    if (!image) {
+      throw new Error('无法提取结果图片')
+    }
+    selectExtracted(image)
+    return {
+      nodeId: image.id,
+      outputId: output.id,
+      workspaceId: output.workspaceId,
+      versionId: output.versionId,
+      imageName: output.asset.name,
+    }
+  }
   if (action.kind === 'place_image') {
     const { name, width, height, createdAt } = action.image
     placeImage({ kind: 'gallery', name, width, height, modifiedAt: createdAt })
@@ -1818,28 +1843,34 @@ async function runCanvasCommand(
         ) {
           throw new Error('该节点不存在指定结果版本')
         }
-        await focusAiReference({ id: box.id, outputId: action.outputId })
+        await focusAiReference({ id: box.id, outputId: action.outputId }, false)
       } else {
-        focusAiNode(box.id)
+        focusAiNode(box.id, undefined, false)
       }
       return { nodeId: box.id, outputId: action.outputId }
     }
     if (!node || runningCards.has(node)) {
       throw new Error('请选择可执行且空闲的节点')
     }
-    focusAiNode(node.id)
+    focusAiNode(node.id, undefined, false)
     await nextTick()
     if (!toolbarRef.value || session.selectedId !== node.id) {
       throw new Error('节点已变化，请重新读取画布')
     }
-    const workspaceId = await toolbarRef.value.runOperation(request.requestId)
-    const output = node.outputs?.filter((item) => item.workspaceId === workspaceId).at(-1)
-    if (!workspaceId || !output) {
+    const receipt = await toolbarRef.value.runOperation(request.requestId)
+    const outputs = node.outputs?.filter((item) => item.workspaceId === receipt?.workspaceId) ?? []
+    const output = outputs.at(-1)
+    if (!receipt || !output) {
       throw new Error('本次操作没有返回新图片，请核对任务、工作台和余额')
     }
     return {
       nodeId: node.id,
-      workspaceId,
+      ...receipt,
+      outputs: outputs.map((entry) => ({
+        outputId: entry.id,
+        versionId: entry.versionId,
+        imageName: entry.asset.name,
+      })),
       outputId: output.id,
       versionId: output.versionId,
       imageName: output.asset.name,

@@ -36,6 +36,7 @@ import { favoriteImagePath } from '../images/recipes'
 import { getSettings } from '../settings/service'
 import { composeSkills } from '../skills/service'
 import { chat, IMAGE_SKIPPED_NOTE, visionRoute } from './chat'
+import { summarizeMessagesForCompaction } from './canvas-compaction'
 import { TAG_TOOL_DEFS, tagTool } from './tag-tools'
 import { ReadOnlyToolSession } from './tool-session'
 
@@ -46,7 +47,6 @@ const AUTO_COMPACT_MESSAGE_LIMIT = 18
 const AUTO_COMPACT_KEEP_RECENT = 8
 const AUTO_COMPACT_TOKEN_CAP = 48_000
 const MANUAL_COMPACT_KEEP_RECENT = 4
-const MAX_COMPACT_SOURCE_CHARS = 32_000
 const READ_ONLY_TOOL_NAMES = new Set(TAG_TOOL_DEFS.map((tool) => tool.function.name))
 const INSPECT_CANVAS_NODE_TOOL: ToolDef = {
   type: 'function',
@@ -482,79 +482,6 @@ function estimateRequestTokens(
   return total
 }
 
-function formatMessagesForCompaction(messages: CanvasAiMessage[]): string {
-  const lines: string[] = []
-  let chars = 0
-  for (const message of messages) {
-    const role = message.role === 'user' ? '用户' : '助手'
-    const extras: string[] = []
-    if (message.references?.length) {
-      extras.push(`引用节点: ${message.references.map((ref) => `#${ref.id}`).join(', ')}`)
-    }
-    if (message.attachments?.length) {
-      extras.push(
-        `附件: ${message.attachments
-          .map((file) =>
-            file.kind === 'image'
-              ? `${file.label}(${file.imageName})`
-              : `${file.label}(文档 ${file.text.length} 字)`,
-          )
-          .join(', ')}`,
-      )
-    }
-    const suffix = extras.length ? ` [${extras.join('；')}]` : ''
-    const block = `${role}${suffix}：\n${message.content.trim()}`
-    if (chars + block.length > MAX_COMPACT_SOURCE_CHARS) {
-      lines.push(block.slice(0, Math.max(200, MAX_COMPACT_SOURCE_CHARS - chars)) + '…')
-      break
-    }
-    lines.push(block)
-    chars += block.length
-  }
-  return lines.join('\n\n')
-}
-
-async function summarizeMessagesForCompaction(
-  previousSummary: string | undefined,
-  toCompact: CanvasAiMessage[],
-  canvasTitle: string | undefined,
-  signal?: AbortSignal,
-): Promise<string> {
-  const transcript = formatMessagesForCompaction(toCompact)
-  const prompt = [
-    previousSummary?.trim() ? `【已有早期上下文摘要】\n${previousSummary.trim()}` : '',
-    `【需要新并入摘要的对话（${toCompact.length} 条）】\n${transcript}`,
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-  const reply = await chat(
-    [
-      {
-        role: 'system',
-        content:
-          '你是对话上下文压缩器。请把较早的 NovelPrompt 画布协作对话压缩成简洁、高信息密度的结构化记忆，供后续轮次继续无缝协作。\n' +
-          '要求：\n' +
-          '1. 保留：用户的总体创作目标、画风/画幅/模型偏好、角色外貌与服装设定、已确认或被否决的关键提示词/参数、关键画布节点 ID / 附图文件名（ref-*.png）及未完成需求。\n' +
-          '2. 去除寒暄、重复解释和已过时的中间试错。\n' +
-          '3. 使用分点 Markdown，总长度控制在 600～1200 字以内，只输出摘要正文，不要附加说明。' +
-          (canvasTitle ? `\n当前画布标题：${canvasTitle}` : ''),
-      },
-      { role: 'user', content: prompt },
-    ],
-    {
-      thinking: false,
-      temperature: 0.2,
-      allowSkillReads: false,
-      signal,
-    },
-  )
-  const text = (reply.content ?? '').trim()
-  if (!text) {
-    throw new Error('上下文压缩返回了空摘要')
-  }
-  return text
-}
-
 function inspectCanvasNodes(req: CanvasAiRequest, rawArgs: string): string {
   let parsed: { nodeIds?: unknown }
   try {
@@ -702,7 +629,7 @@ export async function askCanvasAi(
   const validOperationIds = new Set(req.canvas.operations.map((op) => op.id))
   const references = resolvedReferences(req)
 
-  let activeMessages = req.messages.slice(-Math.max(CANVAS_AI_HISTORY_WINDOW * 2, 48))
+  let activeMessages = req.messages
   for (const entry of activeMessages) {
     if (entry.attachments !== undefined) {
       if (entry.role !== 'user' && entry.attachments.length) {
@@ -747,22 +674,15 @@ export async function askCanvasAi(
   if (shouldAutoCompact) {
     const compactCount = activeMessages.length - AUTO_COMPACT_KEEP_RECENT
     emitStep(`上下文较长，正在自动压缩较早的 ${compactCount} 条对话…`)
-    try {
-      const nextSummary = await summarizeMessagesForCompaction(
-        activeSummary,
-        activeMessages.slice(0, compactCount),
-        req.canvas.title,
-        signal,
-      )
-      activeSummary = nextSummary
-      compaction = { text: nextSummary, compactedDeltaCount: compactCount }
-      activeMessages = activeMessages.slice(compactCount)
-    } catch {
-      // 自动压缩失败时回退到窗口裁剪，不阻断用户当前提问。
-      activeMessages = activeMessages.slice(-CANVAS_AI_HISTORY_WINDOW)
-    }
-  } else {
-    activeMessages = activeMessages.slice(-CANVAS_AI_HISTORY_WINDOW)
+    const nextSummary = await summarizeMessagesForCompaction(
+      activeSummary,
+      activeMessages.slice(0, compactCount),
+      req.canvas.title,
+      signal,
+    )
+    activeSummary = nextSummary
+    compaction = { text: nextSummary, compactedDeltaCount: compactCount }
+    activeMessages = activeMessages.slice(compactCount)
   }
 
   const recentReq: CanvasAiRequest = { ...req, messages: activeMessages }

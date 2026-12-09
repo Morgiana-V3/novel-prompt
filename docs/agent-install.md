@@ -150,7 +150,12 @@ npm install; npm run build
 | `ui_add_workspace_region`     | 打开选区编辑器，绘制矩形遮罩、填写批注并保存回工作台                         |
 | `ui_review_workspace`         | 展示建议后采纳、拒绝或撤销；也可从历史版本继续                               |
 | `ui_generate_workspace`       | 显示执行方式，局部重绘时显示遮罩，结果进入画布与历史                         |
+| `get_infinite_canvas_context` | 读取活动标签、revision、节点、草稿、提案差异和结果历史 |
+| `ui_infinite_canvas` | 操作独立画布，采纳和执行各自独立 |
+| `ui_capture_infinite_canvas` | 获取画布新绘制帧及对应标签、revision 和选择 |
 | `ui_capture_app`              | 返回当前应用窗口的真实截图及当时状态，用于查看实际显示效果                   |
+
+独立画布使用 `frontend` 组，读取图片像素还需启用 `images`。先调用 `ui_infinite_canvas(action="open_window", operation_id=…)`，再读 `get_infinite_canvas_context`。后续命令使用该次读取的 `activeTabId` 作为 `tab_id`、`document.revision` 作为 `expected_revision`，每次新操作生成独立编号。提案可按 `message_id` 核对 `edit` 和 `differences`；先采纳，再按用户授权执行。查询历史使用 `node_id` 和 `output_offset`。将引用交给内置 AI 时在 `ask_ai.references` 中直接指定节点或版本；已有未发送草稿由用户保留。执行后检查 `latestExecution.event.billing` 与 `outputs`。需要关闭窗口时使用 `close_window`，它保留全部标签、待采纳提案和本机草稿。确认回执后可读取 `open:false`，再次打开后核对标签与版本。
 
 前台入口复用界面原有操作逻辑，并等待界面确认完成。一般返回当前 `DesktopState`，创作页局部重绘返回独立执行回执。后续操作可用返回的 `token`，或从 `get_app_state.desktop.token` 获取最新值。界面变化、用户正在编辑或另一前台操作仍在执行时会拒绝覆盖。不要并发调用前台工具，也不要在同一轮操作中混入后台写入工具。
 

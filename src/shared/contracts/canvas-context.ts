@@ -1,6 +1,7 @@
 import type { CanvasCamera } from '../canvas-project'
 import type {
   CanvasAiImageSummary,
+  CanvasAiEdit,
   CanvasAiNodeReference,
   CanvasAiOperationSummary,
   CanvasAiWireRole,
@@ -14,6 +15,8 @@ export interface CanvasContextQuery {
   includeAttachmentText?: boolean
   nodeId?: number
   outputId?: string
+  outputOffset?: number
+  outputLimit?: number
 }
 
 export interface CanvasContextRequest extends CanvasContextQuery {
@@ -56,6 +59,12 @@ export interface CanvasContextDocument {
       role: 'user' | 'assistant'
       text: string
       attachments?: CanvasContextAttachment[]
+      references?: CanvasAiNodeReference[]
+      edit?: CanvasAiEdit
+      differences?: {
+        nodeId: number
+        fields: { label: string; before?: string; after?: string }[]
+      }[]
       proposalId?: string
       proposalStatus?: 'pending' | 'unchanged' | 'stale' | 'unavailable' | 'applied'
       proposalIssue?: string
@@ -63,6 +72,7 @@ export interface CanvasContextDocument {
     }
   }
   totalNodes: number
+  nextOutputOffset?: number | null
   nextOffset: number | null
   images: CanvasAiImageSummary[]
   operations: CanvasAiOperationSummary[]

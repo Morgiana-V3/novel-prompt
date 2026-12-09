@@ -1,9 +1,16 @@
-import type { BrowserWindow } from 'electron'
+import type {
+  CanvasContextQuery,
+  CanvasWindowContext,
+} from '../../../../shared/contracts/canvas-context'
+import type { BrowserWindow, NativeImage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { McpTool } from '../types'
 
-export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpTool {
+export function canvasCaptureTool(
+  getWindow: () => BrowserWindow | null,
+  read: (query: CanvasContextQuery, signal: AbortSignal) => Promise<CanvasWindowContext>,
+): McpTool {
   let capturing = false
   function visibleCanvas() {
     const win = getWindow()
@@ -45,9 +52,33 @@ export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpToo
       const frame = win.webContents.mainFrame
       capturing = true
       let timer: ReturnType<typeof setTimeout> | undefined
+      const snapshot = async () => {
+        const { document } = await read({ offset: 0, limit: 1 }, signal)
+        if (!document) {
+          throw new Error('画布已关闭')
+        }
+        return {
+          tabId: document.tabId,
+          revision: document.revision,
+          selectedId: document.selectedId,
+          chat: document.chat,
+        }
+      }
       try {
+        const before = await snapshot()
         const screenshot = await Promise.race([
-          win.webContents.capturePage(),
+          new Promise<NativeImage>((resolve) => {
+            let firstFrame = true
+            win.webContents.beginFrameSubscription(false, (frameImage) => {
+              if (firstFrame) {
+                firstFrame = false
+                win.webContents.invalidate()
+              } else {
+                resolve(frameImage)
+              }
+            })
+            win.webContents.invalidate()
+          }),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error('画布截图超时')), 5000)
           }),
@@ -60,6 +91,10 @@ export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpToo
         ) {
           throw new Error('画布页面已改变或尚未绘制，请重试')
         }
+        const after = await snapshot()
+        if (JSON.stringify(before) !== JSON.stringify(after)) {
+          throw new Error('截图期间画布状态改变，请重新读取')
+        }
         const original = screenshot.getSize()
         const ratio = Math.min(1, maxEdge / Math.max(original.width, original.height))
         const image =
@@ -67,6 +102,9 @@ export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpToo
             ? screenshot.resize({ width: Math.max(1, Math.round(original.width * ratio)) })
             : screenshot
         const metadata = {
+          tabId: before.tabId,
+          revision: before.revision,
+          selectedId: before.selectedId,
           capturedAt: new Date().toISOString(),
           original,
           displayed: image.getSize(),
@@ -79,6 +117,9 @@ export function canvasCaptureTool(getWindow: () => BrowserWindow | null): McpToo
           ],
         }
       } finally {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.endFrameSubscription()
+        }
         clearTimeout(timer)
         capturing = false
       }

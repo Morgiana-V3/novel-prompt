@@ -1,13 +1,16 @@
 import type { CanvasAiEdit, CanvasAiMode, CanvasAiNodeReference } from '../canvas-ai'
+import type { PageExecutionObservation } from '../workspace/events'
 import type { NaiImage } from '../images/types'
 
 export type CanvasCommandAction =
   | { kind: 'open_window' }
+  | { kind: 'close_window' }
   | { kind: 'fit_all' }
   | { kind: 'undo' }
   | { kind: 'redo' }
   | { kind: 'new_tab'; title: string }
   | { kind: 'switch_tab'; targetTabId: string }
+  | { kind: 'extract_output'; nodeId: number; outputId?: string }
   | { kind: 'place_image'; image: NaiImage }
   | { kind: 'select_node'; nodeId: number; outputId?: string }
   | {
@@ -28,6 +31,11 @@ export type CanvasCommandAction =
   | { kind: 'apply_proposal'; proposalId: string }
   | { kind: 'run_operation'; nodeId: number }
 
+export interface CanvasCloseScope {
+  tabId: string
+  revision: number
+}
+
 export interface CanvasCommandRequest {
   requestId: string
   tabId?: string
@@ -45,6 +53,8 @@ export interface CanvasCommandResult {
   outputId?: string
   workspaceId?: string
   versionId?: string
+  outputs?: { outputId: string; versionId?: string; imageName: string }[]
+  latestExecution?: PageExecutionObservation | null
   imageName?: string
   message?: string
   aiOpen?: boolean
