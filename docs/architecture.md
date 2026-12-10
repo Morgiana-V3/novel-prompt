@@ -8,7 +8,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 依赖方向为 app 装配 adapters 与 modules，adapters 调用 modules，modules 使用 providers / infrastructure。renderer 的 app 组合 features，功能使用 renderer/shared；src/shared 只能包含平台无关的模型、契约和规则。preload 只桥接明确授权的接口。
 
-画布入口位于主窗口顶栏右侧，复用同一 Electron 主进程中的独立窗口。主窗口与画布分别加载 `index.html` 和 `canvas.html`。主窗口采用自定义顶栏承载多标签页（`TopbarTabs`：生图创作 / 图片精修 / 画师调试，各标签记住独立的 V4.5 / V5 模型版本）、画布入口、全局模型切换、任务中心与自定义窗口控制，侧栏下方挂载悬浮式 `TagSearchPopover` 词库面板、`SkillPicker` 与 V5 免费额度卡片。画布 preload 提供图库、图集和收藏方案读取与变更通知，也可以切回主窗口。经典工作台、前台 Agent 与费用确认继续由主窗口承接。画布每个标签维护独立文档，项目文件可恢复布局、图片和节点。
+画布入口位于主窗口顶栏右侧，复用同一 Electron 主进程中的独立窗口；词库检索除侧栏悬浮面板外也支持弹出为独立游离窗口（支持置顶与位置记忆）。主窗口、画布与独立词库窗口分别加载 `index.html`、`canvas.html` 和 `tags.html`。主窗口采用自定义顶栏承载多标签页（`TopbarTabs`：生图创作 / 图片精修 / 画师调试，各标签记住独立的 V4.5 / V5 模型版本）、画布入口、全局模型切换、任务中心与自定义窗口控制，侧栏下方挂载悬浮式 `TagSearchPopover` 词库面板、`SkillPicker` 与 V5 免费额度卡片。画布 preload 提供图库、图集和收藏方案读取与变更通知，也可以切回主窗口或打开独立词库窗口。经典工作台、前台 Agent 与费用确认继续由主窗口承接。画布每个标签维护独立文档，项目文件可恢复布局、图片和节点。
 
 画布编辑相机支持 25%～400% 缩放。滚轮、缩放按钮、项目写入和 MCP 相机契约共用倍率范围 0.25～4。读取旧版 `.npcanvas` 或恢复标签时，有限且大于零的越界倍率取最近边界，按新旧倍率比例换算相机偏移以保留视口中心的画布坐标。无法表示的极端中心坐标取最近可表示值。文件格式仍为版本 1。左下角工具栏提供非模态悬浮实时小地图（`CanvasOverview`），按「当前视口 + 全部节点」并集实时缩放投影，支持点击定位、按住视口框连续拖拽平移与滚轮缩放。右键菜单与前台 MCP 动作 `fit_all` 共用适配居中入口，沿用活动标签和版本检查；项目超出最低编辑倍率可覆盖的范围时，保留当前视角并展开悬浮小地图辅助定位。`get_infinite_canvas_context` 的 `document.camera` 返回相对视口中心的屏幕像素偏移 `x`、`y` 和倍率 `zoom`（1 表示 100%）。视角变化更新标签版本及恢复记录，不产生内容改动或撤销步骤。
 
@@ -167,7 +167,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | `update:state`                                                                                                                                | `src/main/adapters/ipc/updates.ts`                                                                                                                 |
 | `web:open`                                                                                                                                    | `src/main/adapters/ipc/application.ts`                                                                                                             |
 | `window:image-preview`                                                                                                                        | `src/main/adapters/ipc/application.ts`                                                                                                             |
-| `window:main-action`、`window:open-canvas`、`window:focus-classic`、`window:canvas-action`                                                    | `src/main/adapters/ipc/application.ts`                                                                                                             |
+| `window:main-action`、`window:open-canvas`、`window:open-tags`、`window:focus-classic`、`window:canvas-action`、`window:tags-action`、`window:tags-pin` | `src/main/adapters/ipc/application.ts` |
 
 ## 事件与窗口契约
 

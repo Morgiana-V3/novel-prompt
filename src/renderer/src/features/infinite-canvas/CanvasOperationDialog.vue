@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { NaiImage } from '@shared/images/types'
 import type { InpaintDraft } from '@shared/prompts/types'
+import { resizeWithin } from '../../shared/lib/autosize'
 import { backdropCloser } from '../../shared/lib/dialog-motion'
 import Icon from '../../shared/ui/Icon.vue'
 import CanvasOperationParams from './CanvasOperationParams.vue'
@@ -112,6 +113,7 @@ watch(
     }
     if (dialogRef.value && !dialogRef.value.open) {
       dialogRef.value.showModal()
+      resizeWithin(dialogRef.value)
     }
   },
   { immediate: true },
@@ -408,7 +410,7 @@ const backdrop = backdropCloser(() => emit('close'))
 .op-dialog-body {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden scroll;
   overscroll-behavior: contain;
   padding: 14px 18px;
   background: var(--panel);

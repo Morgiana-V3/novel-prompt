@@ -124,8 +124,7 @@ const openProjects = computed(() => openTabIds.value.flatMap((id) => summaries.v
 const projectTabs = computed(() =>
   openProjects.value.map((project) => ({
     id: project.id,
-    title: project.title,
-    badge: project.model === 'v5' ? 'V5' : '4.5',
+    title: project.title || '新标签',
     closable: true,
   })),
 )

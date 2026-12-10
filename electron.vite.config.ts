@@ -22,6 +22,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
           canvas: resolve(__dirname, 'src/preload/canvas.ts'),
+          tags: resolve(__dirname, 'src/preload/tags.ts'),
         },
       },
     },
@@ -34,6 +35,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/renderer/index.html'),
           canvas: resolve(__dirname, 'src/renderer/canvas.html'),
+          tags: resolve(__dirname, 'src/renderer/tags.html'),
         },
       },
     },

@@ -2,7 +2,7 @@
   <img src="build/icon.png" width="96" alt="NovelPrompt" />
   <h1>NovelPrompt</h1>
   <p>与 AI 一起，把想法变成画面，把画面逐步调整到满意。</p>
-  <p>NovelAI 创作桌面工具 · Windows 10 / 11 x64 · v1.3.0</p>
+  <p>NovelAI 创作桌面工具 · Windows 10 / 11 x64 · v1.3.1</p>
   <p>
     <a href="https://github.com/Morgiana-V3/novel-prompt/releases/latest">下载最新版</a> ·
     <a href="CHANGELOG.md">更新记录</a> ·
@@ -12,7 +12,7 @@
 
 NovelPrompt 把提示词、NovelAI 生图和 AI 协作放在同一个工作区。从一句描述或一张已有图片出发，整理提示词、生成画面，再通过对话不断调整。
 
-**1.3.0** 加入独立多标签画布。可用真实素材编排节点，与 AI 讨论或审阅编辑提案，采纳后执行并从节点历史提取图片。[本版更新记录](CHANGELOG.md)
+**1.3.1** 新增可置顶的独立游离「词库检索」窗口，优化主窗口与画布标签栏动态伸缩与默认命名，并修复画布角色提示词弹窗抽动问题。[本版更新记录](CHANGELOG.md)
 
 开发维护：[架构说明](docs/architecture.md) · [代码写作规范](docs/coding-standards.md)。
 

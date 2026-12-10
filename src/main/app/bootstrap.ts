@@ -174,6 +174,7 @@ export function startApplication(): void {
     const context = {
       getWindow: () => windowManager.current,
       getCanvasWindow: () => windowManager.canvas,
+      getTagsWindow: () => windowManager.tags,
       focusClassicWindow: createWindow,
       closeCanvasPreservingSession: windowManager.closeCanvasForQuit,
       openCanvasWindow: async () => {
@@ -182,6 +183,13 @@ export function startApplication(): void {
         }
         await windowManager.openCanvasWindow()
       },
+      openTagsWindow: async () => {
+        if (isInstallingUpdate?.()) {
+          throw new Error('正在准备安装更新，请等待安装或取消退出')
+        }
+        await windowManager.openTagsWindow()
+      },
+      setTagsWindowPinned: windowManager.setTagsWindowPinned,
       canvasCloseReady: windowManager.canvasCloseReady,
       finishCanvasClose: windowManager.finishCanvasClose,
       send,
@@ -342,6 +350,7 @@ export function startApplication(): void {
             if (
               !windowManager.current &&
               !windowManager.canvas &&
+              !windowManager.tags &&
               !bridge?.clients() &&
               !tasks.snapshot().tasks.some(taskIsActive)
             ) {

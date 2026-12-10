@@ -10,13 +10,11 @@ import {
   switchTab,
   tabsLocked,
   tabTitle,
-  tabModelVersion,
 } from './tabs'
 const tabs = computed(() =>
   creationTabs.list.map((tab) => ({
     id: tab.id,
     title: tabTitle(tab),
-    badge: tabModelVersion(tab.id) === 'v5' ? 'V5' : '4.5',
     closable: creationTabs.list.length > 1,
     tooltip:
       tabsLocked.value && tab.id !== creationTabs.activeId

@@ -39,6 +39,7 @@ export const applicationApi = {
   onAgentConnections: (cb: (agents: PageAgentIdentity[]) => void) => on('agents:changed', cb),
   windowAction: (action: CanvasWindowAction) => invoke('window:main-action', action),
   openCanvasWindow: () => invoke('window:open-canvas'),
+  openTagsWindow: () => invoke('window:open-tags'),
   setImagePreviewActive: (active: boolean): Promise<void> => invoke('window:image-preview', active),
   cancelTask: (): Promise<void> => invoke('task:cancel'),
   getSettings: (): Promise<Settings> => invoke('settings:get'),

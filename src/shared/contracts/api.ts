@@ -122,6 +122,7 @@ export interface Api {
   onTasks: (cb: (snapshot: TaskSnapshot) => void) => () => void
   windowAction: (action: CanvasWindowAction) => Promise<void>
   openCanvasWindow: () => Promise<void>
+  openTagsWindow: () => Promise<void>
   pagesList: () => Promise<PageWorkspaceSummary[]>
   pagesRemoved: () => Promise<{ token: string; title: string; removedAt: number }[]>
   pagesRestore: (token: string) => Promise<PageWorkspace>
@@ -301,6 +302,7 @@ export type CanvasWindowApi = Pick<
   | 'onSettingsChanged'
   | 'onSnippetsChanged'
   | 'onTasks'
+  | 'openTagsWindow'
   | 'openWebUrl'
   | 'optimize'
   | 'preview'
@@ -354,6 +356,16 @@ export type CanvasWindowApi = Pick<
   canvasWindowAction: (action: CanvasWindowAction) => Promise<void>
 }
 
+export interface TagsWindowApi {
+  dbStatus: Api['dbStatus']
+  search: Api['search']
+  setZh: Api['setZh']
+  copy: Api['copy']
+  focusClassicWindow: () => Promise<void>
+  tagsWindowAction: (action: CanvasWindowAction) => Promise<void>
+  setTagsWindowPinned: (pinned?: boolean) => Promise<boolean>
+}
+
 export interface IpcContract {
   'canvas:command-reply': { args: Parameters<CanvasWindowApi['replyCanvasCommand']>; result: void }
   'canvas:command-check': { args: [string]; result: void }
@@ -402,10 +414,13 @@ export interface IpcContract {
   }
   'window:main-action': { args: Parameters<Api['windowAction']>; result: void }
   'window:open-canvas': { args: Parameters<Api['openCanvasWindow']>; result: void }
+  'window:open-tags': { args: Parameters<Api['openTagsWindow']>; result: void }
   'window:focus-classic': { args: Parameters<CanvasWindowApi['focusClassicWindow']>; result: void }
   'canvas:close-ready': { args: []; result: void }
   'canvas:close-decision': { args: Parameters<CanvasWindowApi['finishCloseRequest']>; result: void }
   'window:canvas-action': { args: Parameters<CanvasWindowApi['canvasWindowAction']>; result: void }
+  'window:tags-action': { args: Parameters<TagsWindowApi['tagsWindowAction']>; result: void }
+  'window:tags-pin': { args: Parameters<TagsWindowApi['setTagsWindowPinned']>; result: boolean }
   'artists:catalog': {
     args: Parameters<Api['artistCatalog']>
     result: Awaited<ReturnType<Api['artistCatalog']>>

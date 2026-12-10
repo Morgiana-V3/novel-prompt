@@ -12,6 +12,7 @@ import {
   toRef,
   watch,
 } from 'vue'
+import { autoSize } from '../../../shared/lib/autosize'
 import { copy, reportError, toast } from '../../../shared/lib/notifications'
 import { cleanErr } from '../../../shared/lib/format'
 import { revealSnippets } from '../../favorites/public'
@@ -90,6 +91,9 @@ function reserveSpace(enabled: boolean) {
     reserved = { input, padding: input.style.paddingBottom }
     const base = parseFloat(getComputedStyle(input).paddingBottom) || 0
     input.style.paddingBottom = `${Math.max(base, RAIL_SPACE)}px`
+    if (input.classList.contains('autosize')) {
+      autoSize(input)
+    }
   }
 }
 /** 对齐到输入框右下角的预留区；有滚动条时让开滚动条 */

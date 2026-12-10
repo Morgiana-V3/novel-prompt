@@ -110,7 +110,6 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
   let approvedUnload: Map<string, { revision: number; chat: string }> | undefined
   let activeCloseRequest: string | undefined
   let offCloseRequest: (() => void) | undefined
-  let serial = 0
   let opening = false
   function add(
     name: string,
@@ -165,7 +164,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     if (blocked.value) {
       throw new Error('请等待画布恢复或关闭确认完成')
     }
-    add(title?.trim() || '未命名画布 ' + ++serial, createCanvasSession())
+    add(title?.trim() || '新画布', createCanvasSession())
     return active.value
   }
   async function open() {
@@ -339,7 +338,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
       watchers.delete(id)
       tabs.value.splice(index, 1)
       if (!tabs.value.length) {
-        add('未命名画布 ' + ++serial, createCanvasSession())
+        add('新画布', createCanvasSession())
       } else if (activeId.value === id) {
         activeId.value = tabs.value[Math.min(index, tabs.value.length - 1)].id
       }
@@ -448,7 +447,7 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
     }
   }
   // Provide a stable first render while the profile's last session is loading.
-  add('未命名画布 ' + ++serial, createCanvasSession())
+  add('新画布', createCanvasSession())
   let restoreTask: Promise<void> | undefined
   function restore() {
     restoreTask ??= loadSession().finally(() => {
@@ -501,10 +500,6 @@ export function useCanvasProjects(interactionBlocked: () => boolean) {
         for (const entry of recovered) {
           const { tab } = entry
           add(tab.name, tab.session, tab.id, entry)
-          const number = /^未命名画布 (\d+)$/.exec(tab.name)
-          if (number) {
-            serial = Math.max(serial, Number(number[1]))
-          }
         }
         activeId.value =
           tabs.value.find((tab) => tab.id === result.activeId)?.id ?? tabs.value[0].id

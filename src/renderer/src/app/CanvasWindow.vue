@@ -76,21 +76,31 @@ function replyConfirmation(approved: boolean) {
 
 const galleryOpen = ref(false)
 const tabStrip = ref<HTMLElement>()
+const tabTrack = ref<HTMLElement>()
 const {
   viewportRef: tabViewport,
-  tabWidth,
+  widthOf,
   unfreeze: unfreezeTabs,
   prepareClose: prepareTabClose,
   onTabEnter,
   onTabLeave,
 } = useChromeTabs({
-  count: () => tabs.value.length,
+  items: () => tabs.value.map((tab) => ({ id: tab.id, title: tab.name })),
   tabClass: 'canvas-tab',
-  maxWidth: 168,
-  minWidth: 44,
+  maxWidth: 180,
+  minWidth: 34,
   paddingLeft: 8,
   paddingRight: 3,
+  chromeWidth: 48,
+  reserved: () =>
+    tabTrack.value && tabStrip.value ? tabTrack.value.offsetWidth - tabStrip.value.offsetWidth : 0,
+  font: '600 12px ' + getComputedStyle(document.documentElement).fontFamily,
 })
+
+function tabSizeClass(id: string) {
+  const width = widthOf(id)
+  return { 'tab-narrow': width < 76, 'tab-tiny': width < 48 }
+}
 
 const activeHasUnsaved = computed(() => isCanvasProjectDirty(active.value))
 
@@ -135,13 +145,16 @@ function saveProjectFile(saveAs = false) {
 }
 
 function closeProjectTab(tabId: string) {
-  const index = tabs.value.findIndex((tab) => tab.id === tabId)
-  prepareTabClose(index)
+  prepareTabClose(tabId)
   void close(tabId).catch(reportError)
 }
 
 function toggleMaterials() {
   galleryOpen.value = !galleryOpen.value
+}
+
+function openTagsWindow() {
+  void window.canvasApi.openTagsWindow().catch(reportError)
 }
 
 function refreshAccountQuota() {
@@ -232,78 +245,96 @@ onBeforeUnmount(() => {
           <span>素材</span>
         </button>
 
+        <button
+          class="chrome-btn chrome-tags"
+          type="button"
+          title="独立窗口打开词库检索"
+          aria-label="词库检索"
+          @click="openTagsWindow"
+        >
+          <Icon
+            name="tag"
+            :size="14"
+          />
+          <span>词库</span>
+        </button>
+
         <div
-          class="canvas-tab-bar"
-          role="tablist"
-          aria-label="打开的画布项目"
-          :style="{ '--tab-width': `${tabWidth}px` }"
-          @mouseleave="unfreezeTabs"
+          ref="tabViewport"
+          class="canvas-tab-slot"
         >
           <div
-            ref="tabViewport"
-            class="canvas-tab-viewport"
+            ref="tabTrack"
+            class="canvas-tab-bar"
+            role="tablist"
+            aria-label="打开的画布项目"
+            @mouseleave="unfreezeTabs"
           >
-            <div
-              ref="tabStrip"
-              class="canvas-tab-scroll"
-              @wheel="scrollTabs"
-            >
-              <TransitionGroup
-                tag="div"
-                class="canvas-tab-track"
-                :css="false"
-                @enter="onTabEnter"
-                @leave="onTabLeave"
+            <div class="canvas-tab-viewport">
+              <div
+                ref="tabStrip"
+                class="canvas-tab-scroll"
+                @wheel="scrollTabs"
               >
-                <div
-                  v-for="tab in tabs"
-                  :key="tab.id"
-                  class="canvas-tab"
-                  :class="{ current: activeId === tab.id }"
-                  @mousedown.middle.prevent
-                  @auxclick.middle.prevent="closeProjectTab(tab.id)"
+                <TransitionGroup
+                  tag="div"
+                  class="canvas-tab-track"
+                  :css="false"
+                  @enter="onTabEnter"
+                  @leave="onTabLeave"
                 >
-                  <button
-                    class="canvas-tab-trigger"
-                    type="button"
-                    role="tab"
-                    :aria-selected="activeId === tab.id"
-                    :title="tab.name"
-                    @click="activeId = tab.id"
+                  <div
+                    v-for="tab in tabs"
+                    :key="tab.id"
+                    class="canvas-tab"
+                    :data-tab-id="tab.id"
+                    :class="[tabSizeClass(tab.id), { current: activeId === tab.id }]"
+                    :style="{ width: `${widthOf(tab.id)}px` }"
+                    @mousedown.middle.prevent
+                    @auxclick.middle.prevent="closeProjectTab(tab.id)"
                   >
-                    <span
-                      v-if="isCanvasProjectDirty(tab)"
-                      class="canvas-tab-dirty"
-                      aria-label="未保存"
-                    />
-                    <span class="canvas-tab-title">{{ tab.name }}</span>
-                  </button>
-                  <button
-                    class="canvas-tab-close"
-                    type="button"
-                    :aria-label="'关闭 ' + tab.name"
-                    @click="closeProjectTab(tab.id)"
-                  >
-                    <Icon
-                      name="x"
-                      :size="11"
-                    />
-                  </button>
-                </div>
-              </TransitionGroup>
+                    <button
+                      class="canvas-tab-trigger"
+                      type="button"
+                      role="tab"
+                      :aria-selected="activeId === tab.id"
+                      :title="tab.name"
+                      @click="activeId = tab.id"
+                    >
+                      <span
+                        v-if="isCanvasProjectDirty(tab)"
+                        class="canvas-tab-dirty"
+                        aria-label="未保存"
+                      />
+                      <span class="canvas-tab-title">{{ tab.name }}</span>
+                    </button>
+                    <button
+                      class="canvas-tab-close"
+                      type="button"
+                      :aria-label="'关闭 ' + tab.name"
+                      @click="closeProjectTab(tab.id)"
+                    >
+                      <Icon
+                        name="x"
+                        :size="11"
+                      />
+                    </button>
+                  </div>
+                </TransitionGroup>
+              </div>
+              <button
+                class="canvas-tab-add"
+                type="button"
+                title="新建画布 (Ctrl+N)"
+                aria-label="新建画布"
+                @click="create()"
+              >
+                <Icon
+                  name="plus"
+                  :size="14"
+                />
+              </button>
             </div>
-            <button
-              class="canvas-tab-add"
-              type="button"
-              title="新建画布 (Ctrl+N)"
-              aria-label="新建画布"
-              @click="create()"
-            >
-              <Icon
-                name="plus"
-                :size="14"
-              />
-            </button>
           </div>
         </div>
       </div>
@@ -649,7 +680,9 @@ onBeforeUnmount(() => {
 }
 
 .canvas-topbar-start {
-  flex: 0 1 auto;
+  flex: 100 1 0;
+  height: 100%;
+  -webkit-app-region: drag;
 }
 
 .canvas-topbar-end {
@@ -716,19 +749,29 @@ onBeforeUnmount(() => {
   transform: rotate(180deg);
 }
 
+.canvas-tab-slot {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  min-width: 108px;
+  max-width: min(56vw, 760px);
+  height: 100%;
+  -webkit-app-region: drag;
+}
+
+/* 轨道按标签内容动态伸缩，标签少时收紧、放不下时由外层槽位限宽并按比例收窄。 */
 .canvas-tab-bar {
   display: flex;
-  flex: 0 1 min(54vw, 680px);
+  flex: 0 1 auto;
   align-items: center;
-  width: min(54vw, 680px);
-  min-width: 120px;
-  max-width: min(54vw, 680px);
+  min-width: 0;
+  max-width: 100%;
   padding: 3px;
 }
 
 .canvas-tab-viewport {
   display: flex;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   align-items: center;
   gap: 2px;
   min-width: 0;
@@ -760,7 +803,6 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   align-items: center;
   gap: 2px;
-  width: var(--tab-width, 168px);
   height: 24px;
   padding: 0 6px 0 8px;
   overflow: hidden;
@@ -772,6 +814,23 @@ onBeforeUnmount(() => {
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
     box-shadow var(--dur-base) var(--ease-out);
+}
+
+.canvas-tab.tab-narrow:not(.current, :hover) .canvas-tab-close {
+  display: none;
+}
+
+.canvas-tab.tab-tiny {
+  justify-content: center;
+  padding-inline: 3px;
+}
+
+.canvas-tab.tab-tiny.current .canvas-tab-trigger {
+  display: none;
+}
+
+.canvas-tab.tab-tiny.current .canvas-tab-close {
+  display: grid;
 }
 
 .canvas-tab.leaving {

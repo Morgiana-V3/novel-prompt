@@ -193,12 +193,12 @@ function readStudioTabs() {
       snapshot &&
       !entries.some((tab) => JSON.stringify(tab.snapshot) === JSON.stringify(snapshot))
     ) {
-      entries.push({ id: crypto.randomUUID(), title: `调试 ${entries.length + 1}`, snapshot })
+      entries.push({ id: crypto.randomUUID(), title: '新标签', snapshot })
     }
   }
   const fresh = !entries.length
   if (fresh) {
-    entries.push({ id: crypto.randomUUID(), title: '调试 1', snapshot: initialState() })
+    entries.push({ id: crypto.randomUUID(), title: '新标签', snapshot: initialState() })
   }
   return { entries, activeId: entries[0].id, fresh }
 }
@@ -303,8 +303,7 @@ function createArtistStudio() {
   const tabs = computed(() =>
     entries.value.map((tab) => ({
       id: tab.id,
-      title: tab.title,
-      badge: (tab.snapshot ?? state).context.version === 'v5' ? 'V5' : '4.5',
+      title: tab.title || '新标签',
       closable: entries.value.length > 1,
     })),
   )
@@ -334,7 +333,7 @@ function createArtistStudio() {
     const snapshot = initialState()
     snapshot.context.version = settingsState.settings?.naiVersion ?? state.context.version
     const id = crypto.randomUUID()
-    entries.value.push({ id, title: `调试 ${entries.value.length + 1}`, snapshot })
+    entries.value.push({ id, title: '新标签', snapshot })
     switchTab(id)
   }
   function closeTab(id: string) {
@@ -353,8 +352,8 @@ function createArtistStudio() {
   }
   function renameTab(id: string, title: string) {
     const entry = entries.value.find((tab) => tab.id === id)
-    if (entry && title.trim()) {
-      entry.title = title.trim().slice(0, 40)
+    if (entry) {
+      entry.title = title.trim().slice(0, 40) || '新标签'
     }
   }
   async function setModel(version: NaiVersion) {

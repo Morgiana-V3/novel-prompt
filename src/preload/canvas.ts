@@ -79,6 +79,7 @@ const canvasApi: CanvasWindowApi = {
   onGalleryChanged: applicationApi.onGalleryChanged,
   onFavoritesChanged: applicationApi.onFavoritesChanged,
   focusClassicWindow: () => invoke('window:focus-classic'),
+  openTagsWindow: applicationApi.openTagsWindow,
   onCloseRequest: (callback) => on('canvas:close-request', callback),
   notifyCloseReady: () => invoke('canvas:close-ready'),
   finishCloseRequest: (requestId, approved) => invoke('canvas:close-decision', requestId, approved),

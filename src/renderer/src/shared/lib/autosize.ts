@@ -22,14 +22,26 @@ const measured = new WeakMap<HTMLTextAreaElement, string>()
 
 /** Measure away from the form: collapsing the live textarea resets its parent's scroll position. */
 export function autoSize(el: HTMLTextAreaElement): void {
-  if (!el.getClientRects().length || !el.clientWidth) {
+  if (!el.getClientRects().length || !el.offsetWidth) {
     return
   }
   const style = getComputedStyle(el)
+  const borderX =
+    style.boxSizing === 'border-box'
+      ? (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0)
+      : 0
+  const parsedWidth = parseFloat(style.width)
+  const innerWidth =
+    Number.isFinite(parsedWidth) && parsedWidth > 0
+      ? Math.max(0, parsedWidth - borderX)
+      : el.clientWidth
+  if (!innerWidth) {
+    return
+  }
   const key = JSON.stringify([
     el.value,
     el.placeholder,
-    el.clientWidth,
+    Math.round(innerWidth * 100),
     el.wrap,
     style.boxSizing,
     style.minHeight,
@@ -50,20 +62,33 @@ export function autoSize(el: HTMLTextAreaElement): void {
   for (const property of metrics) {
     measure.style[property] = style[property]
   }
-  measure.style.width = `${el.clientWidth}px`
+  measure.style.width = `${innerWidth}px`
   measure.wrap = el.wrap
   measure.value = el.value
   measure.placeholder = el.placeholder
   const border =
     style.boxSizing === 'border-box'
-      ? parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
+      ? (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
       : 0
   const padding =
     style.boxSizing === 'content-box'
-      ? parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+      ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
       : 0
-  el.style.height = `${Math.ceil(measure.scrollHeight + border - padding)}px`
-  el.style.overflowY = el.scrollHeight > el.clientHeight + 1 ? 'auto' : 'hidden'
+  const maxHeight = style.maxHeight !== 'none' ? parseFloat(style.maxHeight) : Number.NaN
+  const hasMaxHeight = Number.isFinite(maxHeight)
+  const targetHeight = Math.ceil(measure.scrollHeight + border - padding)
+  if (!hasMaxHeight) {
+    // Uncapped autosize fields should grow to fit instead of spawning an internal scrollbar
+    // that shrinks clientWidth and triggers a ResizeObserver ping-pong loop.
+    el.style.overflowY = 'hidden'
+    el.style.height = `${targetHeight}px`
+    if (el.scrollHeight > el.clientHeight) {
+      el.style.height = `${Math.ceil(el.scrollHeight + border - padding)}px`
+    }
+  } else {
+    el.style.height = `${targetHeight}px`
+    el.style.overflowY = targetHeight > maxHeight + 1 ? 'auto' : 'hidden'
+  }
   measured.set(el, key)
 }
 
@@ -72,14 +97,16 @@ export const vAutosize = {
   mounted(el: HTMLTextAreaElement) {
     el.classList.add('autosize')
     const input = () => autoSize(el)
-    let width = -1
+    let width = Math.round(el.offsetWidth)
     let frame = 0
-    const observer = new ResizeObserver(() => {
-      // Only width changes require rewrapping; observing our own height would loop.
-      if (el.clientWidth === width) {
+    const observer = new ResizeObserver((entries) => {
+      const inlineSize = entries[0]?.borderBoxSize?.[0]?.inlineSize
+      const nextWidth = Math.round(inlineSize ?? el.offsetWidth)
+      // Track border-box width so internal scrollbar visibility cannot re-trigger ResizeObserver.
+      if (!nextWidth || nextWidth === width) {
         return
       }
-      width = el.clientWidth
+      width = nextWidth
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(input)
     })

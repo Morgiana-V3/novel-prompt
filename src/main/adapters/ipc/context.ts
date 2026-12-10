@@ -5,9 +5,12 @@ import type { TaskManager } from '../../modules/tasks/task-manager'
 export interface IpcContext {
   getWindow: () => BrowserWindow | null
   getCanvasWindow: () => BrowserWindow | null
+  getTagsWindow: () => BrowserWindow | null
   focusClassicWindow: () => void
   closeCanvasPreservingSession: (scope: CanvasCloseScope) => Promise<boolean>
   openCanvasWindow: () => Promise<void>
+  openTagsWindow: () => Promise<void>
+  setTagsWindowPinned: (pinned?: boolean) => boolean
   canvasCloseReady: () => void
   finishCanvasClose: (requestId: string, approved: boolean) => void
   send: (channel: string, payload: unknown) => void

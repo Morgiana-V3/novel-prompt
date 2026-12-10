@@ -49,9 +49,18 @@ export function registerApplicationIpc(context: IpcContext): void {
     await context.openCanvasWindow()
   })
 
+  handle('window:open-tags', async (event) => {
+    const allowed = [context.getWindow()?.webContents, context.getCanvasWindow()?.webContents]
+    if (!allowed.includes(event.sender)) {
+      throw new Error('请从应用窗口打开词库检索')
+    }
+    await context.openTagsWindow()
+  })
+
   handle('window:focus-classic', (event) => {
-    if (event.sender !== context.getCanvasWindow()?.webContents) {
-      throw new Error('请从无限画布切换到经典工作台')
+    const allowed = [context.getCanvasWindow()?.webContents, context.getTagsWindow()?.webContents]
+    if (!allowed.includes(event.sender)) {
+      throw new Error('请从独立窗口切换到经典工作台')
     }
     context.focusClassicWindow()
   })
@@ -85,6 +94,25 @@ export function registerApplicationIpc(context: IpcContext): void {
       throw new Error('仅允许无限画布窗口控制自身状态')
     }
     applyWindowAction(win, action)
+  })
+
+  handle('window:tags-action', (event, action) => {
+    const win = context.getTagsWindow()
+    if (!win || event.sender !== win.webContents) {
+      throw new Error('仅允许独立词库窗口控制自身状态')
+    }
+    applyWindowAction(win, action)
+  })
+
+  handle('window:tags-pin', (event, pinned?: boolean) => {
+    const win = context.getTagsWindow()
+    if (!win || event.sender !== win.webContents) {
+      throw new Error('仅允许独立词库窗口控制置顶状态')
+    }
+    if (pinned !== undefined && typeof pinned !== 'boolean') {
+      throw new Error('无效的置顶参数')
+    }
+    return context.setTagsWindowPinned(pinned)
   })
 
   handle('window:image-preview', (event, active: boolean) => {

@@ -11,9 +11,11 @@ import type { CanvasCloseScope } from '../../shared/contracts/canvas-command'
 export function restoreWindowBounds(
   bounds: Electron.Rectangle,
   area: Electron.Rectangle,
+  minWidth = 1100,
+  minHeight = 700,
 ): Electron.Rectangle {
-  const width = Math.min(Math.max(bounds.width, 1100), area.width)
-  const height = Math.min(Math.max(bounds.height, 700), area.height)
+  const width = Math.min(Math.max(bounds.width, minWidth), area.width)
+  const height = Math.min(Math.max(bounds.height, minHeight), area.height)
   return {
     width,
     height,
@@ -26,6 +28,9 @@ export function createWindowManager(onClosed: () => void) {
   let win: BrowserWindow | null = null
   let canvasWindow: BrowserWindow | null = null
   let canvasLoad: Promise<void> | null = null
+  let tagsWindow: BrowserWindow | null = null
+  let tagsLoad: Promise<void> | null = null
+  let tagsPinned = true
   let canvasReady = false
   let pendingClose: string | undefined
   let closeApproved = false
@@ -87,6 +92,7 @@ export function createWindowManager(onClosed: () => void) {
 
   const WINDOW_TITLE = app.isPackaged ? 'NovelPrompt' : 'NovelPrompt · 开发版'
   const CANVAS_TITLE = 'NovelPrompt · 画布'
+  const TAGS_TITLE = 'NovelPrompt · 词库检索'
 
   function createWindow(): void {
     if (win && !win.isDestroyed()) {
@@ -275,6 +281,137 @@ export function createWindowManager(onClosed: () => void) {
     }
   }
 
+  function setTagsWindowPinned(pinned?: boolean): boolean {
+    if (typeof pinned === 'boolean') {
+      tagsPinned = pinned
+      if (tagsWindow && !tagsWindow.isDestroyed()) {
+        tagsWindow.setAlwaysOnTop(pinned)
+        try {
+          const statePath = join(storageRoot(), 'tags-window-state.json')
+          writeFileAtomic(
+            statePath,
+            JSON.stringify({ bounds: tagsWindow.getNormalBounds(), alwaysOnTop: pinned }),
+          )
+        } catch (error) {
+          console.error('保存词库窗口置顶状态失败', error)
+        }
+      }
+    }
+    return tagsWindow && !tagsWindow.isDestroyed() ? tagsWindow.isAlwaysOnTop() : tagsPinned
+  }
+
+  async function openTagsWindow(): Promise<void> {
+    const existing = tagsWindow
+    if (existing && !existing.isDestroyed()) {
+      await tagsLoad
+      if (!existing.isDestroyed()) {
+        if (existing.isMinimized()) {
+          existing.restore()
+        }
+        existing.show()
+        existing.focus()
+      }
+      return
+    }
+
+    const statePath = join(storageRoot(), 'tags-window-state.json')
+    let restored: Partial<Electron.Rectangle> = {}
+    let restoredPinned = true
+    try {
+      const state = JSON.parse(readFileSync(statePath, 'utf8'))
+      if (
+        ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(state.bounds?.[key])) &&
+        state.bounds.width > 0 &&
+        state.bounds.height > 0
+      ) {
+        restored = restoreWindowBounds(
+          state.bounds,
+          screen.getDisplayMatching(state.bounds).workArea,
+          340,
+          420,
+        )
+      }
+      if (typeof state.alwaysOnTop === 'boolean') {
+        restoredPinned = state.alwaysOnTop
+      }
+    } catch {
+      /* First launch or unreadable preference uses default floating size and always-on-top. */
+    }
+    tagsPinned = restoredPinned
+
+    const window = new BrowserWindow({
+      show: false,
+      width: 420,
+      height: 600,
+      ...restored,
+      minWidth: 340,
+      minHeight: 420,
+      backgroundColor: '#ffffff',
+      title: TAGS_TITLE,
+      icon: appWindowIcon(),
+      autoHideMenuBar: true,
+      titleBarStyle: 'hidden',
+      trafficLightPosition: process.platform === 'darwin' ? { x: 12, y: 14 } : undefined,
+      alwaysOnTop: restoredPinned,
+      webPreferences: {
+        preload: join(__dirname, '../preload/tags.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        spellcheck: false,
+      },
+    })
+    tagsWindow = window
+    configureWindowIdentity(window)
+    let saveTimer: ReturnType<typeof setTimeout> | undefined
+    const remember = () => {
+      clearTimeout(saveTimer)
+      if (window.isDestroyed() || window.isMinimized()) {
+        return
+      }
+      try {
+        writeFileAtomic(
+          statePath,
+          JSON.stringify({ bounds: window.getNormalBounds(), alwaysOnTop: window.isAlwaysOnTop() }),
+        )
+      } catch (error) {
+        console.error('保存词库窗口位置失败', error)
+      }
+    }
+    const scheduleSave = () => {
+      clearTimeout(saveTimer)
+      saveTimer = setTimeout(remember, 300)
+    }
+    window.on('move', scheduleSave)
+    window.on('resize', scheduleSave)
+    window.on('close', remember)
+    window.on('page-title-updated', (event) => event.preventDefault())
+    window.once('closed', () => {
+      clearTimeout(saveTimer)
+      if (tagsWindow === window) {
+        tagsWindow = null
+        tagsLoad = null
+      }
+    })
+
+    const rendererUrl = process.env.ELECTRON_RENDERER_URL
+    tagsLoad = rendererUrl
+      ? window.loadURL(new URL('tags.html', rendererUrl).href)
+      : window.loadFile(join(__dirname, '../renderer/tags.html'))
+    try {
+      await tagsLoad
+      if (!window.isDestroyed()) {
+        window.show()
+        window.focus()
+      }
+    } catch (error) {
+      if (!window.isDestroyed()) {
+        window.destroy()
+      }
+      throw error
+    }
+  }
+
   return {
     get current() {
       return win
@@ -282,8 +419,13 @@ export function createWindowManager(onClosed: () => void) {
     get canvas() {
       return canvasWindow
     },
+    get tags() {
+      return tagsWindow
+    },
     createWindow,
     openCanvasWindow,
+    openTagsWindow,
+    setTagsWindowPinned,
     canvasCloseReady,
     finishCanvasClose,
     closeCanvasForQuit,
