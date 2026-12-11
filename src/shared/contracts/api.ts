@@ -69,8 +69,15 @@ import type { McpInfo } from './mcp'
 
 import type { StorageInfo } from '../settings/storage'
 import type { PromptSnippet, SnippetInput } from '../prompts/snippets'
+import type { ImportedPrompt } from '../prompts/import'
+
+export type CommunityImagePhase = 'fetching' | 'restoring'
+export type CommunityImageResult = { partition: string } & (
+  { phase: CommunityImagePhase } | { prompt: ImportedPrompt } | { error: string }
+)
 
 export interface Api {
+  onCommunityImage: (cb: (result: CommunityImageResult) => void) => () => void
   artistCatalog: (query: ArtistCatalogQuery) => Promise<ArtistCatalogPage>
   replyConfirmation: (id: string, approved: boolean) => Promise<void>
   onConfirmations: (cb: (requests: ConfirmationRequest[]) => void) => () => void
@@ -805,6 +812,7 @@ export interface RendererMessages {
 }
 
 export interface AppEvents {
+  'community:image-prompt': CommunityImageResult
   'canvas:command': CanvasCommandRequest
   'canvas:command-cancel': string
   'canvas:close-request': CanvasCloseRequest

@@ -1,4 +1,4 @@
-import type { CanvasWindowAction } from '../../shared/contracts/api'
+import type { CanvasWindowAction, CommunityImageResult } from '../../shared/contracts/api'
 import type { ConfirmationRequest } from '../../shared/contracts/confirmation'
 import type { McpInfo } from '../../shared/contracts/mcp'
 import type {
@@ -17,6 +17,8 @@ import { invoke, on } from './bridge'
 import type { SnippetInput } from '../../shared/prompts/snippets'
 
 export const applicationApi = {
+  onCommunityImage: (cb: (result: CommunityImageResult) => void) =>
+    on('community:image-prompt', cb),
   replyConfirmation: (id: string, approved: boolean) => invoke('confirmations:reply', id, approved),
   onConfirmations: (cb: (requests: ConfirmationRequest[]) => void) =>
     on('confirmations:changed', cb),

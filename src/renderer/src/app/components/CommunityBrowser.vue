@@ -1,0 +1,132 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import type { CommunitySite } from '@shared/communities'
+import { openTabForLoad } from '../../features/creation/public/navigation'
+import { importImagePrompt } from '../../features/prompts/public/import-export'
+import { reportError, toast } from '../../shared/lib/notifications'
+import { shellState } from '../../shared/state/shell'
+
+const props = defineProps<{ site: CommunitySite }>()
+const container = ref<HTMLElement>()
+const failure = ref('')
+let browser: Electron.WebviewTag
+const importing = ref(false)
+const offCommunityImage = window.api.onCommunityImage(async (result) => {
+  if (result.partition !== props.site.partition || importing.value) {
+    return
+  }
+  if ('phase' in result) {
+    shellState.communityImportStatus =
+      result.phase === 'fetching' ? '正在获取官方作品记录…' : '正在还原作品提示词…'
+    return
+  }
+  shellState.communityImportStatus = ''
+  if (!container.value?.checkVisibility()) {
+    return
+  }
+  if ('error' in result) {
+    toast(result.error)
+    return
+  }
+  if (container.value.closest('[inert]') || !openTabForLoad(props.site.label)) {
+    return
+  }
+  importing.value = true
+  shellState.communityImportStatus = '正在载入提示词…'
+  try {
+    await importImagePrompt(result.prompt, '已从官方作品记录载入')
+    if (shellState.tab === 'community') {
+      shellState.tab = 'creation'
+    }
+  } catch (error) {
+    reportError(error)
+  } finally {
+    shellState.communityImportStatus = ''
+    importing.value = false
+  }
+})
+onBeforeUnmount(() => {
+  offCommunityImage()
+  shellState.communityImportStatus = ''
+})
+
+function openGallery() {
+  failure.value = ''
+  void browser.loadURL(props.site.home).catch((error: Error) => {
+    if (!error.message.includes('ERR_ABORTED')) {
+      failure.value = error.message
+    }
+  })
+}
+
+onMounted(() => {
+  browser = document.createElement('webview')
+  browser.className = 'community-page'
+  browser.partition = props.site.partition
+  browser.src = props.site.home
+  browser.setAttribute('aria-label', props.site.label)
+  browser.addEventListener('did-navigate', () => {
+    failure.value = ''
+  })
+  browser.addEventListener('did-fail-load', (event) => {
+    if (event.isMainFrame && event.errorCode !== -3) {
+      failure.value = event.errorDescription
+    }
+  })
+  container.value?.append(browser)
+})
+</script>
+
+<template>
+  <section
+    class="community-panel"
+    :aria-label="site.label"
+  >
+    <div
+      v-if="failure"
+      class="community-error"
+      role="alert"
+    >
+      社区页面加载失败（{{ failure }}）
+      <button
+        class="btn small"
+        @click="openGallery"
+      >
+        重新打开
+      </button>
+    </div>
+    <div
+      ref="container"
+      class="community-browser"
+    ></div>
+  </section>
+</template>
+
+<style scoped>
+.community-panel {
+  display: flex;
+  height: 100%;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.community-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.community-browser {
+  flex: 1;
+  min-height: 0;
+}
+
+.community-browser :deep(.community-page) {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+</style>

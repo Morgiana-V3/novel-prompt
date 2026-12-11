@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from '../infrastructure/atomic-file'
 import { appWindowIcon, configureWindowIdentity } from './identity'
+import { configureCommunityBrowser } from './community'
 
 import type { CanvasCloseScope } from '../../shared/contracts/canvas-command'
 
@@ -135,10 +136,12 @@ export function createWindowManager(onClosed: () => void) {
       trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 15 } : undefined,
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
+        webviewTag: true,
         sandbox: false,
         spellcheck: false,
       },
     })
+    configureCommunityBrowser(win.webContents)
     configureWindowIdentity(win)
     win.show()
     if (maximized) {

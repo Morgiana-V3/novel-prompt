@@ -64,6 +64,7 @@ import { CreationLayout } from '../features/creation/public/views'
 import TagSearchPopover from '../features/tags/TagSearchPopover.vue'
 import GenerateView from '../features/generation/GenerateView.vue'
 import GalleryView from '../features/gallery/GalleryView.vue'
+import CommunityView from './components/CommunityView.vue'
 import FavoritesView from '../features/favorites/FavoritesView.vue'
 import ReverseView from '../features/reverse/ReverseView.vue'
 import { useArtistWorkspace } from '../features/artists/public/studio'
@@ -134,6 +135,13 @@ const tabs: { key: Tab; label: string; icon: IconName; desc: string; tool?: bool
     label: '收藏管理',
     icon: 'star',
     desc: '查看收藏图片与生成记录，按需载入提示词',
+    tool: true,
+  },
+  {
+    key: 'community',
+    label: '官方社区',
+    icon: 'globe',
+    desc: '右键点击作品图片，选择「导入到提示词」',
     tool: true,
   },
   {
@@ -859,7 +867,22 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
           id="app-topbar-tabs"
           class="topbar-tabs-host"
           :inert="frontend?.status === 'running'"
-        />
+        >
+          <span
+            v-if="shellState.tab === 'community'"
+            class="community-import-hint"
+            :class="{ pending: shellState.communityImportStatus }"
+            role="status"
+          >
+            <Icon
+              :name="shellState.communityImportStatus ? 'refresh' : 'pointer'"
+              :class="{ 'spin-slow': shellState.communityImportStatus }"
+              :size="15"
+              aria-hidden="true"
+            />
+            {{ shellState.communityImportStatus || current.desc }}
+          </span>
+        </div>
         <div
           class="topbar-drag-area"
           aria-hidden="true"
@@ -1066,6 +1089,10 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
           v-if="mountedPages.has('favorites')"
           v-show="shellState.tab === 'favorites'"
         />
+        <CommunityView
+          v-if="mountedPages.has('community')"
+          v-show="shellState.tab === 'community'"
+        />
         <SettingsView
           v-if="mountedPages.has('settings')"
           v-show="shellState.tab === 'settings'"
@@ -1119,6 +1146,19 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
 </template>
 
 <style scoped>
+.community-import-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text2);
+  font-size: 13px;
+}
+
+.community-import-hint.pending {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .sidebar-toggle {
   display: none;
 }

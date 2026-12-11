@@ -7,6 +7,7 @@ export type Tab =
   | 'preview'
   | 'generate'
   | 'gallery'
+  | 'community'
   | 'reverse'
   | 'artists'
   | 'workspace'
@@ -17,6 +18,7 @@ export type Tab =
 export const shellState = reactive({
   tab: 'creation' as Tab,
 
+  communityImportStatus: '',
   toast: '',
 
   /** 提示条上的操作按钮（如「撤销」），提示消失时一起清除 */

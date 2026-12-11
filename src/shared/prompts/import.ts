@@ -218,8 +218,16 @@ async function readPngText(buf: Uint8Array, inflate: InflateText): Promise<Recor
 export async function parsePngPrompt(
   bytes: Uint8Array,
   inflate: InflateText,
+  includeLocalRecipe = true,
 ): Promise<ImportedPrompt> {
   const texts = await readPngText(bytes, inflate)
+  if (!includeLocalRecipe) {
+    delete texts.NovelPrompt
+  }
+  return promptFromImageTexts(texts)
+}
+
+export function promptFromImageTexts(texts: Record<string, string>): ImportedPrompt {
   const recipe = recipeFromTexts(texts)
   if (recipe) {
     return {

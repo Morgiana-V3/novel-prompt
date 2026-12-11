@@ -4,6 +4,10 @@
 
 ## 运行与依赖
 
+主窗口侧栏的「官方社区」（`navigate_app` 的 `community` 页）仅嵌入 NovelAI Explore 人工审核的公开图库和作品详情。访客会话在内存中隔离，页面跳转和作品图片来源使用白名单，禁止子框架与视频。应用顶栏提示用户右键点击作品图片，选择「导入到提示词」。
+
+作品图片的原生右键菜单「导入到提示词」从已校验的官方缩略图或详情图 URL 提取作品 ID，匿名请求 Explore 的 `GET /post/{id}` JSON 记录。主进程核对记录 ID 和公开审核状态，从 `image.nai_metadata` 还原生成配置，通过 `community:image-prompt` 通知获取记录、解析和导入结果。导入按现有载入偏好打开生图创作，无需额外获取图片文件。
+
 Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、任务与数据。独立 Node MCP 代理只负责 stdio 与宿主桥接，不持有另一份业务状态。开发数据为 novel-prompt-dev；安装版使用 Electron userData。显式 NOVELPROMPT_USER_DATA 覆盖能力保留，开发版拒绝安装版目录及其父子目录；当前验收按用户约定直接连接现有开发实例，不使用独立 profile。
 
 依赖方向为 app 装配 adapters 与 modules，adapters 调用 modules，modules 使用 providers / infrastructure。renderer 的 app 组合 features，功能使用 renderer/shared；src/shared 只能包含平台无关的模型、契约和规则。preload 只桥接明确授权的接口。
@@ -185,6 +189,7 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 | `tasks:changed`                                                  | `src/preload/api/application.ts` |
 | `agents:changed`                                                 | `src/preload/api/application.ts` |
 | `confirmations:changed`、`favorites:changed`、`snippets:changed` | `src/preload/api/application.ts` |
+| `community:image-prompt`                                         | `src/preload/api/application.ts` |
 | `nai:step`                                                       | `src/preload/api/application.ts` |
 | `update:state`                                                   | `src/preload/api/application.ts` |
 | `progress`                                                       | `src/preload/api/application.ts` |

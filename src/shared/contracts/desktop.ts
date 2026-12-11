@@ -16,6 +16,7 @@ export const APP_TABS = [
   'artists',
   'generate',
   'gallery',
+  'community',
   'workspace',
   'favorites',
   'search',
