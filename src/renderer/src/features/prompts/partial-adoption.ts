@@ -1,10 +1,11 @@
 import type { InpaintDraft } from '@shared/prompts/types'
+import { reviewArtistGroups } from '../../../../shared/prompts/artist-protection'
 import {
   adoptionTextPatches,
   describeTextChange,
   type TextChangeDescription,
 } from './adoption-text'
-import { alignCharacters } from './character-alignment'
+import { alignCharacters } from '../../../../shared/prompts/character-alignment'
 import type { ReviewGroup } from './prompt-review'
 
 export interface AdoptionChange {
@@ -57,9 +58,19 @@ export function granularChanges(changes: AdoptionChange[]): AdoptionChange[] {
   })
 }
 
-export function adoptionPlan(original: InpaintDraft, proposal: InpaintDraft) {
+export function adoptionPlan(
+  original: InpaintDraft,
+  proposal: InpaintDraft,
+  protectedArtists: string[] = [],
+  fromDescription = false,
+) {
   const before = clone(original)
   const after = clone(proposal)
+  const integrity = reviewArtistGroups(before, fromDescription ? [] : protectedArtists)
+  const supplied =
+    fromDescription && protectedArtists.length
+      ? reviewArtistGroups(after, protectedArtists)
+      : undefined
   const changes: AdoptionChange[] = []
   function textChanges(
     old: string,
@@ -267,6 +278,19 @@ export function adoptionPlan(original: InpaintDraft, proposal: InpaintDraft) {
     const expected = render(selected)
     const desired = render(next)
     const result = clone(current)
+    // 局部采纳有可能只选到移动操作的一半。比对实际拼出的字段，而非仅信任完整建议。
+    // 从零编排可不采纳主词或撤销到原文；只要替换了主词，须保留描述中明确指定的整串。
+    const [conflict] = integrity.compare(desired)
+    if (
+      supplied &&
+      desired.base !== before.base &&
+      supplied.compare(desired).some((c) => c.kind === 'artist' && c.bucket === 'base')
+    ) {
+      return { error: '这部分修改会拆开描述中指定的画师串。请整体采纳主提示词。' }
+    }
+    if (conflict) {
+      return { error: conflict.label + '：' + conflict.reason + '。请核对完整改动。' }
+    }
     for (const bucket of ['base', 'negative', 'characters'] as const) {
       if (equal(expected[bucket], desired[bucket])) {
         continue

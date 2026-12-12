@@ -25,6 +25,12 @@ export interface NaiSubscription {
   usageNextSeconds?: number
 }
 
+/** 账户查询的时间及本次启动中的请求序号，不能据此推断某笔消费。 */
+export interface NaiAccountReading extends NaiSubscription {
+  observedAt: number
+  queryId: number
+}
+
 export const NAI_SAMPLERS = [
   'k_euler_ancestral',
   'k_euler',
@@ -42,6 +48,15 @@ export const NAI_NOISE_SCHEDULES = ['native', 'karras', 'exponential', 'polyexpo
 export type NaiNoiseSchedule = (typeof NAI_NOISE_SCHEDULES)[number]
 export function isNaiNoiseSchedule(value: unknown): value is NaiNoiseSchedule {
   return NAI_NOISE_SCHEDULES.some((schedule) => schedule === value)
+}
+
+/** 局部重绘与扩图共用 infill 请求。保留卡片配置，展示、发送和归档同一个实际值。 */
+export function effectiveNoiseSchedule(
+  version: NaiVersion,
+  schedule: NaiNoiseSchedule,
+  infill: boolean,
+): NaiNoiseSchedule {
+  return infill && (version === 'v5' || schedule === 'native') ? 'karras' : schedule
 }
 
 export interface NaiGenParams {

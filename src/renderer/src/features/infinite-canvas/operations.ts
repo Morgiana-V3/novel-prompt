@@ -1,3 +1,4 @@
+import { effectiveNoiseSchedule } from '@shared/generation/types'
 import { latestPageExecution } from '@shared/workspace/events'
 import { renderCanvasMask } from './canvas-mask-preview'
 import { reactive } from 'vue'
@@ -284,6 +285,18 @@ function imageTool(node: CanvasOperation): PageImageTool | undefined {
   if (node.kind === 'upscale') {
     return { kind: node.kind }
   }
+}
+
+export function operationSchedule(node: CanvasOperation) {
+  if (node.kind === 'upscale') {
+    return
+  }
+  const { version, params } = node.request
+  return effectiveNoiseSchedule(
+    version,
+    params.noiseSchedule,
+    node.kind === 'inpaint' || node.kind === 'outpaint',
+  )
 }
 
 export function operationSize(node: CanvasOperation, source?: CanvasAsset) {

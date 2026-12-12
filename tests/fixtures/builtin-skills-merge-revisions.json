@@ -286,6 +286,69 @@
       "reason": "2026-10-29 规则整理：同步组合范例中的条数建议，避免按需读取后重新引入旧限制。",
       "before": ["a20f3bd8e678abf5d082848ad96aa55365d328d4a87248922cfd8ddd6a686887"],
       "after": ["114a2959e54ad8b062466b5c2eecb08e7492af3b00d1931dbfe9f63ea95fe2b1"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 新写词与沿用画师分开校验，按任务范围编排并区分自动追加词。",
+      "before": ["da6642de5597ae14e8b8564d55f087843bfd777cf8ca992c67716b8ded79b6f3"],
+      "after": [
+        "b57ab922dab9a600e5523fd543f65d95b52eb23b07a7e04f91e4641821c1c5d3",
+        "14c4142da3efb665a24354bf33d919ed61c6383abd9e0ab3bee3a5857fc6c8f0"
+      ]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 约束新写标签的查询依据，保留已调好的拼写。",
+      "before": ["2ad16e8193ebba31e63fa4f859442abad6f17b1a087326b60c92ce8331be5081"],
+      "after": ["c5a386b098e8b548161db5a173ef301317e2eaffb17e4da34bd88823c41b9277"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 普通别名只在授权范围内处理，不改画师用词。",
+      "before": ["027c18bb79ebd8ea2abe1822010c136787ace20f977c13714c8d16d62365a767"],
+      "after": ["4791512bc80ab46d4e4712e4abd86bb29a883290d094dc64cfa4a969a8a54fd0"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 以词库未收录代替无效判断。",
+      "before": ["1ef5f53024567cf0852b26991657da04da8b31eac4b4e653b2bcd325dbd5b2b3"],
+      "after": ["88227412878ffcb6abc177e26fbe09835265e3ced9adb368eeee21a6ca6cb324"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 保留原字段、混合画师和共用权重，明确噪点对照方法。",
+      "before": ["8475622b8f63ce57dbcbf181091bfe9d3d5ee1b949f31c50646c4e2bd01a01aa"],
+      "after": ["49ee7a1e59ca7cdb6bcc12ba1339bc81cc8efc832a3cc5b1db99565504cd9c5a"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 仅对新画师推荐前缀。",
+      "before": ["a4f31bcf5e39ccb580b6e4d44485be57cb17324bce99101644dd6f30664b3ecc"],
+      "after": ["2a94681bfdc4c0934bd5baeeaf71578c611751b65ba8c9cf2b1d8d3b17e3f3f5"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 提示数字紧邻结束符的风险，保留原有权重。",
+      "before": ["9cb98d3ade7dfcd272c33a488d3d3dd96786944820c4d221a9a0d08ff6844870"],
+      "after": ["4c83d26747a537373e611b63c4e41d6aee98f9b6d12e93fc741688e9c7cee8f8"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 排序模板仅用于新稿。",
+      "before": ["632a8ebae0789781dea698e4ad738d576ea99d363904cbf550a0beea668bb7cb"],
+      "after": ["54adfcefe505cd51d69a9fb8597d170c0b2adf41fb9d0ffac24f43ec80ca4119"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 区分新建角色与已有画师分配。",
+      "before": ["a44b8b388369dc5ff5c0998da35e42d8f4cc357ba53587ea4a61548a8d4a92a9"],
+      "after": ["f1881688676b9c9e7a4eef6ae0e53b39a9883cf8f91c8f3566d91f0d3366d486"]
+    },
+    {
+      "path": "skills/nai-prompt/SKILL.md",
+      "reason": "2026-12-12 按改动目标保留原排布。",
+      "before": ["39e7c8e7eaecf71e658528ec10d40407f4d5cf84edeb69458a36a81ce4023b99"],
+      "after": ["4aa99042d8c7a7b98eb1c4cfb0216a40a3f7a50657b454671e19f25ea1a438b6"]
     }
   ],
   "nai-preview": [
@@ -417,6 +480,18 @@
       "reason": "2026-10-29 规则整理：输出摘要与两种任务对应，篇幅建议不压缩必要差异。",
       "before": ["b74ca3ff8145782f215578cd49907131d25fd2d39cff3fad7a052b02b4ec1aea"],
       "after": ["6a553d27242d3de553ce26e9e92b0cc953e5fab2a65bcce08b46e75bb471f082"]
+    },
+    {
+      "path": "skills/nai-preview/SKILL.md",
+      "reason": "2026-12-12 不从别名关系推断强弱。",
+      "before": ["88a4213f9f97bc838602161f6d5b05c0ee8cfc418b2226d0e9e87798c389b292"],
+      "after": ["2c19a797832a0ba0b708d7a0f6bddfce1a768cd0699d33f0f1064973332f7742"]
+    },
+    {
+      "path": "skills/nai-preview/SKILL.md",
+      "reason": "2026-12-12 结合整段权重评估画师，不无据归因噪点。",
+      "before": ["351b6f817f593c2a8115888eddc9b1113bd09c8f41b8228a1a956a3ef0522b1e"],
+      "after": ["28245d2bb124c9853903d8ed71a713e6ceceecea565b110005c52e710b973063"]
     }
   ],
   "nai-inpaint": [
@@ -538,6 +613,12 @@
       "reason": "2026-10-29 规则整理：前文缺失信息处理也按接口分支，避免误返回 changes。",
       "before": ["55cf74d3a60c52fa5e6f202963f7410f214a11c0c2a1432603b2ef7e124b74c8"],
       "after": ["d9a99a5a05f7807690fce3456781506bfc71ed5e3620c24cdbb509ae2bea34ff"]
+    },
+    {
+      "path": "skills/nai-inpaint/SKILL.md",
+      "reason": "2026-12-12 局部修改时保留画师整组和权重边界。",
+      "before": ["66b4d62e8ca462faaa3c8ae7c1726cf4992752ef289c995149b6c414d8c64145"],
+      "after": ["067d39b2f7ffa276220fed5640b4d21371b60107412d0c8532246d3fb9803dc1"]
     }
   ]
 }

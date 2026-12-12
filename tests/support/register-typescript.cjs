@@ -1,6 +1,8 @@
 // Existing smoke tests execute the same TS services as the application without
 // starting another bundler. Keep this loader test-only and CommonJS-compatible.
-require('./electron-errors.cjs')
+if (process.versions.electron) {
+  require('./electron-errors.cjs')
+}
 const { readFileSync } = require('node:fs')
 const ts = require('typescript')
 

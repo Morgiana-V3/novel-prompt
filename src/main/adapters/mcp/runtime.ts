@@ -13,6 +13,7 @@ export function agentExecutor(
   const kinds: Record<string, TaskKind> = {
     optimize_prompt: 'optimize',
     preview_prompt: 'preview',
+    preview_tag_translations: 'db-translate',
     plan_inpaint: 'inpaint-plan',
     generate_image: 'generate',
     inpaint_image: 'inpaint',
@@ -31,6 +32,8 @@ export function agentExecutor(
       return tool.run(args, signal, report)
     }
     if (
+      tool.name === 'answer_ai_request' ||
+      tool.name === 'set_ai_session' ||
       tool.name === 'cancel_task' ||
       tool.name === 'get_app_state' ||
       tool.name === 'list_tasks' ||

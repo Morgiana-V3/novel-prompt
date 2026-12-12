@@ -1,3 +1,4 @@
+import { modelAvailable, modelSessionState } from '../../modules/prompts/agent-model'
 import { CHARACTER_ID_SCHEMA } from '../../../shared/generation/references'
 import { isUcPreset } from '../../../shared/generation/types'
 import type { NaiVersion, UcPreset } from '../../../shared/generation/types'
@@ -32,7 +33,10 @@ export const version = (value: unknown): NaiVersion =>
 export const ucPreset = (value: unknown): UcPreset =>
   isUcPreset(value as string) ? (value as UcPreset) : 'heavy'
 
-export function characters(value: unknown): AiCharacter[] {
+export function characters(
+  value: unknown,
+  options: { preserveSlots?: boolean } = {},
+): AiCharacter[] {
   if (!Array.isArray(value)) {
     return []
   }
@@ -44,7 +48,7 @@ export function characters(value: unknown): AiCharacter[] {
       negative: str(character.negative),
       position: str(character.position),
     }))
-    .filter((character) => character.prompt.trim())
+    .filter((character) => options.preserveSlots || character.prompt.trim())
 }
 
 export const json = (value: unknown) => JSON.stringify(value, null, 2)
@@ -137,7 +141,10 @@ export function aiGate(): string | null {
   if (!settings.mcpAllowAi) {
     return '需要在 NovelPrompt「设置 → AI 服务 → Agent」中开启「允许调用 AI 服务」'
   }
-  if (!settings.apiKey) {
+  if (!modelAvailable(!!settings.apiKey)) {
+    if (modelSessionState().mode === 'paused') {
+      return 'AI 接管已暂停，请在同一应用重新接入助手或明确恢复原接口'
+    }
     return '需要先在 NovelPrompt「设置 → AI 服务 → 模型接口」填写 API Key'
   }
   return null

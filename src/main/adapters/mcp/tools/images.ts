@@ -11,10 +11,12 @@ import type {
 } from '../../../../shared/generation/types'
 import { FREE_MAX_PIXELS, FREE_MAX_STEPS, freeCheck } from '../../../modules/generation/costs'
 import { importReferenceImage } from '../../../modules/generation/references'
-import { generateImages, getSubscription } from '../../../modules/generation/service'
+import { generateImages } from '../../../modules/generation/service'
+import { readAccount } from '../../../modules/generation/account-observation'
 import { imagePath, listImagesPage } from '../../../modules/images/access'
 import { imageCollections } from '../../../modules/images/collections'
-import { readPngPrompt } from '../../../modules/prompts/png-import'
+import { reviewPromptSource } from '../../../modules/prompts/prompt-integrity'
+import { readPngPrompt, recordedSampling } from '../../../modules/prompts/png-import'
 import { getSettings } from '../../../modules/settings/service'
 import {
   bool,
@@ -35,14 +37,16 @@ export function createNaiSubscriptionTool(): McpTool {
     name: 'nai_subscription',
     title: 'NovelAI 余额',
     description:
-      '查询 NovelAI 会员、Anlas 余额与 V5 免费额度，以及默认参数（832×1216、23 步）是否满足免费生成条件。不会生成图片。',
+      '查询 NovelAI 会员、Anlas 余额与 V5 免费额度，以及默认参数（832×1216、23 步）是否满足免费生成条件。已打开的主窗口和画布同步读数。observedAt 为查询完成时间（毫秒），queryId 为本次启动内的查询序号。余额变化不能单独归因于某个任务。不会生成图片。',
     inputSchema: { type: 'object', properties: { version: PROMPT_PROPS.version } },
     annotations: { readOnlyHint: true, openWorldHint: true },
     gate: () =>
       getSettings().naiToken.trim() ? null : '需要先在 NovelPrompt 设置里填写 NovelAI Token',
     run: async (argumentsRecord, signal) => {
-      const sub = await getSubscription(signal)
+      const { observedAt, queryId, ...sub } = await readAccount(signal)
       return json({
+        observedAt,
+        queryId,
         subscription: sub,
         freeCheckForDefaults: freeCheck(
           { width: 832, height: 1216, steps: 23 },
@@ -263,7 +267,7 @@ export function createReadImagePromptTool(): McpTool {
     name: 'read_image_prompt',
     title: '读取图片里的提示词',
     description:
-      '读取 PNG 里保存的提示词、角色位置和尺寸，并在可识别时返回来源 sourceKind。传图库里的 name 或 PNG 的绝对路径 path。图生图和局部重绘记录本次处理使用的提示词。',
+      '读取 PNG 里保存的提示词、角色位置和尺寸，返回原文画师组 artistGroups 与权重提醒 weightWarnings。有完整记录时 sampling 是实际采样参数，sourceKind 为来源。传图库里的 name 或 PNG 的绝对路径 path。图生图和局部重绘记录本次处理使用的提示词。',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' }, path: { type: 'string' } },
@@ -277,7 +281,11 @@ export function createReadImagePromptTool(): McpTool {
         throw new Error('找不到这张 PNG 图片')
       }
       const importedPrompt = await readPngPrompt(readImageFile(path, 'png'))
+      const { locks, warnings } = reviewPromptSource(importedPrompt)
       return json({
+        sampling: importedPrompt.request ? recordedSampling(importedPrompt.request) : null,
+        artistGroups: locks,
+        weightWarnings: warnings,
         base: importedPrompt.base,
         characters: importedPrompt.characters,
         negative: importedPrompt.negative,

@@ -165,7 +165,11 @@ const pass = (text) => console.log(`PASS ${text}`)
 const balance = async (stage) => {
   const result = await call('nai_subscription', {}, 30_000)
   const subscription = result.subscription
+  assert.ok(Number.isSafeInteger(result.queryId) && result.queryId > 0)
+  assert.ok(Number.isSafeInteger(result.observedAt) && result.observedAt > 0)
   balances.push({
+    observedAt: result.observedAt,
+    queryId: result.queryId,
     stage,
     total: anlas(result),
     fixed: subscription.anlasFixed,
@@ -267,6 +271,25 @@ try {
   client.notify('notifications/initialized')
   catalog = (await request('tools/list')).result.tools
   assertMcpCatalog(catalog)
+  for (const name of ['optimize_prompt', 'ui_propose_creation_edit', 'ui_run_creation_ai']) {
+    const tool = catalog.find((entry) => entry.name === name)
+    assert.equal(tool.inputSchema.properties.allow_artist_changes.type, 'boolean')
+    assert.ok(!tool.inputSchema.required?.includes('allow_artist_changes'))
+  }
+  const transfer = catalog.find((tool) => tool.name === 'ui_transfer_reverse_prompt')
+  assert.deepEqual(transfer.inputSchema.properties.artist_source.enum, [
+    'none',
+    'recorded',
+    'recommended',
+  ])
+  assert.equal(transfer.inputSchema.properties.title.maxLength, 40)
+  const optimization = catalog.find((tool) => tool.name === 'optimize_prompt')
+  const optimizedSchema = optimization.outputSchema.anyOf.find(
+    (schema) => schema.properties?.positive,
+  )
+  for (const field of ['protected_artists', 'warnings', 'stabilized']) {
+    assert.equal(optimizedSchema.properties[field].items.type, 'string')
+  }
   const creationConfigTool = catalog.find((tool) => tool.name === 'ui_creation_config')
   assert.ok(creationConfigTool.inputSchema.required.includes('expected_token'))
   assert.deepEqual(creationConfigTool.inputSchema.properties.creation_config_action.enum, [
@@ -333,12 +356,97 @@ try {
   const state = await call('get_app_state')
   hostPid = state.hostPid
   assertCurrentDevState(client, state)
+  const validation = await call('validate_tags', {
+    tags: [
+      '0.7::artist:wool bl::, 0.8::artist:saeki shun::',
+      '0.9::artist:anderson m0311 ::',
+      'artist:rain',
+    ],
+  })
+  for (const name of ['wool bl', 'saeki shun', 'anderson m0311']) {
+    assert.ok(validation.text.includes('artist:' + name), 'weighted group keeps ' + name)
+  }
+  assert.ok(validation.text.includes('artist:rain 本地画师词库未确认'))
+  const readPrompt = catalog.find((tool) => tool.name === 'read_image_prompt')
+  const promptSchema = readPrompt.outputSchema.anyOf.find(
+    (schema) => schema.properties?.artistGroups,
+  )
+  assert.ok(promptSchema.required.includes('sampling'))
+  assert.ok(promptSchema.required.includes('weightWarnings'))
+  const translation = catalog.find((tool) => tool.name === 'preview_tag_translations')
+  assert.equal(translation.inputSchema.properties.tags.maxItems, 24)
+  assert.ok(translation.inputSchema.properties.operation_id)
+  assert.equal(translation.annotations.readOnlyHint, true)
+  const modelConnect = catalog.find((tool) => tool.name === 'set_ai_session')
+  assert.deepEqual(modelConnect.inputSchema.properties.action.enum, ['attach', 'detach'])
+  assert.ok(modelConnect.inputSchema.required.includes('confirm'))
+  const modelRead = catalog.find((tool) => tool.name === 'read_ai_request')
+  assert.equal(modelRead.annotations.readOnlyHint, true)
+  assert.equal(modelRead.inputSchema.properties.limit.maximum, 65536)
+  assert.equal(modelRead.inputSchema.properties.wait_ms.maximum, 25000)
+  const inboxShape = modelRead.outputSchema.anyOf
+    .flatMap((s) => s.anyOf ?? [s])
+    .find((s) => s.properties?.requests)
+  assert.ok(inboxShape.properties.requests.items.required.includes('taskId'))
+  const modelReply = catalog.find((tool) => tool.name === 'answer_ai_request')
+  assert.equal(modelReply.annotations.readOnlyHint, false)
+  assert.equal(modelReply.inputSchema.properties.tool_calls.maxItems, 16)
+  assert.ok(['off', 'active', 'paused'].includes(state.capabilities.ai.session.mode))
+  const accountSchema = catalog
+    .find((tool) => tool.name === 'nai_subscription')
+    .outputSchema.anyOf.find((s) => s.properties?.subscription)
+  assert.equal(accountSchema.properties.observedAt.type, 'integer')
+  assert.equal(accountSchema.properties.queryId.type, 'integer')
   const canvasTool = catalog.find((tool) => tool.name === 'get_infinite_canvas_context')
   assert.equal(canvasTool.annotations.readOnlyHint, true)
   const canvasAction = catalog.find((tool) => tool.name === 'ui_infinite_canvas')
   assert.ok(canvasAction.inputSchema.required.includes('operation_id'))
   assert.equal(canvasAction.annotations.readOnlyHint, false)
-  for (const action of ['fit_all', 'undo', 'redo', 'run_operation']) {
+  const createWorkspace = catalog.find((tool) => tool.name === 'ui_create_workspace')
+  assert.deepEqual(createWorkspace.inputSchema.properties.form_action.enum, [
+    'prepare',
+    'resume',
+    'cancel',
+  ])
+  assert.equal(createWorkspace.inputSchema.properties.expected_token.type, 'string')
+  assert.equal(canvasTool.inputSchema.properties.include_mask_preview.type, 'boolean')
+  assert.deepEqual(canvasTool.inputSchema.properties.mask_size.enum, ['preview', 'source'])
+  assert.ok(canvasAction.inputSchema.properties.action.enum.includes('compact_ai'))
+  assert.ok(canvasAction.inputSchema.properties.thread_id)
+  assert.ok(canvasAction.inputSchema.properties.last_message_id)
+  const editFields = canvasAction.inputSchema.properties.edit.properties
+  const referenceFields =
+    editFields.createOperations.items.properties.preciseReferences.items.properties
+  for (const fields of [referenceFields, editFields.connectWires.items.properties]) {
+    assert.equal(fields.preferSameOutfit.type, 'boolean')
+    assert.equal(fields.targetCharacterIds.type, 'array')
+    assert.equal(fields.bindingOverrides.type, 'object')
+  }
+  for (const operation of [editFields.createOperations, editFields.updateOperations]) {
+    assert.equal(operation.items.properties.cfgRescale.maximum, 1)
+    assert.ok(operation.items.properties.noiseSchedule.enum.includes('native'))
+  }
+  const planInpaint = catalog.find((tool) => tool.name === 'plan_inpaint')
+  assert.equal(planInpaint.inputSchema.properties.characters.maxItems, 22)
+  const resultSchema = planInpaint.outputSchema.anyOf.find((entry) => entry.properties?.plans)
+  assert.deepEqual(resultSchema.properties.mode.enum, ['vision', 'text'])
+  const variant = canvasAction.inputSchema.properties.variant
+  assert.deepEqual(variant.required, ['nodeId', 'field', 'before', 'after'])
+  assert.equal(variant.additionalProperties, false)
+  assert.ok(variant.properties.field.enum.includes('characterNegative'))
+  const strokes = canvasAction.inputSchema.properties.strokes
+  assert.equal(strokes.maxItems, 64)
+  assert.equal(strokes.items.properties.points.maxItems, 256)
+  assert.equal(strokes.items.properties.points.items.properties.x.maximum, 1)
+  for (const action of [
+    'fit_all',
+    'set_camera',
+    'undo',
+    'redo',
+    'add_mask_strokes',
+    'propose_prompt_variant',
+    'run_operation',
+  ]) {
     assert.ok(canvasAction.inputSchema.properties.action.enum.includes(action))
   }
   assert.ok(canvasAction.inputSchema.properties.action.enum.includes('add_ai_reference'))
@@ -352,7 +460,19 @@ try {
   const range = viewport.properties.camera.properties.zoom
   assert.equal(range.minimum, 0.25)
   assert.equal(range.maximum, 4)
+  const viewRange = canvasAction.inputSchema.properties.camera
+  assert.deepEqual(viewRange.required, ['x', 'y', 'zoom'])
+  assert.equal(viewRange.properties.zoom.minimum, range.minimum)
+  assert.equal(viewRange.properties.zoom.maximum, range.maximum)
+  assert.equal(viewRange.additionalProperties, false)
+  assert.equal(canvasAction.inputSchema.properties.message_id.type, 'string')
+  const visibility = canvasSchema.properties.visibility.enum
+  assert.deepEqual(visibility, ['closed', 'hidden', 'minimized', 'visible'])
+  assert.ok(visibility.includes(state.infiniteCanvasVisibility))
+  assert.equal(state.infiniteCanvasOpen, state.infiniteCanvasVisibility !== 'closed')
   const canvas = await call('get_infinite_canvas_context', { limit: 1 })
+  assert.ok(visibility.includes(canvas.visibility))
+  assert.equal(canvas.open, canvas.visibility !== 'closed')
   if (canvas.open) {
     assert.ok(canvas.tabs.some((tab) => tab.id === canvas.activeTabId))
     assert.equal(canvas.document.tabId, canvas.activeTabId)
@@ -363,7 +483,13 @@ try {
     assert.equal(typeof canvas.document.canRedo, 'boolean')
     assert.ok(canvas.document.images.length + canvas.document.operations.length <= 1)
   } else {
-    assert.deepEqual(canvas, { open: false, activeTabId: null, tabs: [], document: null })
+    assert.deepEqual(canvas, {
+      open: false,
+      visibility: 'closed',
+      activeTabId: null,
+      tabs: [],
+      document: null,
+    })
   }
   checkpoint()
   const tasks = await call('list_tasks')
@@ -424,6 +550,9 @@ try {
     const originalEvidence = await verifyImage(image.name, 'text-to-image')
     const imported = await call('read_image_prompt', { name: image.name })
     assert.ok(imported.base.trim(), 'generated PNG retains its prompt')
+    assert.equal(imported.sampling?.seed, image.seed)
+    assert.ok(Array.isArray(imported.artistGroups))
+    assert.ok(Array.isArray(imported.weightWarnings))
     assert.equal(imported.width, image.width)
     assert.equal(imported.height, image.height)
     const listed = await call('list_images', { limit: 5 })

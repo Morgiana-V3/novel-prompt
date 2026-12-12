@@ -19,7 +19,7 @@ import { writeFileAtomic } from '../../infrastructure/atomic-file'
 import type { NaiGenParams, NaiSubscription, NaiVersion } from '../../../shared/generation/types'
 import { importReferenceImage } from '../../modules/generation/references'
 import { freeCheck } from '../../modules/generation/costs'
-import { getSubscription } from '../../modules/generation/service'
+import { readAccount } from '../../modules/generation/account-observation'
 import { imagePath, listImagesPage } from '../../modules/images/access'
 import {
   clearTemporaryImages,
@@ -173,7 +173,7 @@ export function registerImagesIpc(context: IpcContext): void {
 
   /* ---------- NovelAI 生图 ---------- */
   handle('nai:subscription', () => {
-    return getSubscription()
+    return readAccount()
   })
 
   handle(

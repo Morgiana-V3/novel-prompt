@@ -11,6 +11,7 @@ import {
   createAnalyzePromptTool,
   createOptimizePromptTool,
   createPreviewPromptTool,
+  createTranslationPreviewTool,
   createPromptGuideTool,
 } from './tools/prompts'
 import { skillTools } from './tools/skills'
@@ -26,7 +27,7 @@ import type { McpTool } from './types'
 export const MCP_INSTRUCTIONS = `${AGENT_ENTRY}
 
 写、查、改 NovelAI 提示词先读取 prompt_guide；局部重绘读取 inpaint_guide；接管工作台读取 get_workspace_context 中本轮冻结的 Skill。实际处理前阅读相关完整规则，按用户启用的优先级执行。
-tag 使用 search_tags / validate_tags 的依据；保留用户明确的语义，完成后 analyze_prompt 复查。生成须有用户明确授权并传 confirm:true，返回 stopped 则停止。optimize_prompt / preview_prompt / plan_inpaint 调用内置 AI 并消耗额度；外部 Agent 通常自行推理。
+tag 使用 search_tags / validate_tags 的依据；保留用户明确的语义，完成后 analyze_prompt 复查。生成须有用户明确授权并传 confirm:true，返回 stopped 则停止。optimize_prompt / preview_prompt / plan_inpaint / preview_tag_translations 使用当前 AI；正常模式由配置接口计费，接管期间在同一连接接收并回应请求。
 工具参数以 tools/list 为准，能力选择、操作顺序与恢复方式以 agent_guide 为准。`
 
 import { libraryTools } from './tools/library'
@@ -41,6 +42,7 @@ export function buildTools(): McpTool[] {
     ...createTagTools(),
     createOptimizePromptTool(),
     createPreviewPromptTool(),
+    createTranslationPreviewTool(),
     createNaiSubscriptionTool(),
     createGenerateImageTool(),
     createListImagesTool(),

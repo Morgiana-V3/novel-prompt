@@ -24,7 +24,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 画布 AI 按时间顺序处理尚未覆盖的消息，长文本与文档分批送入摘要；全部分批成功后才推进边界。旧版未记录完整覆盖的摘要从本地原消息重新建立。画布 AI 的会话、草稿和待采纳建议随已打开的项目标签保留。收起抽屉、切换标签时，`ai:canvas-ask` 仍向原会话返回结果，`CanvasAiRequest.requestId` 对应任务的 `targetId`。同一用户的数据目录自动记住打开的标签、活动标签、视口、选择、会话、草稿与待采纳建议；显式关闭标签会将该标签从下次恢复列表移除。引用以节点编号和当时显示的输出编号或底图编号定位，读取历史结果时复用画布的版本信息。编辑建议在用户点击「应用到画布」时统一检查涉及的节点、底图和运行状态，应用到原标签。卡片执行继续使用现有运行入口与费用确认。
 
-前台工具 `ui_infinite_canvas` 保留同一调用名和扁平参数。ask_ai 省略 mode 时可回答问题或提出待采纳的编辑建议，显式 chat 保留外部调用方的只读约束。窗口与视图动作包括 open_window、close_window、new_tab、switch_tab、fit_all、select_node 和 set_ai_drawer。素材与编辑动作包括 place_image、nudge_node、undo、redo、add_ai_reference、propose_edit 和 apply_proposal。ask_ai 和 run_operation 属于单独授权执行的动作，须提供 confirm:true 并通过现有 Agent 权限检查。工具描述从与运行校验共用的动作字段表生成，问号表示可选。每次调用先生成 operation_id；除 open_window 外须带活动 tab_id 与 expected_revision，step_delay_ms 默认 300。`close_window` 在全部标签和草稿写入本机恢复记录后关闭窗口。正在编辑或执行任务、恢复记忆暂停或写入失败时，窗口会保留。`extract_output` 提取指定或当前结果。指定 `node_id` 与 `output_offset`、`output_limit` 可按时间顺序列出历史版本，按 `nextOutputOffset` 续读。待采纳消息提供 `edit`、`differences` 和 `references`。执行回执通过 `outputs` 返回本次全部已保存结果，通过 `latestExecution` 提供来源版本、完成与计费状态。`ui_capture_infinite_canvas` 等待新绘制帧并校验前后状态，返回 `tabId`、`revision`、`selectedId`。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。
+前台工具 `ui_infinite_canvas` 保留同一调用名和扁平参数。ask_ai 省略 mode 时可回答问题或提出待采纳的编辑建议，显式 chat 保留外部调用方的只读约束。窗口与视图动作包括 open_window、close_window、new_tab、switch_tab、fit_all、set_camera、select_node 和 set_ai_drawer。`set_camera(camera)` 复用 `document.camera` 和相同缩放限制，只更新当前视角。`set_ai_drawer(open:true,message_id)` 仅定位当前对话中的指定消息，不切换对话或改写草稿。素材与编辑动作包括 place_image、nudge_node、add_mask_strokes、undo、redo、add_ai_reference、propose_edit、propose_prompt_variant 和 apply_proposal。ask_ai 和 run_operation 属于单独授权执行的动作，须提供 confirm:true 并通过现有 Agent 权限检查。工具描述从与运行校验共用的动作字段表生成，问号表示可选。每次调用先生成 operation_id；除 open_window 外须带活动 tab_id 与 expected_revision，step_delay_ms 默认 300。`close_window` 在全部标签和草稿写入本机恢复记录后关闭窗口。正在编辑或执行任务、恢复记忆暂停或写入失败时，窗口会保留。`extract_output` 提取指定或当前结果。指定 `node_id` 与 `output_offset`、`output_limit` 可按时间顺序列出历史版本，按 `nextOutputOffset` 续读。待采纳消息提供 `edit`、`differences` 和 `references`。执行回执通过 `outputs` 返回本次全部已保存结果，通过 `latestExecution` 提供来源版本、完成与计费状态。`get_app_state.infiniteCanvasVisibility` 和 `get_infinite_canvas_context.visibility` 由主进程提供 `closed`、`hidden`、`minimized` 或 `visible`。`infiniteCanvasOpen` 和 `open` 只表示窗口存在。前台命令在派发时和显示步骤之后复核窗口状态。只读截图不恢复窗口。`ui_capture_infinite_canvas` 等待抽屉过渡和新绘制帧并校验前后状态，返回 `tabId`、`revision`、`selectedId`。运行票据绑定窗口主 frame、动作和唯一新建工作台，主进程按 Agent 来源执行共享任务。
 
 画布 AI 的本地 PNG、JPEG、WebP 附图复用参考图库导入与哈希去重；Markdown、TXT 作为 UTF-8 正文随对话与本机会话记忆保存。外部附件与显式画布引用每条消息合计最多 6 项，每份文档最多 16,384 个字符，当前请求文档正文预算为 48,000 个字符。前台拖放、粘贴与文件选择使用同一入口。发送后图片经现有视觉路由，文档作为用户引用资料随消息传递。附件只参与讨论。只读 `get_infinite_canvas_context` 的 `chat.draftReferences`、`draftAttachments` 与 `message.attachments` 返回各自归属的引用。附图以 `read_image(name=imageName)` 查看；`include_attachment_text=true` 读取待发送文档，加上 `message_id` 则读取指定消息的文档。
 
@@ -67,8 +67,8 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | 通道                                                                                                                                          | 注册来源                                                                                                                                           |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `canvas:close-ready`、`canvas:close-decision`                                                                                                 | `src/main/adapters/ipc/application.ts`                                                                                                             |
-| `canvas:command-reply`、`canvas:command-check`、`canvas:agent-create`、`canvas:agent-generate`、`canvas:agent-image-tool`、`canvas:agent-ask` | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
-| `canvas:context-reply`                                                                                                                        | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
+| `canvas:command-reply`、`canvas:command-check`、`canvas:agent-create`、`canvas:agent-generate`、`canvas:agent-image-tool`、`canvas:agent-ask`、`canvas:agent-compact` | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
+| `canvas:review-prompts`、`canvas:context-reply`                                                                                               | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `canvas:session-save`、`canvas:session-restore`                                                                                               | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `canvas:project-open`、`canvas:project-save`、`canvas:project-close`、`canvas:favorite-image`                                                 | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `agents:list`                                                                                                                                 | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/workspace/task-actions.ts`                                                                    |
@@ -78,6 +78,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | `ai:optimize`                                                                                                                                 | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
 | `ai:preview`                                                                                                                                  | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/prompts/task-actions.ts`                                                                      |
 | `ai:test-connection`、`ai:vision-test`、`ai:list-models`                                                                                                            | `src/main/adapters/ipc/settings.ts`                                                                                                                |
+| `ai:session-state`、`ai:session-restore` | `src/main/adapters/ipc/settings.ts` |
 | `clipboard:read`                                                                                                                              | `src/main/adapters/ipc/application.ts`                                                                                                             |
 | `clipboard:write`                                                                                                                             | `src/main/adapters/ipc/application.ts`                                                                                                             |
 | `images:scan-reference-cleanup`                                                                                                               | `src/main/adapters/ipc/images.ts`                                                                                                                  |
@@ -175,7 +176,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 ## 事件与窗口契约
 
-画布 preload 复用经典窗口的事件桥。两个窗口都接收 `ai:step`、`nai:step`、`settings:changed`、`snippets:changed`、`skills:changed`、`gallery:changed` 和 `favorites:changed`。经典窗口接收完整的 `tasks:changed` 快照；画布接收活动的画布 AI 任务，最后一项结束时收到同一修订号的空快照。
+画布 preload 复用经典窗口的事件桥。两个窗口都接收 `ai:session-changed`、`ai:step`、`nai:account-read`、`nai:step`、`settings:changed`、`snippets:changed`、`skills:changed`、`gallery:changed` 和 `favorites:changed`。经典窗口接收完整的 `tasks:changed` 快照。画布接收活动的画布 AI 任务，最后一项结束时收到同一修订号的空快照。
 
 画布在挂载时订阅 `canvas:close-request`，初次恢复结束后通过 `canvas:close-ready` 启用关闭保护。普通退出和安装更新都等待画布实际关闭，`canvas:close-decision` 拒绝或最终卸载被否决时取消退出。
 
@@ -188,6 +189,8 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 | `settings:changed`                                               | `src/preload/api/application.ts` |
 | `tasks:changed`                                                  | `src/preload/api/application.ts` |
 | `agents:changed`                                                 | `src/preload/api/application.ts` |
+| `ai:session-changed` | `src/preload/api/application.ts` |
+| `nai:account-read` | `src/preload/api/generation.ts` |
 | `confirmations:changed`、`favorites:changed`、`snippets:changed` | `src/preload/api/application.ts` |
 | `community:image-prompt`                                         | `src/preload/api/application.ts` |
 | `nai:step`                                                       | `src/preload/api/application.ts` |
@@ -255,8 +258,12 @@ MCP 文件导入接受本机绝对路径。PNG、JPEG、WebP 按各入口的格�
 | `nai_subscription`                                                                                                                         | `src/main/adapters/mcp/tools/images.ts`             |
 | `navigate_app`                                                                                                                             | `src/main/adapters/mcp/tools/desktop.ts`            |
 | `optimize_prompt`                                                                                                                          | `src/main/adapters/mcp/tools/prompts.ts`            |
+| `set_ai_session` | `src/main/adapters/mcp/tools/model-session.ts` |
+| `read_ai_request` | `src/main/adapters/mcp/tools/model-session.ts` |
+| `answer_ai_request` | `src/main/adapters/mcp/tools/model-session.ts` |
 | `plan_inpaint`                                                                                                                             | `src/main/adapters/mcp/tools/inpaint.ts`            |
 | `prepare_inpaint`                                                                                                                          | `src/main/adapters/mcp/tools/inpaint.ts`            |
+| `preview_tag_translations` | `src/main/adapters/mcp/tools/prompts.ts` |
 | `preview_prompt`                                                                                                                           | `src/main/adapters/mcp/tools/prompts.ts`            |
 | `prompt_guide`                                                                                                                             | `src/main/adapters/mcp/tools/prompts.ts`            |
 | `propose_workspace_edit`                                                                                                                   | `src/main/adapters/mcp/tools/desktop.ts`            |
@@ -276,7 +283,7 @@ MCP 文件导入接受本机绝对路径。PNG、JPEG、WebP 按各入口的格�
 | `ui_add_workspace_region`                                                                                                                  | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_cancel_workspace_request`                                                                                                              | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_capture_app`                                                                                                                           | `src/main/adapters/mcp/tools/desktop.ts`            |
-| `ui_configure_creation_ai`、`ui_propose_creation_edit`、`ui_review_creation_ai`                                                            | `src/main/adapters/mcp/tools/frontend.ts`           |
+| `ui_configure_creation_ai`、`ui_run_creation_ai`、`ui_propose_creation_edit`、`ui_review_creation_ai`                                       | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_load_reverse_image`、`ui_compose_reverse_prompt`、`ui_propose_reverse_prompt`、`ui_adopt_reverse_prompt`、`ui_transfer_reverse_prompt` | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_create_workspace`                                                                                                                      | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_creation_config`                                                                                                                       | `src/main/adapters/mcp/tools/frontend.ts`           |
@@ -325,13 +332,16 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 ## 资源归属与模块边界
 
 - `features/creation/CreationLayout.vue` 提供可对比的新「创作实验」布局。App 仅装配一套 Compare/Ai/Preview/Generate 实例，通过 `shared/lib/page-presentation.ts` 注入展示方式、当前面板、导航和编辑器引用；切换新旧入口不重建控制器、不重复注册任务订阅。原入口全部保留，默认仍进入提示词比对。
-- 新布局的提示词使用既有共享草稿与历史，词条检查跟随编辑焦点，生成控件通过 Teleport 移至底部。`prompts/partial-adoption.ts` 根据请求前快照生成精确文字改动，`adoption-text.ts` 按完整 Tag 和相邻分隔符构建可逆项，共享权重与引号组不拆分。执行补丁保留逗号和换行以便精确撤销，展示描述按词条内容与出现次数判断新增 / 删除 / 替换，忽略随插入变化的分隔符，不把保留的相邻 Tag 标记为删除；`character-alignment.ts` 用唯一、完整匹配的角色作锚点，中间插入/删除不推移后续角色。重排、重复角色或无法对应的结构变化整组采纳，角色新增/删除和位置改动作为完整项；`use-partial-adoption.ts` 管理逐项采纳、取消及历史，`AiChangePicker.vue` 只负责显示和点击。应用时核对受影响字段，角色操作核对整个角色列表；遇到后续手动编辑拒绝覆盖，其他字段的手动编辑保留。新布局的结果导航只切换面板，不隐式采纳剩余建议。图片浏览不改写草稿，恢复原图配置继续走既有导入与撤销动作。这里不引入第二套 IPC、生成队列或存储格式。
+- 新布局的提示词使用既有共享草稿与历史，词条检查跟随编辑焦点，生成控件通过 Teleport 移至底部。`prompts/partial-adoption.ts` 根据请求前快照生成精确文字改动，`adoption-text.ts` 按完整 Tag 和相邻分隔符构建可逆项，共享权重与引号组不拆分。执行补丁保留逗号和换行以便精确撤销，展示描述按词条内容与出现次数判断新增 / 删除 / 替换，忽略随插入变化的分隔符，不把保留的相邻 Tag 标记为删除；`shared/prompts/character-alignment.ts` 用唯一、完整匹配的角色作锚点，中间插入/删除不推移后续角色。重排、重复角色或无法对应的结构变化整组采纳，角色新增/删除和位置改动作为完整项；`use-partial-adoption.ts` 管理逐项采纳、取消及历史，`AiChangePicker.vue` 只负责显示和点击。应用时核对受影响字段，角色操作核对整个角色列表；遇到后续手动编辑拒绝覆盖，其他字段的手动编辑保留。新布局的结果导航只切换面板，不隐式采纳剩余建议。图片浏览不改写草稿，恢复原图配置继续走既有导入与撤销动作。这里不引入第二套 IPC、生成队列或存储格式。
 - 生成控件只占左栏底部，右栏结果延伸到底；生成设置向上浮动，不改变编辑器尺寸。`generation/use-settings-popover.ts` 管理外部点击、焦点离开、Esc 和切页关闭，并识别属于浮层的下拉菜单；参数仍由原状态持有，关闭不撤销设置。原生图预览继续使用内嵌配置。
 - 生成栏仅保留设置图标、图集、自动留存、简短费用状态与单行生成按钮。图集与自动留存相邻靠左，费用状态作为按钮外的灰色标记；模型、尺寸、步数等参数留在侧栏或设置浮层。免费资格复用现有检查，异步回复按版本过滤，实际提交仍经过原有费用保护。创作实验的出图结果不再显示推测与实际对照，原生图预览保留该功能。
 - 创作实验的 `PromptPresetControl` 将内置质量词 / UC 放在主、负面输入框底部，与收藏 / 复制共用预留区；它直接使用已有 `promptState.params`，不把预设写入编辑正文。`GenerationParameters` 在这个布局中隐藏重复控件。
 - 自动留存作为生成底栏的独立开关，复用设置保存和失败回滚，浮层不重复展示。AI 结果通过 `AiReviewOverview` 显示一次概述，不再附加重复正文的悬浮提示；`AiScopedReview` 按提示词分区显示完整前后对比，局部采纳按钮与对应说明紧随其后，没有单独的修改说明页签。`review-explanations.ts` 根据说明的 scope 和可选角色字段定位信息分配解释；新增角色使用输出列表序号，删除角色使用输入列表序号，经角色匹配关系关联。旧结果缺少定位且存在多处候选时作为一般说明保留，不猜测归属。后端过滤空角色时同步转换说明索引，防止错位。可选修改要求默认折叠；缺少提示词、需要画面描述时展开。新布局按请求前真实草稿生成对比（包括按描述重建），采纳不会改写对比基准；未通过校验、遗漏和文字保真问题仍直接显示。
 - 词条检查中的卡片只定位提示词，词库翻译通过单独入口进入搜索页编辑。`shared/prompts/remove-tokens.ts` 按解析位置删除指定词条，清理因此删空的权重作用域及相邻分隔符，保留其他词的权重、引号、转义与 Text 块。批量删除使用同一份快照一次处理。`prompts/prompt-keyboard.ts` 仅接管精确选中完整词条时的 Backspace / Delete，并保留原生撤销；普通字符删除、组合键、输入法和只读输入不受影响。
 - `ResolutionPicker` 使用 `shared/generation/resolutions.ts` 的 Normal / Large / Wallpaper / Small 分档，另有 Custom。V4.5 / V5 数值于 2026-11-02 核对 NovelAI 官方 image 页公开前端（`22evx8_5gmu-c.js`）：Normal 832×1216 / 1216×832 / 1024²；Large 1024×1536 / 1536×1024 / 1472²；Wallpaper 1088×1920 / 1920×1088；Small 512×768 / 768×512 / 640²。Wallpaper 不提供方图。尺寸选取仅更新原有宽高，不绕过费用校验。
+- `shared/prompts/structure.ts` 与 `parser.ts` 按原文偏移解析权重和段落，删除、整理格式与逐项采纳共用组边界。`artist-protection.ts` 保留显式画师、本地画师及别名、疑似短名和共用权重的整组原文。按字段比较内容、次序、分段和共同保留的词在画师串哪一侧。引号和 Text 块不作为标签。绝对值超过 10 是本地风险复核阈值，不是模型限制。
+- `ai:optimize` 的 `AiOptimizeRequest.allowArtistChanges` 以及 MCP `optimize_prompt`、`ui_run_creation_ai` 和 `ui_propose_creation_edit` 的 `allow_artist_changes` 为可选布尔值。已有稿缺省保护画师，显式放开只作用于本轮，仍复核新权重风险。按描述从零生成时，从明确标注的画师行或独立标签串提取原文，再检查输出是否完整。冲突时没有可回退的主词，故不提供可采纳稿。采纳时允许保留或撤销到旧稿，替换主词时按整串复查。图片反推单独检查权重和重复画师风险。主进程按本地词库生成清单，内部优化撤回冲突字段（角色列表作为一个整体），外部建议在写入前拒绝冲突。结果 `protectedArtists`（MCP `protected_artists`）为原始词数组，风险见 `warnings` 和 `stabilized`。渲染端按同一清单复核每次采纳或撤销拼出的实际提示词。复查指纹区分画师修改权限。
+- `validate_tags` 按解析后的词数应用 80 项上限，允许整段数值权重，画师前缀与普通词同名时不会当普通词确认。`analyze_prompt` 给出具体权重提示，词条检查结果可带 `artistRole` 和 `weightWarnings`。
 - AI 优化可选 `promptPresets` 从界面传递质量词及 UC；`modules/prompts/preset-context.ts` 复用实际生成使用的预设常量、拼接函数，分别呈现编辑内容与实际输入，要求避免重复添加并说明预设冲突。质量词保留兼容的 `qualityTags` 开关，新增可选 `qualityMode=standard|light`（旧数据默认为 standard），关闭始终优先。V5 按官方质量词文档使用 Standard / Light / None，V4.5 不显示 Light，实际请求也回退到标准档；生成、优化与推测复用相同的有效预设。优化结果不直接改变设置；结果返回后模型或预设变化会提示重新优化。外部 MCP 的 `optimize_prompt` 同时提供 `quality_tags` 和 `uc_preset` 时使用该上下文，省略时明确状态未知。预期分析原已读取相同设置，本次补强推测时的冲突解释，不增加改写功能。
 - 主进程 TaskManager 为每个任务保留实际进度步骤、相对时间所需的时间戳和最终状态，相邻重复步骤合并计数，每任务最多 200 条，完成任务保留本次启动最近 20 个。快照独立复制步骤，TaskCenter 的 `TaskSteps.vue` 折叠展示执行记录；创作实验不再在内容区重复铺开链路，旧页面仍保留原进度展示。
 - 创作实验的预期分析通过可选 `forecastOnly` 请求仅推测当前画面，忽略期望并清空差距及修改建议字段；界面及复制结果也排除旧版结果中的这些字段。旧版画面推测与 MCP 调用省略此标记时保留完整评估。修改要求及改写操作集中在 AI 修改建议面板。
@@ -346,6 +356,7 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 
 ## 本地使用统计
 
+- 主窗口、画布与 MCP `nai_subscription` 主动查询共用 `generation/account-observation.ts`。结果通过 `nai:account-read` 发送给已打开的两个界面。IPC `nai:subscription` 在订阅字段上补充 `observedAt`（完成时间，毫秒）和 `queryId`（当前进程内的递增请求号），MCP 在信封上返回这两个字段。切换账户后丢弃迟到读数，旧序号不能覆盖较新的成功读数。窗口使用同一份展示逻辑。账户刷新只提示余额增减，生成及图片处理的批次计费仍按自己独立的前后读数记录。
 - 任务卡中的 AI 用量独立折叠，位于执行记录下方。Anlas 按每张生图前后的订阅、购买余额分别核对负向变化，无法核对时记为未知；这不是供应商账单，官网并行使用、充值可能影响余额差。旧统计缺失的新积分字段补零，不丢弃原 Token 历史。
 - `features/prompts/components/AiScopedReview.vue` 按主提示词、角色字段筛选完整前后对比，平铺呈现，不重复字段标题或提供展开开关；`AiFieldAdoption.vue` 直接排列整段切换与短 Tag 局部选项。旧页面保持原展示。采纳仍复用同一份不可变快照、可逆补丁和手动编辑保护。角色映射不明确时逐字段展示、整组应用，不把展示位置当作可靠的角色身份。
 
@@ -411,9 +422,13 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 
 `ai:optimize` 的 AiOptimizeRequest 新增可选 referenceImage（静态 PNG/JPEG/WebP data URL，最多 40 MB），只允许 semantic 模式。主进程解码、去除元数据、等比限制到 2048 边长，使用固定识图任务与目标模型输出协议，保留标签工具及本地格式复查。图片反推不调用 composeSkills、不传 Skill 快照、不开放 read_skill_reference，也不复用文字优化的已采纳审查结果；创作 Skill 的启用、禁用和内容修改均不参与反推请求。普通文字智能优化继续使用原 Skill 流程。requireVision 禁止纯文字降级；返回 warnings 公开未修复的结构问题。负面词是复现建议，位置不保证像素还原。
 
+前台智能优化由 `ui_configure_creation_ai` 填写要求，`ui_run_creation_ai` 共享 AiView 的运行入口，`ui_review_creation_ai` 显式采纳或撤销。每步需读取最新 `expected_token`。前台操作票据与任务按是否带参考图绑定到 `reverse-compose` 或 `creation-ai-run`，不能跨入口复用。接管期间同一连接并发收发模型请求。未接管时运行会使用配置的 AI 服务。
+
 前台 MCP 反推工具共享界面动作与 desktop.reverse 快照（包含 localResult/localError）；load 只允许空页；compose 受 mcpAllowAi 控制，执行与按钮相同的本地识别及完整反推；transfer 只将稿件带入生图页，不生图、不调用供应商。expected_token 保护草稿；step_delay_ms 和取消使用现有前台操作链路。ai:optimize 的可选 actionId 使用一次性 claimFrontend 票据并标记任务 origin=agent。ui_propose_reverse_prompt 可在实际看图和查词后提交外部 Agent 草稿，明确标注来源和未运行内置 AI 复查，仍需显式采纳。
 
-画师组合、反推带入与画师调试统一使用 mixString 序列化数值权重，在名字与结束符之间保留空格，避免 anderson m0311 等数字结尾名字与 :: 组成意外权重。
+反推页的 `desktop.reverse.artistSource` 和 `artist` 是本次选择及实际附加的串，`artistRecorded` 是本地 PNG 主词中可提取的连续原文，`artistRecommended` 是本地识别推荐，`artistWarning` 提示相关风险。这份元数据不发送给视觉模型。复制和带入默认只自动采用含完整生成记录且可确认的单串。含未确认词或共用其他词时需手选，异常权重、跨段、角色和负面不拼回全局。已有画师的反推稿不叠加新串。`ui_transfer_reverse_prompt` 可选 `artist_source` 为 `recorded`、`recommended` 或 `none`，省略时跟随界面。可选 `title` 最多 40 字。切换来源时核实最新界面，不能把识别结果当成作者。
+
+画师组合、反推时选用的推荐和画师调试统一使用 mixString 序列化数值权重，在名字与结束符之间保留空格，避免 anderson m0311 等数字结尾名字与 :: 组成意外权重。
 
 ## 1.1.0 发版前架构审查（2026-11-08）
 
@@ -444,3 +459,38 @@ V5 角色参考的 `bindingOverrides.targets[]` 按同一参考已关联的 `cha
 `ui_inpaint_creation_image` 通过图库文件名打开创作页现有局部重绘编辑器，使用以原图左上角为原点的像素矩形建立遮罩。`prompt` 只覆盖本次重绘的主提示词，角色和负面沿用编辑器。执行复用 `nai:inpaint`，用前台一次性票据关联 Agent 任务、进度和取消，通过现有生成权限和付费授权处理。已保存结果返回紧凑回执，记录来源、成品、独立的 Anlas 与 V5 免费额度观测和停止原因，由现有操作编号日志持久化。后续可用 `get_operation` 核对。
 
 Vibe Transfer 的配置位于 NaiGenParams.vibeReferences。编码使用官方 image/ai/encode-vibe，结果以原图内容哈希、模型和信息提取量为缓存键，存入 image-library/vibes；强度仅在生成请求中使用。收费前由现有 operation policy 确认，未知写入保留 pending 标志。经典窗口和画布共用 `nai:vibe-reset(entry)`：用户核对余额与记录并确认后，仅清理该缓存键的不确定状态；正在编码或已有有效缓存时拒绝重置。重试须另行点击编码并经过原收费确认。生图只读已完成缓存，不触发编码。图集素材回收扫描工作台、收藏、图库 PNG 文本和当前渲染草稿，保留近期素材及编码缓存来源。
+
+## 画布提示词和前台恢复
+
+内置画布助手用完整节点配置核对原稿。外部提案和两种来源的采纳均通过 `canvas:review-prompts` 送交同一份本地词库与权重检查，按执行顺序合并同一卡的提示词更新。新增异常权重或覆盖已有画师时整组提案不写入卡片。检查结束再核对来源版本，保持手动编辑的优先权。`canvasRequestedArtists` 仅从本轮用户消息提取指定画师串，写入模型上下文 `requestedArtistGroups`。单张新建生图卡或单张空白卡的首次编排在返回提案前按原文核对，多个新建生图卡可试不同画师组合。画布不会从对话历史、附件或模型答复补设锁定。快照中的 `anlasEstimate` 取执行栏的费用估算，实际结果以执行事件为准。
+
+`ui_infinite_canvas(action=add_mask_strokes)` 要求活动标签、最新修订号、空闲重绘卡的 `node_id`、当前底图的 `source_id` 和 1 至 64 条笔画。每笔含短边比例 `radius`（0.0001 至 0.5）和 1 至 256 个从左上角按宽高归一化的 `points`。只追加到手动画笔使用的 `strokes`，一次操作可整体撤销。用 `get_infinite_canvas_context(node_id,include_mask_preview=true)` 核对当前黑白选区，白色为重绘区。预览复用内置助手的有界渲染，PNG 单独作为图片块返回。指定 `mask_size=preview` 可得到同样的预览。传 `mask_size=source` 按底图尺寸渲染，与执行共用相同笔画及绘制函数，限制为边长是 64 的倍数且不超过 4194304 像素。该图片块的 data 可直接用作 `plan_inpaint` 的 `mask_base64`。绘制、读取均不触发生成。截图等待画布绘制并复核标签、修订、选择、镜头和聊天状态。
+
+`ui_create_workspace` 省略 `form_action` 时仍直接填写并提交。传 `prepare` 只展示表单。仅未手动改动的助手表单提供 `desktop.workspaceCreation`，恢复或关闭须以最新 `expected_token` 和相同的 `title`、`source` 及适用的 `image_name` 传 `resume` 或 `cancel`。一旦已尝试提交，不能再恢复提交。中断后先核对 `get_operation` 与项目列表。
+
+手动卡片、画布 AI 和 `ui_infinite_canvas` 在 `createOperations`、`updateOperations` 中共用 `cfgRescale`（0～1）和 `noiseSchedule`。节点的 `params` 保留编辑值，`outputSize` 和 `effectiveNoiseSchedule` 表示生效值。局部重绘和扩图使用同一 infill 规则，V5 或选择 native 时生效值是 karras。额外噪声 `noise` 只适用于图生图和增强。放大不依赖生成调度。
+
+画布 AI 对本轮明确引用的图片，读取本地生成记录的采样参数、画师组和权重风险。引用输出时按工作台 ID、版本 ID、图片名称匹配所属批次，只投影批次的状态、数量、额度变化和相关配置，不附带历史对话、账户余额或其他候选。缺少记录时不能拿当前编辑值代替。`read_image_prompt` 同步提供 `artistGroups`、`weightWarnings` 和 `sampling`，无法读取完整配方时采样信息为 null。成品中的词已经合并预设，不能根据成品反推编辑器开关。
+
+`plan_inpaint` 的角色数与各模型上限一致。指定 target 时仅保留对应角色的角色字段改动，全局改动仍可单独审阅。实际发图时 mode 为 vision，降级仅发文字时为 text 并附带警告。重绘建议会移除新增异常权重的字段，涉及画师的修改带 `requiresArtistReview: true`，在手动重绘视图中默认未勾选。工作台讨论和外部建议在提交和采纳时均拒绝新增异常权重。工作台对画师变动显示风险文字，用户可在对照后决定是否采纳。
+
+画布内置 `edit_canvas.promptVariant` 和外部 `ui_infinite_canvas(action=propose_prompt_variant,message,variant)` 共用单处替换。源卡必须是当前固定种子、无底图的文生图，参考图须能定位到画布节点。内置助手须在本轮引用，或先通过 `inspect_canvas_node` 收到该卡的完整配置。传入 `nodeId`、`field`（`base`、`negative`、`character` 或 `characterNegative`）、`before`、`after`，仅角色字段另传从 0 开始的 `characterIndex`。原文必须在字段中唯一。只有空的负面字段可以传入空字符串作为 `before`。按字面替换，复用画师与权重检查。展开成一张普通待采纳新卡，源卡纳入采纳时的内容校验。复制当前编辑稿、模型、角色、生成参数和可定位的参考绑定。张数设为 1，不复制历史输出，不自动执行。
+
+`optimize_prompt`、`preview_prompt` 和 `analyze_prompt` 保留编辑稿的空角色位。已有稿优化沿用逐项采纳的角色对应规则，按本地源稿还原可匹配的角色 ID，不采信模型生成的 ID。涉及原有标识或空位且无法安全对应时仅退回角色列表，其余字段仍独立审阅。实际生图仍按现有规则处理空位。
+
+精确参考在画布快照、新建卡片及连线建议中共用 `targetCharacterIds`、`bindingOverrides` 和 `preferSameOutfit`。仅 V5 角色类用途支持角色关联及服装偏好，失效的角色关联会在采纳前拦截。更换对象时移除旧对象的覆盖值，复制时保留明确的 false；差异中显示角色序号及是否发送绑定。
+
+`ui_infinite_canvas` 的 `compact_ai(thread_id,last_message_id,confirm=true)` 沿用手工压缩和单次授权票据。需当前 `chat.threadId`、`chat.message.id`、无草稿且 `chat.uncompactedCount` 至少 6，完成后检查 `chat.compactedCount`。压缩中也会显示 pending。所有动作在进入时精确核对标签和文档版本。`propose_edit`、`apply_proposal`、`ask_ai`、`run_operation` 的可见等待期间只允许单纯的镜头变化，仍核对活动标签、内容版本、选择、会话及编辑态。
+
+本轮已有指定图且没有回指时，不混入前几轮的旧图像素。历史消息及其编号仍保留。互动前缀的程序检查只按正权重、不同角色计数。锁定画师的优化不附加该画师的题材统计。启用且未改动的安装版漫画模板在无漫画意图的任务中仅提供适用条件和全文读取入口。显式指定、涉及漫画、已修改或带自定义资源的版本仍按完整入口加载。不会改写磁盘上的 Skill 或启用顺序。
+
+## 会话模型
+
+创作 AI 由 `modules/prompts/chat.ts` 在选择供应商和图片降级之前决定本轮去向。优化、描述转提示词、反推编排、画面推测、重绘规划、画布对话与摘要、工作台讨论、批量翻译共用入口。图片生成、局部处理、本地识图与标签工具继续走原业务实现。接管不修改用户设置。接管任务不使用已配置供应商的窗口估算值，画布 `usage.contextWindow` 可省略，自动压缩仍按本地预算与消息数触发。接管时不向原模型提交正文，也不把外部助手的 Token 填入原供应商账单。接口连通性和识图诊断必须反映真实供应商，接管期间不会代答。
+
+- `set_ai_session(action,confirm=true)` 由获得明确授权的客户端发起。要求已允许 Agent 调用 AI。开发实例通过当前 MCP 连接接管，安装版另在应用中确认。attach 只允许一个连接，detach 取消等待中的轮次并恢复原接口。主窗口及画布显示提供方和任务进度，用户可通过 `ai:session-restore` 携带最新 revision 结束接管。断线、权限撤销或 30 分钟无活动时暂停，手动恢复或重新接入。任一多轮会话不在中途切换提供方。
+- 调用原业务工具后，在**同一连接并发**发 `read_ai_request()`。可单传 `wait_ms` 等待最多 25000 毫秒，每连接同时只允许一个等待。`taskId` 对应应用任务，可能为空。按 `traceId` 串联一次工具循环，`requestId` 每轮唯一。传 `request_id` 时按 `offset` / `limit`（字符串下标，最多 65536）读到 nextOffset 为空再拼接 data，得到 messages、tools、format 和可选 temperature。图像用 `image_index` 从 0 读取独立图片块。仅向所有者投影业务字段，不传服务配置、思维链或回调。待处理输入只存内存，最多 8 轮共 64 MiB，每轮最长 12 分钟。最近 40 轮仅留时间、来源、工具名和状态等元数据，断开清空。
+- `answer_ai_request(request_id,content | tool_calls | error)` 仅接受本轮开放的工具及参数约定，参数对象由应用转成工具调用并生成 ID。回复仅交回原调用栈，不能跳过解析、业务规则、前台采纳或收费确认。核对原任务结果，超时先查操作记录。MCP 的接管和回复动作沿用操作编号去重，读取模型输入不在调用摘要中落正文。
+
+- `preview_tag_translations(tags)` 使用应用内词库翻译的同一个模型请求和校验。先按本机词库查找 1 至 24 个标签，画师、画师别名和未知项进入 skipped。只返回当前译名和候选，不写入词库。需 AI 权限与操作编号。
+- `get_app_state.capabilities.ai.session.history` 和顶栏仅展示等待中及最近 8 轮活动的非正文信息。任务启动时冻结模型路由，接管状态改变时终止该任务的后续派发，包括摘要转对话和翻译分批。接管及暂停期间供应商入口也会拒绝外发。

@@ -20,6 +20,49 @@ export function readPageAccess(id: string): PageAccess {
   return clone(readIndexes.get(readPageSnapshot(id))!.access)
 }
 
+/** 只取指定图片所属批次的观测变化。不能借用最近一次任务或当前工作台余额。 */
+export function outputExecution(workspaceId: string, versionId: string, imageName: string) {
+  const workspace = readPageSnapshot(workspaceId)
+  const version = workspace.versions.find((item) => item.id === versionId)
+  if (!version?.image || version.image.name !== imageName || version.image.missing) {
+    return
+  }
+  for (const message of workspace.messages) {
+    const event = message.event
+    if (
+      message.role !== 'event' ||
+      event?.type !== 'execution' ||
+      !event.versionIds.includes(versionId)
+    ) {
+      continue
+    }
+    const { status, anlasDelta, usageDelta } = event.billing
+    const saved = version.generated
+    const editor = saved?.editor?.params
+    const img2img = saved?.execution.kind === 'img2img' ? saved.execution : undefined
+    const enhance = saved?.tool?.kind === 'enhance' ? saved.tool : undefined
+    return {
+      strength: saved?.inpaint?.strength ?? img2img?.strength ?? enhance?.strength,
+      noise: img2img?.noise ?? enhance?.noise,
+      editor:
+        editor && event.kind !== 'upscale'
+          ? {
+              qualityTags: editor.qualityTags,
+              qualityMode: editor.qualityMode,
+              ucPreset: editor.ucPreset,
+              noiseSchedule: editor.noiseSchedule,
+            }
+          : undefined,
+      batchId: message.id,
+      kind: event.kind,
+      outputCount: event.versionIds.length,
+      requestedCount: event.requestedCount,
+      status: event.status,
+      billing: { status, anlasDelta, usageDelta },
+    }
+  }
+}
+
 export function indexedPages(): PageIndexEntry[] {
   const dir = directory()
   const names = readdirSync(dir).filter((filename) => filename.endsWith('.json'))

@@ -1,3 +1,4 @@
+import { modelAvailable } from '../prompts/agent-model'
 import type { IpcActions } from '../../../shared/contracts/api'
 import type {
   PageExecution,
@@ -62,7 +63,7 @@ export function createWorkspaceActions(context: TaskContext) {
       if (readPage(id).agentMode === 'external') {
         return queueExternalRequest(id, revision, text, region, refs, discussionVersionId)
       }
-      if (front && (!getSettings().mcpAllowAi || !getSettings().apiKey)) {
+      if (front && (!getSettings().mcpAllowAi || !modelAvailable(!!getSettings().apiKey))) {
         throw new Error('Agent AI 权限已关闭或未配置')
       }
       return tasks.run(

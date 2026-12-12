@@ -1,3 +1,4 @@
+import { effectiveNoiseSchedule } from '../../../shared/generation/types'
 import { referenceCaption } from '../../../shared/generation/references'
 import { UC_PRESETS, joinPrompt, withQualityTags } from '../../../shared/generation/presets'
 import type {
@@ -121,9 +122,7 @@ export function buildInpaintBody(
   if (req.inpaint.strength < 1) {
     parameters.img2img = { strength: req.inpaint.strength, color_correct: true }
   }
-  if (req.version === 'v5' || req.params.noiseSchedule === 'native') {
-    parameters.noise_schedule = 'karras'
-  }
+  parameters.noise_schedule = effectiveNoiseSchedule(req.version, req.params.noiseSchedule, true)
   if (req.params.sampler === 'k_euler_ancestral') {
     parameters.deliberate_euler_ancestral_bug = false
     parameters.prefer_brownian = true

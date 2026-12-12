@@ -1,3 +1,4 @@
+import { modelAvailable, modelSessionState } from '../../../modules/prompts/agent-model'
 import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
 import { nativeImage } from 'electron'
 import { readImageFile } from '../file-access'
@@ -157,7 +158,11 @@ export function desktopTools(
           ...state,
           connection: connectionState(id ? readPageAccess(id) : null, state.desktop),
           capabilities: {
-            ai: { enabled: settings.mcpAllowAi, configured: !!settings.apiKey },
+            ai: {
+              enabled: settings.mcpAllowAi,
+              configured: modelAvailable(!!settings.apiKey),
+              session: modelSessionState(),
+            },
             generation: { enabled: settings.mcpAllowGenerate, configured: !!settings.naiToken },
             canAutoWakeAgent: false,
           },

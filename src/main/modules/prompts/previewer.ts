@@ -1,8 +1,9 @@
 import type { NaiVersion } from '../../../shared/generation/types'
 import type { AiPreviewRequest, AiPreviewResult } from '../../../shared/prompts/types'
 import { extractJson, paidChatError, type ChatMessage } from '../../providers/chat/client'
-import { composeSkills } from '../skills/service'
+import { composeTaskSkills } from '../skills/service'
 import { chat } from './chat'
+import { ARTIST_GUIDANCE, PEOPLE_GUIDANCE } from './prompt-integrity'
 import { normalizePreview } from './preview-response'
 import { localReview, userPrompt } from './preview-review'
 export { reviewPrompt } from './preview-review'
@@ -12,6 +13,8 @@ function systemPrompt(version: NaiVersion, skillText: string, forecastOnly = fal
 
 ---
 # 程序约定（优先于所有 Skill）
+- ${ARTIST_GUIDANCE}
+- ${PEOPLE_GUIDANCE}
 - 你的任务是根据提示词推测成图效果（不是优化提示词）。用户消息里的「本地解析」是程序对每个 tag 的真实查询结果，以它为准。
 - 未看到成图时，正负面冲突只说明压制倾向，不保证某元素消失或变成特定颜色；high 只表示输入依据明确。未提供的细节保持不确定，不能将自己的推断写成引用资料已经证明的机制。
 - 必须结合生成参数中的质量词和 UC 预设判断实际输入；关闭的预设没有效果，开启的隐式词与手写词共同生效。注意 no text 与文字、screentone / halftone 与网点、multiple views 与多格画面的潜在冲突。仅推测模式只描述影响和风险，不提供改写或开关建议。
@@ -34,7 +37,11 @@ export async function previewPrompt(
   const { sections, issues, tagCount, ev } = await localReview(req, onStep, signal)
   onStep(`共 ${tagCount} 个正向元素，本地发现 ${issues.length} 个问题`)
 
-  const skills = composeSkills('preview', req.version)
+  const skills = composeTaskSkills('preview', req.version, [
+    req.base,
+    req.forecastOnly ? '' : req.expectation,
+    ...req.characters.map((c) => c.prompt),
+  ])
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt(req.version, skills.text, req.forecastOnly) },
     { role: 'user', content: userPrompt(req, sections, issues, ev.block) },
@@ -42,6 +49,7 @@ export async function previewPrompt(
 
   onStep('AI 正在想象画面…')
   const msg = await chat(messages, {
+    task: 'preview',
     json: true,
     skillSnapshot: skills.snapshot,
     temperature: 0.5,

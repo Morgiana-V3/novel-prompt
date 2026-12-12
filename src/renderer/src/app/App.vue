@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModelSessionBadge from './ModelSessionBadge.vue'
 import { activeModalDialog, topShortcutOverlay } from '../shared/lib/overlay-guard'
 import { vSegIndicator } from '../shared/lib/seg-indicator'
 import { useDesktopSession } from './desktop/use-desktop-session'
@@ -264,6 +265,7 @@ const WorkspacePage = defineComponent({
   setup() {
     const actions = {
       desktopState: () => workspaceView.value?.desktopState() ?? null,
+      creationState: () => workspaceView.value?.creationState(),
       isCreating: () => workspaceView.value?.isCreating() ?? false,
       agentOpen: async (id) => (await requireWorkspace()).agentOpen(id),
       frontendAction: async (request, context) =>
@@ -888,6 +890,7 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
           aria-hidden="true"
         />
         <div class="topbar-end">
+          <ModelSessionBadge />
           <div
             class="agent-status-slot"
             aria-live="polite"

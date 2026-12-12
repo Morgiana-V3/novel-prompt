@@ -20,7 +20,7 @@ import type { Point, Region, RegionBackup } from '../model'
 import { backupRegion, useMaskHistory } from '../history'
 
 import { promptState } from '../../prompts/public/draft'
-import { settingsState } from '../../settings/state'
+import { settingsState, sessionModelLabel } from '../../settings/state'
 import AiModelPicker from '../../settings/AiModelPicker.vue'
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { NaiGenParams, NaiGenResult, NaiVersion } from '@shared/generation/types'
@@ -1345,7 +1345,7 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                   />
                   <button
                     class="btn primary"
-                    :title="`使用 ${settingsState.settings?.model || '设置中的模型'} 分析原图和有内容的批注（${analyzable.length}/${annotations.length}）`"
+                    :title="`使用 ${sessionModelLabel() || settingsState.settings?.model || '设置中的模型'} 分析原图和有内容的批注（${analyzable.length}/${annotations.length}）`"
                     :disabled="!editable || !analyzable.length"
                     @click="analyzeRegions"
                   >
@@ -1420,6 +1420,13 @@ function updateRegionComment(patch: Pick<Region, 'instruction'> | Pick<Region, '
                             @change="region.accepted = null"
                           />
                           {{ field.label }}
+                          <span
+                            v-if="
+                              field.sourceIndex != null &&
+                              region.plan!.changes[field.sourceIndex].requiresArtistReview
+                            "
+                            >（涉及画师）</span
+                          >
                         </label>
                       </template>
                     </PromptReview>

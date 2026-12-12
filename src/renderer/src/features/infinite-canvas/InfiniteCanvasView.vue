@@ -220,6 +220,7 @@ const {
   isSelected,
   setSelectionIds,
   focusViewport,
+  setCamera,
   setZoom,
   zoomBy,
   zoomAtPointer,
@@ -1721,7 +1722,7 @@ const nudgeKeys = new Map(
 )
 
 function canvasCommandBlocked(kind?: CanvasCommandRequest['action']['kind']) {
-  const navigating = kind === 'fit_all' || kind === 'select_node'
+  const navigating = kind === 'fit_all' || kind === 'set_camera' || kind === 'select_node'
   const modals = document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')
   return !!(
     dialogNode.value ||
@@ -1750,6 +1751,10 @@ async function runCanvasCommand(
   }
   const action = request.action
   const session = props.session
+  if (action.kind === 'set_camera') {
+    setCamera(action.camera)
+    return {}
+  }
   if (action.kind === 'fit_all') {
     if (!size.width || !size.height) {
       throw new Error('画布视口尚未就绪，请稍后重新定位')
@@ -1761,6 +1766,21 @@ async function runCanvasCommand(
       throw new Error(action.kind === 'redo' ? '当前没有可以重做的编辑' : '当前没有可以撤销的编辑')
     }
     return {}
+  }
+  if (action.kind === 'add_mask_strokes') {
+    const node = session.operations.find((entry) => entry.id === action.nodeId)
+    if (node?.kind !== 'inpaint' || runningCards.has(node)) {
+      throw new Error('请选择空闲的局部重绘卡')
+    }
+    const source = session.images.find((entry) => entry.id === action.sourceId)
+    if (node.sourceId !== action.sourceId || !source?.asset.width || !source.asset.height) {
+      throw new Error('底图已变化或不可用，请核对局部重绘卡的 sourceId 和原图')
+    }
+    history.transaction(() => {
+      node.strokes.push(...action.strokes)
+    })
+    focusAiNode(node.id, undefined, false)
+    return { nodeId: node.id, message: `遮罩已有 ${node.strokes.length} 笔，请检查选区后再执行` }
   }
   if (action.kind === 'extract_output') {
     const node = session.operations.find((entry) => entry.id === action.nodeId)
@@ -1800,6 +1820,15 @@ async function runCanvasCommand(
     return { nodeId: reference.id, outputId: reference.outputId, aiOpen: true }
   }
   if (action.kind === 'set_ai_drawer') {
+    if (action.messageId) {
+      const thread = props.chat.conversations.find((entry) => entry.id === props.chat.activeId)
+      if (!thread?.messages.some((message) => message.id === action.messageId)) {
+        throw new Error('请指定当前会话中的消息，不会自动切换会话')
+      }
+      const drawer = await showAiDrawer()
+      await drawer.revealMessage(action.messageId)
+      return { aiOpen: true, messageId: action.messageId }
+    }
     if (action.open) {
       await openAiDrawer()
     } else {
@@ -1809,6 +1838,7 @@ async function runCanvasCommand(
     return { aiOpen: aiOpen.value }
   }
   if (
+    action.kind === 'compact_ai' ||
     action.kind === 'ask_ai' ||
     action.kind === 'propose_edit' ||
     action.kind === 'apply_proposal'

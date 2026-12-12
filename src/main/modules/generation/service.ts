@@ -10,7 +10,7 @@ import { prepareImg2ImgImage, prepareReferences } from './references'
 import { estimateGeneration, anlasOutcomeText } from '../../../shared/generation/pricing'
 import { authorizePaidOperation } from '../../infrastructure/operation-policy'
 import { recordAnlas, recordGeneratedImage } from '../statistics/service'
-import { isNaiVersion } from '../../../shared/generation/types'
+import { effectiveNoiseSchedule, isNaiVersion } from '../../../shared/generation/types'
 import { readFileSync, statSync } from 'node:fs'
 import type {
   NaiGenRequest,
@@ -274,10 +274,11 @@ export async function generateImages(
               count: 1,
               qualityTags: false,
               ucPreset: 'none',
-              noiseSchedule:
-                prepared && (req.version === 'v5' || req.params.noiseSchedule === 'native')
-                  ? 'karras'
-                  : req.params.noiseSchedule,
+              noiseSchedule: effectiveNoiseSchedule(
+                req.version,
+                req.params.noiseSchedule,
+                !!prepared,
+              ),
             },
           },
         },

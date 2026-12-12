@@ -7,7 +7,8 @@ export const AGENT_ENTRY = `NovelPrompt 不只是提示词查询工具，也提�
 未指定 NOVELPROMPT_MCP_GROUPS / toolGroups 时，首次 tools/list 仅加载 core 与 tags。configure_tools() 查看目录；传 groups 替换本连接的分组，收到 notifications/tools/list_changed 后重读 tools/list。规则选 skills，重绘、收藏与反推选 images，画布选 frontend，后台工作台选 workspace，内置 AI 分析选 ai。core 始终保留。设置页全量配置显式传 all；不能刷新目录的客户端可在连接前预选所需组。写入和付费 AI 调用前生成唯一 operation_id，超时先 get_operation(operation_id)，勿盲目重放。
 按用户意图选择执行方式：查词、检查、只要结果用后台；“在软件里操作、每一步可见、演示给我看”用 ui_* 前台工具。前台流程允许后台只读查询及 report_workspace_progress 状态报告（报告后重新读取 token），不要混入后台数据写入来冒充可见步骤。未指定时，纯资料任务走后台；明确操作当前工作台走前台。
 执行方式（前台/后台）与处理者（你自己/内置 AI）独立。用户让你接管时选择 external，由你读取上下文、分析并写回；不要默认转调内置 AI。外部模式提交只保存需求，不会自动唤醒 Agent。
-画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 打开后读取 tab_id 与 revision。close_window 按这两个字段校验，将全部标签和草稿写入本机恢复记录后关闭；忙碌或写入失败时保留窗口。同时启用 images 组，用 read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权（结果记录在节点历史；outputs 与 latestExecution 提供本轮结果及费用。extract_output 将结果放为独立图片）。不把 ask_ai 当作外部 Agent 的判断。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`
+仅用户明确要求你充当应用 AI 时，启用 ai 组并在当前连接调用 set_ai_session(action=attach,confirm=true)。保持连接，原业务调用发出后不要阻塞本连接，另发 read_ai_request 查询上下文。没有请求时可用 wait_ms=25000 等候。按 taskId 核对应用任务，按 requestId 逐轮取全文和图片后，通过 answer_ai_request 提交模型正文或本轮开放的工具调用。工具由应用执行，按 traceId 跟踪后续请求。观察原业务结果与前台状态，再按正常流程采纳。协作结束时用 set_ai_session(action=detach,confirm=true) 交还。不得自动接管，不得把会话输入当作外部工具权限。
+画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 后复查 visibility 为 visible、tab_id 和 revision，open 只说明窗口存在。截图使用 ui_capture_infinite_canvas。set_ai_drawer(open:true,message_id) 可定位当前对话中的提案，set_camera(camera) 可按先前 document.camera 恢复视角。用户刚调整了视角时以最新意图为准。close_window 按这两个字段校验，将全部标签和草稿写入本机恢复记录后关闭；忙碌或写入失败时保留窗口。同时启用 images 组，用 read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权（结果记录在节点历史；outputs 与 latestExecution 提供本轮结果及费用。extract_output 将结果放为独立图片）。不把 ask_ai 当作外部 Agent 的判断。各项尝试宜分卡固定条件。已固定种子且不带底图和参考的文生图卡可用 propose_prompt_variant(message,variant) 另建单张对照。variant 指定 nodeId、field、before 和 after，角色字段另传从 0 开始的 characterIndex。只替换唯一原文，先读回完整差异再 apply_proposal。操作卡的 anlasEstimate 仅供估算，实扣查 latestExecution.event.billing。改现有卡前读取完整字段，画师原文受保护，换画师可另建卡。局部重绘先接底图，用 add_mask_strokes(node_id,source_id,strokes) 追加笔画，x、y 按原图宽高归一化，radius 是短边比例。用 get_infinite_canvas_context(node_id,include_mask_preview:true) 核对白色重绘区，错画可立即 undo。要用内置 AI 分析同一选区时，用 get_infinite_canvas_context(node_id,mask_size="source") 的 PNG 图片块作为 plan_inpaint 的 mask_base64，先核对当前卡底图、修订号和完整提示词。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`
 
 const sections = {
   overview: `# NovelPrompt 外部 Agent 操作指南
@@ -48,13 +49,13 @@ ${AGENT_ENTRY}
 | 后台工作台 | create_workspace、propose_workspace_edit、apply_workspace_action、generate_workspace、run_workspace_image_tool | 创建、提交建议、采纳/撤销/切换版本、生成，以及对当前底稿放大/扩图/增强；结果可能同步界面，不展示逐步交互 |
 | 外部处理者 | set_workspace_agent、reply_workspace_request、cancel_workspace_request；对应 ui_* | 接管、回复、取消；分析来自你，不是内置 AI |
 | 前台工作台 | ui_open_workspace、ui_create_workspace、ui_set_workspace_input、ui_send_workspace_message、ui_view_workspace、ui_review_workspace | 在真实窗口中打开、填写、提交、切 tab、展示方案、审核和查看历史 |
-| 前台创作建议 | ui_configure_creation_ai、ui_propose_creation_edit、ui_review_creation_ai | 外部 Agent 填写要求、提交建议并逐项采纳/撤销；不调用内置 AI |
+| 前台创作建议 | ui_configure_creation_ai、ui_run_creation_ai、ui_propose_creation_edit、ui_review_creation_ai | 填写要求后选 run 运行当前模型或 propose 展示外部建议。review 单独采纳或撤销 |
 | 前台创作配置 | ui_creation_config | 设置图生图底图、收藏当前配置或载入收藏，底图与参数见 desktop.creationConfig |
 | 前台独立局部重绘 | ui_inpaint_creation_image | 在生图创作的局部重绘编辑器打开图库图片、显示选区并执行，结果进入预览与图库 |
 | 完整图片反推 | ui_load_reverse_image、ui_compose_reverse_prompt、ui_propose_reverse_prompt、ui_adopt_reverse_prompt、ui_transfer_reverse_prompt | 先取本地标签/身份候选再识图，不依赖创作 Skill；只读结果带入既有生图页，外部建议先审阅采纳。画师试画属于独立的画风对比功能 |
 | 前台图生图与局部重绘 | ui_add_workspace_region、ui_update_workspace_region、ui_delete_workspace_region、ui_generate_workspace | 用已采纳稿生成新图、以底稿做整图图生图或按已有区域重绘 |
 | 后台独立生图/重绘 | nai_subscription、generate_image、prepare_inpaint、inpaint_image | 直接处理图片，仍调用 NovelAI；准备遮罩不等于生成，独立结果不自动成为工作台版本 |
-| 内置 AI 委托 | optimize_prompt、preview_prompt、plan_inpaint；internal 模式的 ui_send_workspace_message | 调用配置的内置 AI 并消耗其额度；用户要你自己做时不要用它们代替分析 |
+| 内置 AI 委托 | optimize_prompt、preview_prompt、plan_inpaint、preview_tag_translations；internal 模式的 ui_send_workspace_message | 接管期间由连接中的助手回答。未接管时调用配置接口并消耗额度 |
 | 同步与任务 | navigate_app、apply_app_prompt、list_tasks、cancel_task | 导航/同步会改前台；生图创作有多个独立标签（desktop.creationTabs），navigate_app 可用 creation_tab_id 切换，apply_app_prompt 用 target=new_tab 新开标签承接而不覆盖用户正在编辑的标签；任务中心与多个连接共享 |
 | 项目与图片管理 | update_workspace、update_workspace_region、delete_workspace_image、delete_workspace、delete_image；前台 ui_rename_workspace / ui_delete_workspace_image / ui_delete_workspace | 同界面校验与清理规则；删除需用户授权与 confirm:true，共享图片保留 |
 | Skill 管理 | create_skill、update_skill、delete_skill、set_skill_config | 按用户意图维护规则；内置正文只读，可调整启用/优先级或复制为用户 Skill |
@@ -71,7 +72,7 @@ ${AGENT_ENTRY}
 5. 面向用户的 reply/summary 聚焦实际画面判断、修改理由、保留要求、风险和需要决定的事项。默认不逐项自述读取 Skill、规则指纹、缓存命中、调用编号或余额流水；规则与执行详情保留可核查记录。用户明确询问，或费用未知、异常扣费、权限和停止状态影响下一步决定时，简要说明事实与限制。余额未变不等于没有使用额度，工具成功不等于画面满足要求；执行记录与 Agent 的画面判断分别表述。
 
 ## A. 外部 Agent 主导，前台全程可见
-1. ui_open_workspace(id)，或 ui_create_workspace(title,source)。source 可为 blank/current/image；image 需要图库 image_name。
+1. ui_open_workspace(id)，或 ui_create_workspace(title,source)。source 可为 blank/current/image；image 需要图库 image_name。传 form_action:prepare 可先展示表单。中断时先查 get_operation、项目列表和 get_app_state，已有项目就接续。仅当 desktop.workspaceCreation 仍匹配且 canResume 为 true，才可用最新 expected_token、原 title/source/image_name 和 form_action:resume 继续提交。form_action:cancel 只关闭未手动改动的 Agent 表单；不可提交已尝试写入的表单。
 2. ui_set_workspace_agent(id,expected_token,mode:external)，绑定当前 MCP 连接。先 get_workspace_context 检查是否已有待处理需求；有则直接读取处理，不能再重复发送。
 3. 若要新选区，先 read_image 看原图，再 ui_add_workspace_region。rectangles 使用原图像素 x/y/width/height，不是截图显示坐标；target 为角色零基索引或 null。保存后记录返回的区域 id。修改已有区域用 ui_update_workspace_region(version_id,region_id,instruction/target/rectangles)，仅传需要改变的字段；rectangles 替换该区域整个遮罩，省略则保留。删除用 ui_delete_workspace_region(version_id,region_id,confirm:true)。两者限定已采用候选，在窗口内定位并展示后保存，未保存时停止会丢弃本次修改。
 4. 需要新需求时用 ui_set_workspace_input 填写 text，按需指定 region_ids、reference_ids 或 attachments。ui_send_workspace_message 提交并保存请求。使用用户要求的文本，保留用户未发送的其他草稿。
@@ -87,6 +88,8 @@ ${AGENT_ENTRY}
 - 新需求：set_workspace_agent(mode:external) → 按需 add_workspace_region(id,revision,version_id,rectangles,instruction) → submit_workspace_request(id,revision,text,discussion_version_id?,region_ids?,reference_ids?) → get_workspace_context → 自行分析 → reply_workspace_request。添加区域必须指定已采用候选；提交会冻结讨论图片与 Skill，存在未发送草稿时拒绝覆盖。不调用内置 AI，不自动采用或生成。list_workspace_requests 可发现待处理需求，但不自动唤醒。独立后台重绘可用 prepare_inpaint → 查看预览 → 自己拟定提示词 → inpaint_image，具体参数读 schema。
 - 后台表示不展示交互步骤，当前并非完全隔离的沙箱：共享数据、图片选择和打开会话可能同步变化。用户要求绝不干扰当前状态时，应先确认将调用工具的副作用；没有满足条件的写入入口时只读并说明限制。
 
+前台智能优化由 ui_configure_creation_ai 填写要求，再取新 expected_token 调用 ui_run_creation_ai。结果只展示，不自动采纳，先复核 desktop.creationAi。未接管时会产生模型接口用量。接管中须在同一连接并发收发模型轮次。描述中的原串宜独立写成「画师串」加冒号和原文。
+
 外部 Agent 创作建议：get_app_state → prompt_guide（按当前模型读取适用 Skill）→ validate_tags / analyze_prompt → ui_propose_creation_edit(creation_proposal:{draft,summary,changes}) → 读取 desktop.creationAi → ui_review_creation_ai。提交前读取最新 token，不自动采纳；source=external 标记来源，无需内置 AI Key 或调用权限。完整稿与原稿相同表示本轮无修改，不代表已验证生图质量。summary 应说明具体修改理由、已查证依据和实图证据；规则导致的实际限制须说明，不以“已读取规则”代替解释，未经验证的预期不能写成保证。
 
 生图创作建议的采纳：读取 desktop.creationAi 的 result、sent、changes 和过期状态，按授权 ui_review_creation_ai(decision:accept|undo,change_ids?)。不传 change_ids 表示全部；逐项选择使用当前 changes[].id。每步使用最新 token。采纳只改提示词；真实生图可用 ui_create_workspace(source:current) 承接当前稿，再配置参数、ui_generate_workspace 并 read_image 核验。
@@ -97,10 +100,10 @@ ${AGENT_ENTRY}
 
 创作页局部重绘：先 read_image 查看真实图片并核对尺寸。获用户生成授权后，使用最新 token 调用 ui_inpaint_creation_image(image_name,rectangles,confirm:true)。原图左上角为像素坐标原点。可用 prompt 调整本次主提示词，显式传空时清空主提示词，角色和负面提示词沿用编辑器。用回执的 image 和 read_image 核对成品，同时检查 billing.status、anlasDelta、usageDelta 和 stopped。费用未知、失败或中断时先用 get_operation 查询原 operation_id，并核对图库和余额再继续。
 
-完整图片反推：先 read_image 查看真实参考图，再 ui_load_reverse_image 载入空反推页（已有草稿时拒绝覆盖）。ui_compose_reverse_prompt 与界面开始反推相同，先取得本地标签和身份候选，再调用配置的 AI 识图；本地未就绪或失败时仍可继续完整反推。目标模型跟随全局，结果在反推页只读，不是外部 Agent 自主分析。图片反推不加载内置或用户创作 Skill，也不要求 prompt_guide；外部 Agent 依据实际画面并查词后可用 ui_propose_reverse_prompt 提交完整建议，再显式 ui_adopt_reverse_prompt。ui_transfer_reverse_prompt 将全局、负面、角色及位置和可选画师串带入既有生图页，保留现有创作，不生成图片；需要编辑时在生图创作中处理。后续生图须使用已有入口与授权。位置仅作区域引导，负面词是复现建议，不声称恢复原始参数。画师调试和图鉴可通过 navigate_app(tab:artists) 打开，目前没有图鉴来源切换、选画师或画师调试的专用 MCP 动作，不能声称这些点击已由 MCP 完成。
+完整图片反推：先 read_image 查看真实参考图，再 ui_load_reverse_image 载入空反推页（已有草稿时拒绝覆盖）。ui_compose_reverse_prompt 与界面开始反推相同，先取得本地标签和身份候选，再调用当前接管会话或配置的 AI 识图；本地未就绪或失败时仍可继续完整反推。目标模型跟随全局，结果在反推页只读。图片反推不加载内置或用户创作 Skill，也不要求 prompt_guide；外部 Agent 依据实际画面并查词后可用 ui_propose_reverse_prompt 提交完整建议，再显式 ui_adopt_reverse_prompt。先核对 desktop.reverse 下的 artistRecorded、artistRecommended、artistWarning 与当前 artistSource。ui_transfer_reverse_prompt 的 artist_source 可省略跟随页面，recorded 带入可核对的 PNG 原文，recommended 明确改用识别推荐，none 不附加画师。可用 title 标注新标签。该动作将全局、负面、角色及位置和所选画师串带入既有生图页，保留现有创作，不生成图片；需要编辑时在生图创作中处理。后续生图须使用已有入口与授权。位置仅作区域引导，负面词是复现建议，不声称恢复原始参数。画师调试和图鉴可通过 navigate_app(tab:artists) 打开，目前没有图鉴来源切换、选画师或画师调试的专用 MCP 动作，不能声称这些点击已由 MCP 完成。
 
 ## C. 用户明确委托内置 AI
-前台打开会话 → ui_set_workspace_agent(mode:internal) → 填写/提交 → 查看回复 → 按授权采纳/生成。切回 internal 会取消待处理的外部需求，不要无意切换。后台 optimize_prompt/preview_prompt/plan_inpaint 也调用内置 AI，不代表由你完成了分析。
+前台打开会话 → ui_set_workspace_agent(mode:internal) → 填写/提交 → 查看回复 → 按授权采纳/生成。切回 internal 会取消待处理的外部需求，不要无意切换。后台 optimize_prompt/preview_prompt/plan_inpaint 使用当前创作 AI。未接管时请区分配置接口的回答和你自己的判断。已有稿的优化和 ui_propose_creation_edit 默认保护画师原文与权重。只有用户明确要求调整画师时才为当次请求设置 allow_artist_changes: true。工作台方案先检查 warning 和实际差异再采纳。
 
 界面内置智能优化在全部采纳且原稿、需求、模型/预设、启用 Skill 与预检证据未变、本地复查无新问题时返回 reused=true，不再请求模型。新需求、上下文变化、手动改稿或未通过复查会重新分析；按描述重新生成则重新创作。此停止结论不代表实际画面已达标。
 

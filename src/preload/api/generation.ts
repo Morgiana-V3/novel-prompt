@@ -6,17 +6,19 @@ import type {
   NaiImg2ImgRequest,
   NaiInpaintRequest,
   NaiSubscription,
+  NaiAccountReading,
   NaiVersion,
 } from '../../shared/generation/types'
 import type { ImageRecipe, NaiImage } from '../../shared/images/types'
-import { invoke } from './bridge'
+import { invoke, on } from './bridge'
 
 export const generationApi = {
   naiImportReference: (source: Uint8Array | string): Promise<string> =>
     invoke('nai:import-reference', source),
   naiRetain: (name: string): Promise<NaiImage> => invoke('nai:retain', name),
   naiRecipe: (name: string): Promise<ImageRecipe | null> => invoke('nai:recipe', name),
-  naiSubscription: (): Promise<NaiSubscription> => invoke('nai:subscription'),
+  naiSubscription: (): Promise<NaiAccountReading> => invoke('nai:subscription'),
+  onNaiAccountRead: (cb: (reading: NaiAccountReading) => void) => on('nai:account-read', cb),
   naiFreeCheck: (
     params: NaiGenParams,
     version: NaiVersion,

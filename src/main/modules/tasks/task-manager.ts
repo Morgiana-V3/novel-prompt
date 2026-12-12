@@ -138,6 +138,7 @@ export class TaskManager {
       const result = await withUsageContext(
         {
           kind,
+          taskId: task.id,
           onUsage: (usage) => {
             task.usage ??= emptyUsage()
             addUsage(task.usage, usage)

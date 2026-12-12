@@ -283,12 +283,15 @@ export function createMcpSession(
         tool: name,
         ok: !result.isError,
         ms: Date.now() - start,
-        summary: result.content
-          .filter((content) => content.type === 'text')
-          .map((content) => content.text)
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .slice(0, 120),
+        summary:
+          name === 'read_ai_request'
+            ? '读取本轮模型输入'
+            : result.content
+                .filter((content) => content.type === 'text')
+                .map((content) => content.text)
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .slice(0, 120),
       })
       if (operation && store) {
         store.finish(operation, result)

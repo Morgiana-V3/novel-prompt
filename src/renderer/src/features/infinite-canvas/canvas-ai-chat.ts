@@ -154,7 +154,11 @@ export function canvasRequestMessages(messages: CanvasChatMessage[]): CanvasAiMe
     }))
 }
 
-export async function compactCanvasThread(thread: CanvasConversation, canvasTitle?: string) {
+export async function compactCanvasThread(
+  thread: CanvasConversation,
+  canvasTitle?: string,
+  ticket?: string,
+) {
   if (thread.pending || thread.compacting) {
     return
   }
@@ -167,12 +171,15 @@ export async function compactCanvasThread(thread: CanvasConversation, canvasTitl
   thread.error = ''
   thread.step = '正在压缩上下文…'
   try {
-    const result = await window.canvasApi.compactCanvasAi({
-      requestId,
-      previousSummary: thread.contextSummary?.text,
-      messages: canvasRequestMessages(active),
-      canvasTitle,
-    })
+    const result = await window.canvasApi.compactCanvasAi(
+      {
+        requestId,
+        previousSummary: thread.contextSummary?.text,
+        messages: canvasRequestMessages(active),
+        canvasTitle,
+      },
+      ticket,
+    )
     const boundary = active[result.compactedDeltaCount - 1]
     if (boundary) {
       thread.contextSummary = {
@@ -293,7 +300,10 @@ export async function askForCanvasConversation(
       thread.lastUsage = result.usage
     }
     if (request.mode === 'edit' && result.edit && guard) {
-      const referencedIds = new Set(request.referencedIds)
+      const referencedIds = new Set([
+        ...request.referencedIds,
+        ...(result.inspectedOperationIds ?? []),
+      ])
       // 保护请求中冻结的底图；已移除的历史卡片不妨碍仍可定位的原始底图。
       const recentReferences = canvasAiRecentReferences(request.messages).map(
         ({ reference }) => reference,

@@ -1,3 +1,6 @@
+import { agentModelTools } from '../adapters/mcp/tools/model-session'
+import { onAccountRead } from '../modules/generation/account-observation'
+import { onModelSessionChanged } from '../modules/prompts/agent-model'
 import { requestConfirmation } from '../adapters/desktop/confirmations'
 import { operationRequesterId } from '../infrastructure/operation-policy'
 import { installOperationAuthorization } from './operation-authorization'
@@ -14,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveRuntimeProfile } from '../../runtime/runtime-profile.cjs'
 import { taskIsActive } from '../../shared/tasks/model'
+import { canvasVisibility } from '../adapters/desktop/canvas-window'
 import { DesktopBridge } from '../adapters/desktop/bridge'
 import { registerApplicationIpc } from '../adapters/ipc/application'
 import { registerCanvasProjectIpc } from '../adapters/ipc/canvas-project'
@@ -131,6 +135,8 @@ export function startApplication(): void {
     },
   })
   const canvasEvents = new Set([
+    'ai:session-changed',
+    'nai:account-read',
     'ai:step',
     'ai:canvas-stream',
     'nai:step',
@@ -171,6 +177,11 @@ export function startApplication(): void {
   function registerIpc(): void {
     tasks = new TaskManager((snapshot) => send('tasks:changed', snapshot))
     registerTaskIpc(send, tasks)
+    onAccountRead((reading) => send('nai:account-read', reading))
+    onModelSessionChanged((state) => {
+      send('ai:session-changed', state)
+      notifyAppChanged()
+    })
     const context = {
       getWindow: () => windowManager.current,
       getCanvasWindow: () => windowManager.canvas,
@@ -329,6 +340,7 @@ export function startApplication(): void {
             runtime: runtimeInfo(),
             visible: desktop.visible(),
             infiniteCanvasOpen: !!windowManager.canvas && !windowManager.canvas.isDestroyed(),
+            infiniteCanvasVisibility: canvasVisibility(windowManager.canvas),
             desktop: desktop.state,
             tasks: tasks.snapshot(),
           })
@@ -337,10 +349,27 @@ export function startApplication(): void {
             bridgeProfile,
             [
               ...buildTools(),
+              ...agentModelTools(async (name) => {
+                if (!app.isPackaged) {
+                  return true
+                }
+                createWindow()
+                const owner = windowManager.current?.webContents
+                if (!owner) {
+                  return false
+                }
+                return requestConfirmation(owner, {
+                  title: '本次由外部助手提供 AI 服务',
+                  message: '要将本次会话的创作 AI 请求交给「' + name + '」处理吗？',
+                  detail:
+                    '包括你在应用中提交的提示词、图片、对话和工具结果。接管期间暂停原模型接口。可从主窗口或画布结束接管，NovelAI 生成权限不变。',
+                  confirmLabel: '允许本次接管',
+                })
+              }),
               ...desktopTools(desktop, tasks, appState),
               ...frontendTools(desktop),
               canvasContextTool(canvasContext.read),
-              canvasCommandTool(canvasContext.run),
+              canvasCommandTool(canvasContext.run, canvasContext.read),
               canvasCaptureTool(() => windowManager.canvas, canvasContext.read),
             ],
             { name: 'novel-prompt', version: app.getVersion(), instructions: MCP_INSTRUCTIONS },

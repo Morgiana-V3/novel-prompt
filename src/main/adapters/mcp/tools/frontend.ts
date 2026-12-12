@@ -1,8 +1,14 @@
+import { modelAvailable } from '../../../modules/prompts/agent-model'
 import { MAX_REFERENCES, REFERENCE_MODES } from '../../../../shared/generation/references'
-import type { FrontendAction, FrontendRequest } from '../../../../shared/contracts/desktop'
+import type {
+  DesktopState,
+  FrontendAction,
+  FrontendRequest,
+} from '../../../../shared/contracts/desktop'
 import type { InpaintDraft } from '../../../../shared/prompts/types'
 import { WORKSPACE_CONFIG_SCHEMA } from '../../../../shared/workspace/config'
 import { imageInfo } from '../../../modules/images/library'
+import { reviewCreationSource, reviewReverseDraft } from '../../../modules/prompts/prompt-integrity'
 import { getSettings } from '../../../modules/settings/service'
 import { requireAgent } from '../../../modules/workspace/agent-sessions'
 import { readPage } from '../../../modules/workspace/repository'
@@ -130,7 +136,7 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
           }
         }
         if (action === 'send' && readPage(String(argumentsRecord.id)).agentMode !== 'external') {
-          if (!getSettings().mcpAllowAi || !getSettings().apiKey) {
+          if (!getSettings().mcpAllowAi || !modelAvailable(!!getSettings().apiKey)) {
             throw new Error('请开启允许 Agent 调用 AI 并配置 AI 服务')
           }
         }
@@ -139,8 +145,38 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
         }
         const request = { ...argumentsRecord, action, label } as unknown as FrontendRequest
         request.agent_session = requireAgent().sessionId
+        if (action === 'reverse-propose' && request.reverse_proposal) {
+          request.protectedArtists = reviewReverseDraft(request.reverse_proposal.draft)
+        }
+        if (action === 'creation-ai-propose' && request.creation_proposal) {
+          const snapshot = (await desktop.request('snapshot')) as DesktopState
+          if (snapshot.token !== request.expected_token) {
+            throw new Error('创作稿已变化，请读取最新界面后再提交建议')
+          }
+          const { base, negative, characters } = snapshot.draft
+          const empty =
+            !base.trim() &&
+            !negative.trim() &&
+            !characters.some((character) => character.prompt.trim() || character.negative?.trim())
+          const source = reviewCreationSource(
+            snapshot.draft,
+            empty ? snapshot.creationAi?.instruction : undefined,
+          )
+          const unlocked =
+            (empty && !source.names.length) || argumentsRecord.allow_artist_changes === true
+          const issues = source.compare(request.creation_proposal.draft, unlocked)
+          if (issues.length) {
+            throw new Error(
+              '未接收建议，请按原稿核对。' +
+                issues.map((entry) => entry.label + '：' + entry.reason).join('；'),
+            )
+          }
+          request.protectedArtists = unlocked ? [] : source.names
+        }
         if (
-          (action === 'create' && argumentsRecord.source === 'image') ||
+          (action === 'create' &&
+            argumentsRecord.source === 'image' &&
+            request.form_action !== 'cancel') ||
           action === 'reverse-load' ||
           action === 'creation-inpaint' ||
           (action === 'creation-config' && request.creation_config_action === 'set_img2img')
@@ -151,7 +187,11 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
           }
         }
         let target = typeof argumentsRecord.id === 'string' ? argumentsRecord.id : undefined
-        if (action.startsWith('reverse-') || action === 'creation-inpaint') {
+        if (
+          action.startsWith('reverse-') ||
+          action === 'creation-inpaint' ||
+          action === 'creation-ai-run'
+        ) {
           target = ''
         }
         return runFrontend(action, target, label, signal, report, async (actionId, abort) => {
@@ -250,7 +290,7 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       'ui_compose_reverse_prompt',
       '反推画师与完整提示词',
       'reverse-compose',
-      '先取得所选本地模型的标签和身份候选，再调用用户配置的识图模型，展示画师候选、分类标签和只读的完整提示词。本地模型未就绪或识别失败时仍可继续完整反推。跟随全局目标模型，不读取内置或用户创作 Skill。会发送图片并消耗 AI 接口额度，不生图。',
+      '先取得所选本地模型的标签和身份候选，再调用当前接管会话或用户配置的识图模型，展示画师候选、分类标签和只读的完整提示词。本地模型未就绪或识别失败时仍可继续完整反推。跟随全局目标模型，不读取内置或用户创作 Skill。图片会交给当前模型，未接管时消耗配置接口额度，不生图。',
       {},
       [],
       () => {},
@@ -301,8 +341,11 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       'ui_transfer_reverse_prompt',
       '将反推提示词带入生图',
       'reverse-transfer',
-      '将已采纳的完整反推稿与推荐画师串带入现有生图页的新标签；保留已有创作，不会生成图片。',
-      {},
+      '将完整反推稿带入生图页，保留已有创作，不生成图片。省略 artist_source 跟随页面当前选择。recorded 使用原图中可核实的主词画师串，recommended 添加本地推测的画风组合，none 不附加。先读 desktop.reverse 核对实际原文、候选与风险。',
+      {
+        artist_source: { type: 'string', enum: ['none', 'recorded', 'recommended'] },
+        title: { type: 'string', minLength: 1, maxLength: 40 },
+      },
       [],
     ),
     tool(
@@ -311,6 +354,11 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       'creation-ai-propose',
       '将外部 Agent 的完整建议稿放入当前生图创作标签的差异审阅界面，不自动采纳、不调用内置 AI、不生图。先读取当前稿、适用 Skill 与检查结果；summary 说明目标、依据和未验证之处，changes 按具体改动列明依据。无必要修改时提交原稿并解释停止理由。之后使用 ui_review_creation_ai 逐项采纳或撤销。',
       {
+        allow_artist_changes: {
+          type: 'boolean',
+          description:
+            '默认拒绝修改原画师串，仅用户明确要求调整画师时传 true。新引入的权重风险仍会被拒绝。',
+        },
         creation_proposal: {
           type: 'object',
           additionalProperties: false,
@@ -373,6 +421,24 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
           throw new Error('请提供 instruction 或 fresh')
         }
       },
+    ),
+    tool(
+      'ui_run_creation_ai',
+      '运行智能优化',
+      'creation-ai-run',
+      '在当前创作标签用界面相同的要求、预设与模型运行智能优化或按描述生成。先 ui_configure_creation_ai，再取最新 expected_token。已有稿和描述中指定的画师串默认保护。只显示差异，不自动采纳，不生图。未接管时会消耗配置接口额度。接管时须用同一连接并发读取并回答请求。',
+      {
+        allow_artist_changes: {
+          type: 'boolean',
+          description: '仅用户明确允许本轮改动已有稿的画师时传 true。',
+        },
+      },
+      [],
+      () => {},
+      () =>
+        getSettings().mcpAllowAi && modelAvailable(!!getSettings().apiKey)
+          ? null
+          : '请开启允许 Agent 调用 AI 并接入可用模型',
     ),
     tool(
       'ui_review_creation_ai',
@@ -545,14 +611,22 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       'ui_create_workspace',
       '新建会话',
       'create',
-      '显示新建会话表单，填写名称和来源，再通过界面的开始会话流程创建。',
+      '默认填写并创建会话。form_action=prepare 仅打开表单。中断后先查 get_operation 和 get_app_state 的 desktop.workspaceCreation，只有未提交且未手动改动的 Agent 表单可 resume，cancel 仅关闭 Agent 表单。恢复或关闭需最新 expected_token、相同 title、source 与 image_name。',
       {
         title: { type: 'string' },
+        expected_token: TOKEN,
+        form_action: { type: 'string', enum: ['prepare', 'resume', 'cancel'] },
         source: { type: 'string', enum: ['blank', 'current', 'image'] },
         image_name: { type: 'string' },
       },
       ['title', 'source'],
       (argumentsRecord) => {
+        if (argumentsRecord.form_action === 'resume' || argumentsRecord.form_action === 'cancel') {
+          nonempty(argumentsRecord.expected_token, '新建表单的最新界面 token')
+        }
+        if (argumentsRecord.source === 'image') {
+          nonempty(argumentsRecord.image_name, '图库图片名')
+        }
         if (
           typeof argumentsRecord.title !== 'string' ||
           argumentsRecord.title.length > 100 ||

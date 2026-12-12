@@ -1,3 +1,4 @@
+import { modelAvailable } from '../../modules/prompts/agent-model'
 import type { BrowserWindow, WebContents } from 'electron'
 import type {
   CanvasCloseScope,
@@ -6,12 +7,13 @@ import type {
   CanvasCommandResult,
 } from '../../../shared/contracts/canvas-command'
 import type { McpProgress } from '../mcp/types'
+import { visibleCanvasWindow } from './canvas-window'
 import { runFrontend } from './frontend-operations'
 import { getSettings } from '../../modules/settings/service'
 
-export function requireCanvasAgentPermission(kind: 'ask_ai' | 'run_operation') {
+export function requireCanvasAgentPermission(kind: 'ask_ai' | 'compact_ai' | 'run_operation') {
   const settings = getSettings()
-  if (kind === 'ask_ai' && (!settings.mcpAllowAi || !settings.apiKey)) {
+  if (kind !== 'run_operation' && (!settings.mcpAllowAi || !modelAvailable(!!settings.apiKey))) {
     throw new Error('请先开启允许 Agent 调用 AI 并配置接口')
   }
   if (kind === 'run_operation' && (!settings.mcpAllowGenerate || !settings.naiToken)) {
@@ -45,6 +47,9 @@ export function createCanvasCommands(
     ) {
       throw new Error('画布前台操作已取消或过期，请重新读取状态')
     }
+    if (visibleCanvasWindow(getWindow()).webContents !== owner) {
+      throw new Error('画布窗口已更换，请重新读取上下文')
+    }
     return pending
   }
   async function bindWorkspace<T extends { id: string }>(
@@ -65,7 +70,7 @@ export function createCanvasCommands(
   function claim(
     owner: WebContents,
     ticket: string,
-    kind: 'ask_ai' | 'run_operation',
+    kind: 'ask_ai' | 'compact_ai' | 'run_operation',
     workspaceId?: string,
   ) {
     const entry = check(owner, ticket)
@@ -77,7 +82,7 @@ export function createCanvasCommands(
     return {
       signal: entry.signal,
       report: entry.report,
-      label: kind === 'ask_ai' ? '画布 AI' : '画布执行',
+      label: { run_operation: '画布执行', compact_ai: '画布对话摘要', ask_ai: '画布 AI' }[kind],
       agent: undefined,
     }
   }
@@ -86,7 +91,10 @@ export function createCanvasCommands(
     signal: AbortSignal,
     report: McpProgress,
   ): Promise<CanvasCommandResult> {
-    const paid = input.action.kind === 'ask_ai' || input.action.kind === 'run_operation'
+    const paid =
+      input.action.kind === 'ask_ai' ||
+      input.action.kind === 'compact_ai' ||
+      input.action.kind === 'run_operation'
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(paid ? 20 * 60_000 : 30_000)])
     return runFrontend(
       'canvas-command',
@@ -99,13 +107,7 @@ export function createCanvasCommands(
           await openWindow()
         }
         frontSignal.throwIfAborted()
-        const win = getWindow()
-        if (!win || win.isDestroyed()) {
-          throw new Error('请先执行 open_window 打开无限画布')
-        }
-        if (!win.isVisible() || win.isMinimized()) {
-          throw new Error('画布已隐藏或最小化，请先执行 open_window')
-        }
+        const win = visibleCanvasWindow(getWindow())
         if (!win.isFocused()) {
           win.focus()
         }

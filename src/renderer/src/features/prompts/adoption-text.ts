@@ -1,4 +1,5 @@
 import { findTextBlock } from '../../../../shared/generation/presets'
+import { promptStructure } from '../../../../shared/prompts/structure'
 
 interface TextPatch {
   start: number
@@ -34,11 +35,20 @@ function units(text: string): PromptUnit[] {
   const textAt = findTextBlock(text)
   let start = 0
   let depth = 0
-  let numeric = false
+  const weighted = new Map(
+    promptStructure(text)
+      .groups.filter((group) => group.weighted)
+      .map((group) => [group.start, group.end]),
+  )
   let quote = false
   for (let i = 0; i < text.length; i++) {
     if (i === textAt) {
       break
+    }
+    const end = weighted.get(i)
+    if (end !== undefined) {
+      i = end - 1
+      continue
     }
     const ch = text[i]
     if (ch === '\\') {
@@ -57,18 +67,7 @@ function units(text: string): PromptUnit[] {
     if ('}])'.includes(ch)) {
       depth = Math.max(0, depth - 1)
     }
-    const opening = /^-?\d+(?:\.\d+)?::/.exec(text.slice(i))
-    if (opening) {
-      numeric = true
-      i += opening[0].length - 1
-      continue
-    }
-    if (text.slice(i, i + 2) === '::') {
-      numeric = false
-      i++
-      continue
-    }
-    if (!depth && !numeric && (/[,\n|]/.test(ch) || sentenceEnd(text, i))) {
+    if (!depth && (/[,\n|]/.test(ch) || sentenceEnd(text, i))) {
       // 逗号等分隔符不算内容，句末标点属于这句话
       const content = text.slice(start, /[,\n|]/.test(ch) ? i : i + 1).trim()
       while (i + 1 < text.length && /\s/.test(text[i + 1])) {

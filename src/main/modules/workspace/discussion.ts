@@ -1,3 +1,4 @@
+import { effectiveNoiseSchedule } from '../../../shared/generation/types'
 import {
   attachmentReferenceNotice,
   generationReferences,
@@ -16,10 +17,18 @@ import {
 } from '../../../shared/workspace/model'
 import { extractJson, type ChatInputMessage } from '../../providers/chat/client'
 import { analyzePrompt } from '../prompts/analyzer'
+import {
+  ARTIST_GUIDANCE,
+  PEOPLE_GUIDANCE,
+  assertProposalWeights,
+  proposalWarning,
+  reviewCreationSource,
+} from '../prompts/prompt-integrity'
+import { presetAdditions } from '../prompts/preset-context'
 import { chat, IMAGE_SKIPPED_NOTE, visionRoute } from '../prompts/chat'
 import { ReadOnlyToolSession } from '../prompts/tool-session'
 import { TAG_TOOL_DEFS, tagTool } from '../prompts/tag-tools'
-import { composeSkills } from '../skills/service'
+import { composeTaskSkills } from '../skills/service'
 import { tagStore } from '../tags/store'
 import { assembleDiscussionImages, recordImageDelivery } from './discussion-images'
 import { buildPageInputContext, inputHistory } from './input-context'
@@ -69,7 +78,14 @@ export async function discussPage(
   const selectedIds = selectedRegions.map((region) => region.id)
   const regionId = selectedIds[0] ?? null
   const discussion = discussionSnapshot(workspace, discussionVersionId)
-  const skills = composeSkills('workspace', workspace.model)
+  const draft = pageDraft(version, regionId)
+  const skills = composeTaskSkills('workspace', workspace.model, [
+    text,
+    workspace.goal,
+    workspace.preserve,
+    draft.base,
+    ...draft.characters.map((c) => c.prompt),
+  ])
   const ctrl = new AbortController()
   const user = pageMessage('user', text.trim(), version.id)
   user.discussion = discussion
@@ -107,7 +123,7 @@ export async function discussPage(
   try {
     const visual = assembleDiscussionImages(inputContext, version)
     savePage(workspace)
-    const draft = pageDraft(version, regionId)
+    const source = reviewCreationSource(draft, user.text)
     const history = inputHistory(workspace, user)
     const recent = history.recent.map((message2) => ({
       role: message2.role,
@@ -138,6 +154,15 @@ export async function discussPage(
     }))
     const input = {
       ...inputContext,
+      artistGroups: source.locks,
+      interactionWarnings: source.interactionWarnings,
+      inpaintNoiseSchedule: effectiveNoiseSchedule(
+        workspace.model,
+        version.editor.params.noiseSchedule,
+        true,
+      ),
+      weightWarnings: source.warnings,
+      promptPresets: presetAdditions(workspace.model, version.editor.params),
       currentVersion: { id: version.id, label: version.label, parentId: version.parentId },
       imageSize: version.image
         ? { width: version.image.width, height: version.image.height }
@@ -187,6 +212,9 @@ export async function discussPage(
       '\n' +
       [
         '程序协议：你是 NovelAI 创作会话的助手。创作方法只依据本次启用的 Skill；按各 Skill 的 scope 及当前任务选择适用条款，尊重用户要求和优先级，不预设题材。',
+        ARTIST_GUIDANCE,
+        PEOPLE_GUIDANCE,
+        'artistGroups 标出修改底稿里的画师和疑似画师原文。底稿无画师时也会列出本轮消息里明确指定的画师串。不要为了对齐编排顺序拆散这些组。promptPresets 说明当前自动追加的内容，输出 draft 仅填可编辑部分，设置建议写在 reply。inpaintNoiseSchedule 是局部重绘实际使用的噪声调度，与整图图生图的额外噪声 noise 无关。',
         'editTarget.draft 是本轮冻结的完整修改底稿，goal/preserve 是用户明确目标。history 中的消息编号可追溯原文，decisions 仅是当时的建议状态索引；历史建议、拒绝方案与实际生成事件应区分，不要把未执行方案描述为已完成。images 记录输入是否带图，不代表你已理解图像；缺图或纯文字降级时不得声称看过画面。',
         'recent/earlier 已筛除确认的常规流水，history.filteredRoutineCount 与因历史窗口未提供的 omittedCount 分开计数；当前目标、底稿和决定索引仍在结构化字段。latestExecution/latestBillingObservation 是提交前最近一次已记录的执行与余额观测，不是实时余额、供应商账单或付费授权；缺失表示没有可靠记录，不能推断为零费用。生成、切换来源、拒绝、撤销、停止及失败等历史须按实际顺序理解，决定索引不替代这些事件。',
         'discussion 是用户本轮所指的画面；editTarget 是建议允许修改的当前采用稿，两者可以不同。用户明确指出聊天附图时按图号分析对应 attachment；未附图时说“这张图”则依据 discussion 的图片和生成记录分析，不能用当前采用图片冒充。proposal.draft 必须以输入 editTarget.draft 为底稿，不能把讨论版本的整份提示词直接覆盖进去。如果用户要在讨论版本上继续重绘，先说明需要采用该版本，不得把它的选区或图像当作当前底图。',
@@ -230,6 +258,7 @@ export async function discussPage(
         })
       }
       const reply = await chat(messages, {
+        task: 'workspace',
         json: true,
         skillSnapshot: skills.snapshot,
         allowSkillReads: canQuery,
@@ -375,6 +404,8 @@ export async function discussPage(
     message.skills = skills.skills.map((skill) => skill.name)
     if (raw.proposal) {
       const proposal = raw.proposal
+      const conflicts = source.compare(proposal.draft)
+      assertProposalWeights(conflicts)
       const changes = pageChanges(draft, proposal.draft)
       const unknown = new Set<string>()
       if (tagStore.loaded) {
@@ -386,12 +417,16 @@ export async function discussPage(
           )
           analyzePrompt(change.after, workspace.model)
             .tokens.filter(
-              (analyzedToken) => analyzedToken.status === 'unknown' && !old.has(analyzedToken.core),
+              (analyzedToken) =>
+                !analyzedToken.artistRole &&
+                analyzedToken.status === 'unknown' &&
+                !old.has(analyzedToken.core),
             )
             .forEach((analyzedToken) => unknown.add(analyzedToken.core))
         }
       }
       const warning = [
+        proposalWarning(conflicts),
         attachmentReferenceNotice(user.attachments),
         proposal.warning.slice(0, 4000),
         unknown.size ? '以下新增词未经本地词库确认：' + [...unknown].join('、') : '',

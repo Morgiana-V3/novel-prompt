@@ -601,6 +601,7 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
     context.signal.throwIfAborted()
     select(new File([new Uint8Array(bytes)], input.image.name, { type: 'image/png' }))
     await nextTick()
+    await fullPrompt.value?.ready()
   } else if (input.action === 'reverse-compose') {
     await context.step('反推画师参考与完整提示词')
     await analyze(context)
@@ -926,7 +927,7 @@ async function source(url: string) {
           />
           <strong>{{ emptyTitle }}</strong>
           <p>{{ image ? '一次反推画师参考、主提示词、负面词与角色位置' : emptyHint }}</p>
-          <span v-if="image">完整提示词使用设置中的 AI 识图接口</span>
+          <span v-if="image">完整提示词由当前 AI 识图生成</span>
         </div>
         <section
           v-if="running || result"
@@ -935,7 +936,9 @@ async function source(url: string) {
         >
           <div class="reverse-panel-head">
             <span>画师参考</span
-            ><span class="reverse-meta">{{ running ? '正在识别…' : '风格相似度参考' }}</span>
+            ><span class="reverse-meta">{{
+              running ? '正在识别…' : '仅供风格参考，推荐不会自动带入'
+            }}</span>
           </div>
           <section
             v-if="mixParts.length"

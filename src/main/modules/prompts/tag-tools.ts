@@ -1,4 +1,5 @@
 import { CATEGORY_LABEL } from '../../../shared/tags/types'
+import { parsePrompt } from './parser'
 import type { ToolDef } from '../../providers/chat/client'
 import { tagStore } from '../tags/store'
 import { formatRelatedTool, formatWikiTool, relatedTags, tagWiki } from './evidence'
@@ -32,7 +33,7 @@ const TOOLS: ToolDef[] = [
     function: {
       name: 'validate_tags',
       description:
-        '校验一组 tag 是否存在于 Danbooru，返回 存在/别名(会给出标准写法)/不存在(给出候选)。',
+        '在本机词库逐词核对分类、别名和候选，支持带权重的画师串。未收录不能证明 NovelAI 不认识，已有画师和自定义写法应保留。',
       parameters: {
         type: 'object',
         properties: { tags: { type: 'array', items: { type: 'string' } } },
@@ -87,21 +88,19 @@ function fmtTag(tag: { display: string; category: number; count: number; zh?: st
   return `${tag.display} [${CATEGORY_LABEL[tag.category as 0] ?? tag.category}|${tag.count}${tag.zh ? '|' + tag.zh : ''}]`
 }
 
-const cleanTag = (raw: string) =>
-  raw
-    .trim()
-    .replace(/^artist:\s*/i, '')
-    .replace(/^(source|target|mutual)#\s*/i, '')
-    .replace(/^-?\d+(\.\d+)?::\s*|\s*::$/g, '')
-    .replace(/[{}[\]]/g, '')
-    .trim()
+function queryTokens(raw: string) {
+  return parsePrompt(raw).filter((token) => token.kind !== 'text' && token.core)
+}
 
 /** 批量输入超过单次上限时截断，并在结果里写明未处理的项 */
-function capped(items: string[], max: number): { items: string[]; note: string } {
+function capped<T extends string | { raw: string }>(
+  items: T[],
+  max: number,
+): { items: T[]; note: string } {
   if (items.length <= max) {
     return { items, note: '' }
   }
-  const rest = items.slice(max)
+  const rest = items.slice(max).map((entry) => (typeof entry === 'string' ? entry : entry.raw))
   return {
     items: items.slice(0, max),
     note: `\n\n（⚠ 共传入 ${items.length} 项，超过单次上限 ${max}，只处理了前 ${max} 项；未处理：${rest.join(', ')}。请分批再查）`,
@@ -141,8 +140,15 @@ export async function runTool(
     return (
       items
         .map((text) => {
-          const hits = text.trim()
-            ? tagStore.search({ query: text, categories: cats, limit: 8 })
+          const tokens = queryTokens(text)
+          const token = tokens.length === 1 ? tokens[0] : undefined
+          const query = token?.core ?? text.trim()
+          const hits = query
+            ? tagStore.search({
+                query,
+                categories: token?.prefix === 'artist:' ? [1] : cats,
+                limit: 8,
+              })
             : []
           const resolveValue = () => {
             if (hits.length) {
@@ -162,28 +168,45 @@ export async function runTool(
         .join('\n') + note
     )
   }
+  const tokens = input.flatMap(queryTokens)
+  if (!tokens.length) {
+    return '（没有可查询的标签，画面文字和空权重不作为标签检索）'
+  }
   if (name === 'validate_tags') {
-    const { items, note } = capped(input, 80)
+    const { items, note } = capped(tokens, 80)
     return (
       items
-        .map((raw) => {
-          const core = cleanTag(raw)
+        .map(({ raw, core, prefix }) => {
           const { tag, aliasOf } = tagStore.lookup(core)
+          if (prefix === 'artist:' && (tag ?? aliasOf)?.category !== 1) {
+            return '？' + raw + ' 本地画师词库未确认，保留原稿，不用同名普通词替换'
+          }
           if (tag) {
-            return `✓ ${raw}`
+            return '✓ ' + raw + ' [' + CATEGORY_LABEL[tag.category] + ']'
           }
           if (aliasOf) {
-            return `↪ ${raw} → 请改用 ${aliasOf.display}`
+            const note = aliasOf.category === 1 ? '（原画师别名可保留）' : ''
+            return '↪ ' + raw + ' → ' + fmtTag(aliasOf) + note
           }
           const sug = tagStore.suggest(core, 4)
-          return `✗ ${raw} 不存在${sug.length ? '，候选：' + sug.map((tag2) => tag2.display).join(' / ') : ''}`
+          return (
+            '？' +
+            raw +
+            ' 本地未收录' +
+            (sug.length
+              ? '，近似拼写仅供核对：' + sug.map((entry) => entry.display).join(' / ')
+              : '')
+          )
         })
         .join('\n') + note
     )
   }
   if (name === 'related_tags') {
-    const { items, note } = capped(input, 6)
-    const lookupResult = await relatedTags(items.map(cleanTag), signal)
+    const { items, note } = capped(tokens, 6)
+    const lookupResult = await relatedTags(
+      items.map((token) => token.core),
+      signal,
+    )
     for (const [n, v] of lookupResult.results) {
       if (v && !lookupResult.failed.includes(n)) {
         log.related.add(v.display)
@@ -193,8 +216,11 @@ export async function runTool(
     return formatRelatedTool(lookupResult) + note
   }
   if (name === 'tag_wiki') {
-    const { items, note } = capped(input, 8)
-    const lookupResult = await tagWiki(items.map(cleanTag), signal)
+    const { items, note } = capped(tokens, 8)
+    const lookupResult = await tagWiki(
+      items.map((token) => token.core),
+      signal,
+    )
     for (const [n, v] of lookupResult.results) {
       if (v) {
         log.wiki.add(n.replace(/_/g, ' '))

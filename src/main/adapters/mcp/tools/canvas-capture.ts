@@ -5,6 +5,7 @@ import type {
 import type { BrowserWindow, NativeImage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { visibleCanvasWindow } from '../../desktop/canvas-window'
 import type { McpTool } from '../types'
 
 export function canvasCaptureTool(
@@ -13,10 +14,7 @@ export function canvasCaptureTool(
 ): McpTool {
   let capturing = false
   function visibleCanvas() {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) {
-      throw new Error('画布窗口未显示，请先打开画布窗口')
-    }
+    const win = visibleCanvasWindow(getWindow())
     const rendererUrl = process.env.ELECTRON_RENDERER_URL
     const expected = rendererUrl
       ? new URL('canvas.html', rendererUrl)
@@ -32,7 +30,7 @@ export function canvasCaptureTool(
     name: 'ui_capture_infinite_canvas',
     title: '查看画布窗口',
     description:
-      '读取当前可见画布窗口的截图，包含画布节点、抽屉和对话。只读取应用自身的画布页面，不切换标签。',
+      '读取当前可见画布窗口的截图，包含画布节点、抽屉和对话。只读取应用自身的画布页面，不切换标签。visibility 须为 visible，窗口收起时不会自行拉起。',
     inputSchema: {
       type: 'object',
       properties: { max_edge: { type: 'integer', minimum: 512, maximum: 2560 } },
@@ -50,10 +48,11 @@ export function canvasCaptureTool(
       }
       const win = visibleCanvas()
       const frame = win.webContents.mainFrame
+      const throttled = win.webContents.getBackgroundThrottling()
       capturing = true
       let timer: ReturnType<typeof setTimeout> | undefined
-      const snapshot = async () => {
-        const { document } = await read({ offset: 0, limit: 1 }, signal)
+      const snapshot = async (awaitPaint = false) => {
+        const { document } = await read({ offset: 0, limit: 1, awaitPaint }, signal)
         if (!document) {
           throw new Error('画布已关闭')
         }
@@ -61,11 +60,16 @@ export function canvasCaptureTool(
           tabId: document.tabId,
           revision: document.revision,
           selectedId: document.selectedId,
+          camera: document.camera,
           chat: document.chat,
         }
       }
       try {
-        const before = await snapshot()
+        // 被其他窗口遮挡时，invalidate 可能重复交付旧合成帧。先恢复绘制并等 Vue 更新上屏。
+        if (throttled) {
+          win.webContents.setBackgroundThrottling(false)
+        }
+        const before = await snapshot(true)
         const screenshot = await Promise.race([
           new Promise<NativeImage>((resolve) => {
             let firstFrame = true
@@ -119,6 +123,9 @@ export function canvasCaptureTool(
       } finally {
         if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
           win.webContents.endFrameSubscription()
+          if (throttled) {
+            win.webContents.setBackgroundThrottling(true)
+          }
         }
         clearTimeout(timer)
         capturing = false

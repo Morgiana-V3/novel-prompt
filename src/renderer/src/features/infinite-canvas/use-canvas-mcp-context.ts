@@ -1,4 +1,5 @@
-import { onBeforeUnmount, onMounted, type Ref } from 'vue'
+import { canvasMaskPreviews } from './canvas-mask-preview'
+import { nextTick, onBeforeUnmount, onMounted, type Ref } from 'vue'
 import type {
   CanvasContextAttachment,
   CanvasContextDocument,
@@ -10,7 +11,7 @@ import type { CanvasAiAttachment } from '@shared/canvas-ai'
 import { canvasHistory } from './canvas-history'
 import { runningCards } from './operations'
 import { previewCanvasProposal } from './canvas-proposal-preview'
-import { hasCanvasChatDraft } from './canvas-ai-chat'
+import { hasCanvasChatDraft, uncompactedConversationMessages } from './canvas-ai-chat'
 import { buildCanvasAiSnapshot } from './canvas-ai-edits'
 import { reportError } from '../../shared/lib/notifications'
 
@@ -73,7 +74,9 @@ function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasConte
       .reverse()
       .find((entry) => entry.role === 'user')?.id,
     threadId: thread.id,
-    pending: thread.pending,
+    pending: thread.pending || !!thread.compacting,
+    compactedCount: thread.contextSummary?.compactedCount ?? 0,
+    uncompactedCount: uncompactedConversationMessages(thread).length,
     message: message && {
       id: message.id,
       role: message.role,
@@ -202,8 +205,31 @@ export function useCanvasMcpContext(
     if (!tab) {
       throw new Error('指定的画布标签已关闭，请重新读取标签列表')
     }
+    const document = readDocument(tab, query)
+    let maskPreviewPng: string | undefined
+    if (query.maskSize) {
+      const node = document.operations[0]
+      if (
+        !node ||
+        node.id !== query.nodeId ||
+        node.kind !== 'inpaint' ||
+        node.sourceId === null ||
+        !node.hasMask
+      ) {
+        throw new Error('请指定已连接底图且已绘制遮罩的局部重绘节点')
+      }
+      maskPreviewPng = canvasMaskPreviews(
+        tab.session,
+        [{ id: node.id, sourceId: node.sourceId }],
+        query.maskSize,
+      )[0]?.png
+      if (!maskPreviewPng) {
+        throw new Error('底图尺寸不可用，无法预览遮罩')
+      }
+    }
     return {
       open: true,
+      maskPreviewPng,
       activeTabId: activeId.value,
       tabs: tabs.value.map((item) => ({
         id: item.id,
@@ -212,14 +238,34 @@ export function useCanvasMcpContext(
         dirty: isCanvasProjectDirty(item),
         selectedId: item.session.selectedId,
       })),
-      document: readDocument(tab, query),
+      document,
     }
   }
 
   onMounted(() => {
-    stop = window.canvasApi.onContextRequest?.((query) => {
+    stop = window.canvasApi.onContextRequest?.(async (query) => {
       let reply: CanvasContextReply
       try {
+        if (query.awaitPaint) {
+          await nextTick()
+          // 等待抽屉实际展开，避开进场动画的半透明帧。无关的加载动画不应阻塞截图。
+          const panels = document.querySelectorAll(
+            '.canvas-ai-drawer-enter-active, .canvas-ai-drawer-leave-active, .canvas-drawer-enter-active, .canvas-drawer-leave-active',
+          )
+          const animations = Array.from(panels).flatMap((panel) => panel.getAnimations())
+          await Promise.allSettled(
+            animations
+              .filter(
+                (animation) =>
+                  animation.playState === 'running' &&
+                  Number.isFinite(animation.effect?.getComputedTiming().endTime),
+              )
+              .map((animation) => animation.finished),
+          )
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+          })
+        }
         reply = { context: read(query) }
       } catch (error) {
         reply = { error: error instanceof Error ? error.message : '无法读取画布' }

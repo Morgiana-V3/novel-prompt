@@ -1,3 +1,4 @@
+import { effectiveNoiseSchedule } from '../../../shared/generation/types'
 import type {
   NaiGenRequest,
   NaiGenResult,
@@ -85,11 +86,11 @@ export async function renderPage(
       }
       const effectiveParams = {
         ...params,
-        noiseSchedule:
-          selectedExecution.kind === 'inpaint' &&
-          (workspace.model === 'v5' || params.noiseSchedule === 'native')
-            ? ('karras' as const)
-            : params.noiseSchedule,
+        noiseSchedule: effectiveNoiseSchedule(
+          workspace.model,
+          params.noiseSchedule,
+          selectedExecution.kind === 'inpaint',
+        ),
       }
       const schemeKey = createHash('sha256')
         .update(

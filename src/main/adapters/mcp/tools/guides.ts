@@ -10,9 +10,9 @@ export const AGENT_GUIDE = `# NovelPrompt 提示词工作指南（给外部 agen
 
 ## 工作流
 1. 理解范围：区分用户已确定的内容、允许调整的部分和你想新增的建议。检查现有提示词时只修本次的问题。
-2. 拆概念后一次性 search_tags（角色、作品、画师用 category 限定；中文搜不到换英文）。近义词拿不准用 tag_wiki；涉及具体角色、画师用 related_tags。
+2. 先核对已有画师串。裸名、别名、疑似画师和共用权重的整组内容保留原文、顺序、空格及字段。新词先批量 validate_tags，缺失时用 search_tags（角色、作品、画师用 category 限定）。需要释义或统计时才查 tag_wiki、related_tags。
 3. 按 Skill 编排：Base、角色提示词、UC 分开；tag 表达不了的关系（数量、左右、谁对谁做什么）写成英文短句，句内不用逗号，以句号结尾。
-4. 用 analyze_prompt 传入完整内容和实际参数复查，逐条处理报告：修正，或向用户说明保留理由。改过的部分再查一次即可，不要为了零警告反复循环。
+4. 新写数值权重时在结束符前留空格，尤其是末尾为数字的画师或年份。区分手写稿与实际发送稿，避免重复追加预设。用 analyze_prompt 传入完整内容和实际参数复查，逐条处理报告：修正，或向用户说明保留理由。改过的部分再查一次即可，不要为了零警告反复循环。
 5. 交付前对照原要求：用户写明的内容都还在；被删掉或改写的原有内容要说明原文和理由；新增的画师、饰物、年龄体型、动作只作为可选建议。
 
 ## 交付格式
@@ -41,7 +41,7 @@ lowres, worst quality, bad quality, ...
 ## 工具参数要点
 - analyze_prompt / generate_image 的 version 只有 v4.5 / v5（Full 模型）；quality_tags 为布尔值（Standard 档）；uc_preset 为 heavy / light / human / none。Curated、Effort 等官网选项本工具没有提供，不要假称已设置。省略的参数会用软件默认值，说明结论时注明。
 - 角色 position 只支持 A1~E5 网格或 "0.3,0.5" 坐标，其他写法会被忽略。
-- read_image_prompt 读出的是实际发送的内容（已含质量词和 UC 预设）；角色位置正好在网格中心时返回网格，否则返回原坐标。
+- read_image_prompt 读出的是实际发送的内容（已含质量词和 UC 预设）。artistGroups 是需保留的原文组，weightWarnings 提示异常，sampling 非空时为图片归档的采样参数。配置同种子对照时也核对采样器、调度与 cfgRescale。角色位置正好在网格中心时返回网格，否则返回原坐标。
 - search_tags / validate_tags / related_tags / tag_wiki 单次上限分别为 20 / 80 / 6 / 8 项，超出部分不处理，返回末尾会列出未处理项。
 - 画面文字写成 \`Text: 文字\`，放在所在提示词的最末尾；source# / target# / mutual# 只写在角色提示词里；英文短句句内不用逗号。
 
@@ -51,11 +51,12 @@ lowres, worst quality, bad quality, ...
 - 按用户的要求增删改 Skill、调整启用与优先级；改完告诉用户改了什么。
 
 ## 内置 AI 结果的复核
-optimize_prompt / preview_prompt 调用内置 AI（用户配置的模型接口），消耗用户额度；用了也要复核结果：
+optimize_prompt / preview_prompt 使用应用当前 AI，未接管时会消耗配置接口额度；用了也要复核结果：
 - dropped：optimize 模式下被删掉且没有说明的原有内容；semantic 模式没有原提示词可比，为 null，需要你对照描述逐项核对。
 - fidelity：必须逐字保留却被改写的画面文字（Text: 块），不为空时把原文恢复后再交付。
-- verdict：converged 表示已达标、提示词原样返回，不要为了“有产出”再次调用优化；stabilized 列出程序为保持收敛而撤回的细微改写。
-- invalid 为空只代表 tag 都存在，不代表语义要求都保住了。
+- verdict 为 converged 时提示词按原稿保留，先看 warnings 与 stabilized 是否有被撤回的修改，不反复请求优化。
+- optimize_prompt、ui_run_creation_ai 和 ui_propose_creation_edit 默认保护画师串。按描述生成时，将要保留的画师串单独列为「画师串」加冒号和原文，protected_artists 列出优化保留的画师与疑似名字。只有用户明确要改画师时才可传 allow_artist_changes: true，仅对当次请求生效。不能用它绕过权重语法检查。
+- invalid 列出需核对的未收录词与别名，保留的画师串不在其中。空列表不能证明全部有效或语义完整。
 
 ## 生图（用户明确要求时）
 1. 先 nai_subscription 确认免费额度可用（Opus 会员、总像素 ≤ 1024×1024、步数 ≤ 28、V5 还要看免费额度）。

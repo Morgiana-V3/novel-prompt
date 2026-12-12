@@ -38,13 +38,11 @@ const normText = (text: string | undefined) => {
 
 function sameTexts(left: PromptTexts, right: PromptTexts): boolean {
   const characters = (texts: PromptTexts) =>
-    texts.characters
-      .filter((character) => character.prompt?.trim())
-      .map((character) => [
-        normText(character.prompt),
-        normText(character.negative),
-        (character.position ?? '').trim(),
-      ])
+    texts.characters.map((character) => [
+      normText(character.prompt),
+      normText(character.negative),
+      (character.position ?? '').trim(),
+    ])
   return (
     normText(left.positive) === normText(right.positive) &&
     normText(left.negative) === normText(right.negative) &&
@@ -68,20 +66,18 @@ function conceptKey(texts: PromptTexts, version: NaiVersion): string {
   return JSON.stringify([
     keys(texts.positive),
     keys(texts.negative),
-    texts.characters
-      .filter((character) => character.prompt?.trim())
-      .map((character) => [
-        keys(character.prompt),
-        keys(character.negative),
-        (character.position ?? '').trim(),
-      ]),
+    texts.characters.map((character) => [
+      keys(character.prompt),
+      keys(character.negative),
+      (character.position ?? '').trim(),
+    ]),
   ])
 }
 
 const inputTexts = (req: AiOptimizeRequest): PromptTexts => ({
   positive: req.prompt ?? '',
   negative: req.negative ?? '',
-  characters: (req.characters ?? []).filter((character) => character.prompt?.trim()),
+  characters: req.characters ?? [],
 })
 
 /** Exact text matters here: the receipt must not authorize edits to lettering. */
@@ -89,7 +85,8 @@ export function reviewKey(req: AiOptimizeRequest, texts: PromptTexts, context: s
   return createHash('sha256')
     .update(
       JSON.stringify([
-        'prompt-review-v1',
+        'prompt-review-v2',
+        req.allowArtistChanges === true,
         context,
         req.version,
         req.promptPresets ?? null,
@@ -125,6 +122,7 @@ export function adoptedPreviousRound(req: AiOptimizeRequest): boolean {
   const previous = req.previous
   if (
     !previous ||
+    req.allowArtistChanges === true ||
     req.mode !== 'optimize' ||
     typeof previous.positive !== 'string' ||
     !Array.isArray(previous.characters)
@@ -182,11 +180,32 @@ export function stabilizeResult(
     return { ...result, verdict: result.verdict ?? 'changes' }
   }
   const input = inputTexts(req)
+  // 删除没有实际差异的说明，避免“保留原文”等被当成可采纳的修改或收敛依据。
+  const charactersChanged = !sameTexts(input, { ...input, characters: result.characters })
+  result = {
+    ...result,
+    changes: result.changes.filter((change) => {
+      if (change.scope === 'positive' || change.scope === 'negative') {
+        return normText(input[change.scope]) !== normText(result[change.scope])
+      }
+      if (change.scope !== 'character') {
+        return true
+      }
+      const { characterIndex: index, characterField: field } = change
+      if (index === undefined || !field || input.characters.length !== result.characters.length) {
+        return charactersChanged
+      }
+      return (
+        normText(input.characters[index]?.[field]) !== normText(result.characters[index]?.[field])
+      )
+    }),
+  }
   const differs = !sameTexts(input, result)
   const verdictReason = result.verdictReason?.trim() ?? ''
   if (!differs) {
     return {
       ...result,
+      ...input,
       verdict: 'converged',
       verdictReason: verdictReason || '当前提示词没有需要修正的问题，保持原样。',
     }

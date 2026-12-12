@@ -23,6 +23,7 @@ import { imageState } from '../generation/public'
 import { activeTask, cancelTask } from '../../shared/state/tasks'
 import { usePageShortcuts } from '../../shared/lib/shortcuts'
 import { lockTabs, tabRef } from '../creation/public/session'
+import { creationTabs } from '../creation/public/navigation'
 import type { DesktopState, FrontendContext, FrontendRequest } from '@shared/contracts/desktop'
 
 const { navigate, isActive } = usePagePresentation()
@@ -36,6 +37,7 @@ const { navigate, isActive } = usePagePresentation()
  */
 const request = tabRef('ai.request', () => '')
 const fresh = tabRef('ai.fresh', () => false)
+const allowArtistChanges = tabRef('ai.allowArtistChanges', () => false)
 const requestExpanded = tabRef('ai.requestExpanded', () => false)
 function toggleRequest(event: Event) {
   if (mode.value === 'optimize') {
@@ -46,7 +48,10 @@ function toggleRequest(event: Event) {
 const hasPrompt = computed(
   () =>
     !!promptState.prompt.trim() ||
-    promptState.characters.some((character) => character.prompt.trim()),
+    !!promptState.negative.trim() ||
+    promptState.characters.some(
+      (character) => character.prompt.trim() || character.negative.trim(),
+    ),
 )
 const mode = computed<'optimize' | 'semantic'>(() =>
   hasPrompt.value && !fresh.value ? 'optimize' : 'semantic',
@@ -57,6 +62,9 @@ const steps = tabRef<string[]>('ai.steps', () => [])
 const result = tabRef<AiOptimizeResult | null>('ai.result', () => null)
 const resultSource = tabRef<'internal' | 'external'>('ai.resultSource', () => 'internal')
 const error = tabRef('ai.error', () => '')
+const reviewNotes = computed(() => [
+  ...new Set([...(result.value?.stabilized ?? []), ...(result.value?.warnings ?? [])]),
+])
 const task = computed(() => activeTask('optimize'))
 function cancelRun() {
   if (task.value) {
@@ -110,6 +118,7 @@ const stale = computed(() => partial.stale.value)
 
 watch(mode, () => {
   if (mode.value === 'semantic') {
+    allowArtistChanges.value = false
     requestExpanded.value = true
   }
   if (!running.value) {
@@ -199,10 +208,16 @@ const scopedProps = computed(() => {
 })
 
 async function run() {
+  await runOptimization()
+}
+async function runOptimization(front?: FrontendRequest) {
   if (running.value) {
     return
   }
-  if (!settingsState.settings?.apiKey) {
+  if (
+    !settingsState.settings ||
+    (!settingsState.settings.apiKey && settingsState.modelSession.mode === 'off')
+  ) {
     error.value = '请先在「设置」中填写 AI 服务的 API Key'
     return
   }
@@ -223,15 +238,19 @@ async function run() {
   adopted.value = false
   // 「按描述重新生成」时不带当前提示词，避免 AI 把旧内容当作要保留的部分
   const scratch = fresh.value && hasPrompt.value
+  const fromDescription = mode.value === 'semantic'
+  const editArtists =
+    mode.value === 'optimize' &&
+    (front ? front.allow_artist_changes === true : allowArtistChanges.value)
+  allowArtistChanges.value = false
   const characters = scratch
     ? []
-    : promptState.characters
-        .filter((character) => character.prompt.trim())
-        .map((character) => ({
-          prompt: character.prompt,
-          negative: character.negative,
-          position: character.position,
-        }))
+    : promptState.characters.map((character) => ({
+        ...(character.id && { id: character.id }),
+        prompt: character.prompt,
+        negative: character.negative,
+        position: character.position,
+      }))
   const base = scratch ? '' : promptState.prompt
   const negative = scratch ? '' : promptState.negative
   sent.value = { base, negative, characters }
@@ -239,25 +258,34 @@ async function run() {
   sentInstruction.value = request.value
   sentPresetKey.value = presetKey()
   try {
-    result.value = await window.api.optimize({
-      mode: mode.value,
-      prompt: base,
-      negative,
-      characters,
-      instruction: request.value,
-      ...(previous ? { previous } : {}),
-      version: settingsState.settings.naiVersion,
-      promptPresets: {
-        qualityTags: promptState.params.qualityTags,
-        qualityMode: promptState.params.qualityMode,
-        ucPreset: promptState.params.ucPreset,
+    result.value = await window.api.optimize(
+      {
+        mode: mode.value,
+        allowArtistChanges: editArtists,
+        prompt: base,
+        negative,
+        characters,
+        instruction: request.value,
+        ...(previous ? { previous } : {}),
+        version: settingsState.settings.naiVersion,
+        promptPresets: {
+          qualityTags: promptState.params.qualityTags,
+          qualityMode: promptState.params.qualityMode,
+          ucPreset: promptState.params.ucPreset,
+        },
       },
-    })
-    partial.reset(adoptionBase, {
-      base: result.value.positive,
-      negative: result.value.negative,
-      characters: result.value.characters,
-    })
+      front?.actionId,
+    )
+    partial.reset(
+      adoptionBase,
+      {
+        base: result.value.positive,
+        negative: result.value.negative,
+        characters: result.value.characters,
+      },
+      result.value.protectedArtists,
+      fromDescription,
+    )
   } catch (error2) {
     error.value = cleanErr(error2)
   } finally {
@@ -293,6 +321,9 @@ const cheerTitle = computed(() => {
   if (isAdopted.value) {
     return '已采用到当前提示词'
   }
+  if (result.value?.warnings?.length) {
+    return '有内容需要核对'
+  }
   if (converged.value && !review.value.length) {
     return '本轮无需修改'
   }
@@ -320,6 +351,7 @@ function desktopState(): NonNullable<DesktopState['creationAi']> {
       source: resultSource.value,
       instruction: request.value,
       fresh: fresh.value,
+      allowArtistChanges: allowArtistChanges.value,
       running: running.value,
       error: error.value,
       result: result.value,
@@ -347,6 +379,38 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
     }
     requestExpanded.value = true
     await context.step('已填写智能优化要求，尚未调用 AI')
+  } else if (input.action === 'creation-ai-run') {
+    if (activeTask('optimize')) {
+      throw new Error('请先完成当前优化或反推')
+    }
+    if (input.allow_artist_changes && mode.value !== 'optimize') {
+      throw new Error('按描述生成时无法放开旧稿的画师保护')
+    }
+    if (allowArtistChanges.value && !input.allow_artist_changes) {
+      throw new Error('页面已选择本次允许改画师，本轮未获授权，未执行')
+    }
+    const identity = () =>
+      JSON.stringify([
+        creationTabs.activeId,
+        promptState.prompt,
+        promptState.negative,
+        promptState.characters,
+        presetKey(),
+        request.value,
+        fresh.value,
+        allowArtistChanges.value,
+      ])
+    const before = identity()
+    const label = mode.value === 'optimize' ? '保留画师串，正在优化已有稿' : '正在按描述生成提示词'
+    await context.step(input.allow_artist_changes ? '本次允许修改画师，正在运行智能优化' : label)
+    if (identity() !== before || running.value || activeTask('optimize')) {
+      throw new Error('要求或当前草稿已变化，本次未执行')
+    }
+    await runOptimization(input)
+    if (error.value || !result.value) {
+      throw new Error(error.value || '智能优化没有返回可审阅的结果')
+    }
+    await context.step('优化结果已展示，等待审阅，尚未采纳')
   } else if (input.action === 'creation-ai-propose') {
     const proposal = input.creation_proposal
     if (!proposal) {
@@ -379,6 +443,7 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
       negative: proposal.draft.negative,
       characters: proposal.draft.characters,
       notes: proposal.summary,
+      protectedArtists: input.protectedArtists,
       changes: proposal.changes,
       invalid: [],
       dropped: null,
@@ -387,7 +452,7 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
       verdict: same ? 'converged' : 'changes',
       verdictReason: same ? '外部 Agent 本轮未提出提示词修改。' : undefined,
     }
-    partial.reset(before, proposal.draft)
+    partial.reset(before, proposal.draft, input.protectedArtists, mode.value === 'semantic')
   } else if (input.action === 'creation-ai-review') {
     if (!result.value) {
       throw new Error('当前标签没有智能优化结果')
@@ -440,6 +505,13 @@ defineExpose({ desktopState, frontendAction })
         >
           <summary class="request-summary">
             <span>{{ mode === 'optimize' ? '修改要求（可选）' : '画面描述' }}</span>
+            <span
+              v-if="mode === 'optimize'"
+              class="artist-mode"
+              :class="{ unlocked: allowArtistChanges }"
+            >
+              {{ allowArtistChanges ? '本次允许改画师' : '保留画师串' }}
+            </span>
           </summary>
           <div class="composer short">
             <textarea
@@ -448,6 +520,17 @@ defineExpose({ desktopState, frontendAction })
               :placeholder="mode === 'optimize' ? '输入修改要求（可选）' : '描述你想生成的画面'"
             ></textarea>
           </div>
+          <label
+            v-if="mode === 'optimize'"
+            class="fresh-toggle"
+          >
+            <input
+              v-model="allowArtistChanges"
+              type="checkbox"
+              :disabled="running"
+            />
+            <span>允许本次调整画师名、顺序和权重</span>
+          </label>
           <label
             v-if="hasPrompt"
             class="fresh-toggle"
@@ -584,31 +667,38 @@ defineExpose({ desktopState, frontendAction })
           v-if="resultSource === 'external'"
           class="muted"
         >
-          来源：外部 Agent。依据见建议说明；本次未调用内置 AI，未执行其自动校验流程。
+          来源为外部 Agent。本次已在本地核对权重，未调用内置 AI。
+        </p>
+        <p
+          v-if="result.protectedArtists?.length"
+          class="muted small artist-summary"
+        >
+          保留原有画师及疑似画师的写法和权重组 · {{ result.protectedArtists.join('、') }}
         </p>
 
         <div
-          v-if="converged || result.stabilized?.length"
+          v-if="converged || result.stabilized?.length || result.warnings?.length"
           class="verdict-card"
-          :class="{ converged }"
+          :class="{ converged: converged && !result.warnings?.length }"
           role="status"
         >
           <Icon
-            :name="converged ? 'check' : 'warn'"
+            :name="converged && !result.warnings?.length ? 'check' : 'warn'"
             :size="15"
           />
           <div>
-            <b>{{ converged ? '本轮未发现必要修改' : '部分改写未应用' }}</b>
+            <b v-if="result.warnings?.length">请核对以下提示</b>
+            <b v-else>{{ converged ? '本轮未发现必要修改' : '部分改写未应用' }}</b>
             <p v-if="result.verdictReason">{{ result.verdictReason }}</p>
             <p
-              v-for="note in result.stabilized ?? []"
+              v-for="note in reviewNotes"
               :key="note"
               class="muted"
             >
               {{ note }}
             </p>
             <p
-              v-if="converged"
+              v-if="converged && !result.warnings?.length"
               class="muted"
             >
               有新的画面目标或实际图片问题时再调整；无需为了继续优化而改写。
@@ -755,6 +845,19 @@ defineExpose({ desktopState, frontendAction })
 </template>
 
 <style scoped>
+.artist-mode {
+  margin-left: auto;
+  color: var(--ok);
+}
+
+.artist-mode.unlocked {
+  color: var(--alias);
+}
+
+.artist-summary {
+  overflow-wrap: anywhere;
+}
+
 .compact-review-heading {
   padding: 0;
   border: 0;

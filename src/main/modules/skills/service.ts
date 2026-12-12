@@ -11,7 +11,7 @@ import type {
 } from '../../../shared/skills/types'
 import { getSettings, saveSettings } from '../settings/service'
 import { DEFAULT_CONFIG, type SkillFeature } from './catalog'
-import { bundledSkillPath } from './paths'
+import { bundledSkillPath, bundledUserSkillPath } from './paths'
 import { readPackage, writePackage } from './package-files'
 import { parseFrontmatter, serialize, asScope, asModel } from './metadata'
 import {
@@ -295,11 +295,12 @@ export function composeSkills(
   version: NaiVersion,
   explicitSkillIds?: string[],
 ) {
-  const active = activeSkills(feature, version)
-  if (explicitSkillIds === undefined) {
-    return composeSkillDocuments(feature, version, active, coreText())
-  }
+  const { merged, explicitSkills } = requestedSkills(feature, version, explicitSkillIds ?? [])
+  return { ...composeSkillDocuments(feature, version, merged, coreText()), explicitSkills }
+}
 
+function requestedSkills(feature: SkillFeature, version: NaiVersion, explicitSkillIds: string[]) {
+  const active = activeSkills(feature, version)
   const explicitSkills = Array.from(new Set(explicitSkillIds), getSkill).filter(
     (skill) => skill !== null,
   )
@@ -311,7 +312,66 @@ export function composeSkills(
       includedIds.add(skill.id)
     }
   }
-  return { ...composeSkillDocuments(feature, version, merged, coreText()), explicitSkills }
+  return { merged, explicitSkills }
+}
+
+// 仅匹配仍与安装模板完全相同的漫画篇。用户改写、显式点选、常规目录和文件均保持原文。
+function deferMangaExamples(skill: SkillDoc): SkillDoc {
+  if (skill.builtin || skill.name !== '黑白日式漫画' || skill.resources?.length) {
+    return skill
+  }
+  try {
+    const template = parseFrontmatter(
+      readFileSync(bundledUserSkillPath('nai-manga-prompt-design'), 'utf8'),
+    )
+    if (
+      skill.content !== template.body ||
+      skill.description !== template.meta.description ||
+      skill.scope !== template.meta.scope ||
+      skill.model !== template.meta.model
+    ) {
+      return skill
+    }
+  } catch {
+    return skill
+  }
+  const content =
+    '# 黑白日式漫画\n\n仅在本轮涉及黑白漫画、漫画风单幅、多格分镜或相关评估时，先读取本轮冻结的漫画全文。其他任务不套用漫画画法、题材或画师示例。'
+  return {
+    ...skill,
+    content,
+    chars: content.length,
+    resourceCount: 1,
+    resources: [{ path: 'references/manga.md', kind: 'markdown', content: skill.content }],
+  }
+}
+
+/** 只为支持 read_skill_reference 的创作模型整理首轮正文。完整入口仍随任务冻结。 */
+export function composeTaskSkills(
+  feature: SkillFeature,
+  version: NaiVersion,
+  focus: string[],
+  explicitSkillIds: string[] = [],
+) {
+  const { merged, explicitSkills } = requestedSkills(feature, version, explicitSkillIds)
+  const manga =
+    /漫画|分镜|条漫|漫格|网点|对白框|气泡|マンガ|まんが|\b(?:manga|comic|comics|monochrome|greyscale|grayscale|screentone|panels?|yonkoma)\b|speech[ _]bubble|comic[ _]strip|4koma/i
+  // 聊天里经常粘贴完整配方，负面里的 screentone 等排除词不能触发漫画示例。
+  const useFullText = focus.some((text) => {
+    const intent = text
+      .replace(/"(?:negative|negative_prompt|undesired_content|uc)"\s*:\s*"(?:\\.|[^"\\])*"/gi, '')
+      .replace(
+        /^[ \t]*(?:negative(?: prompt)?|undesired content|uc|负面(?:提示词)?|反向提示词)[ \t]*[:：].*$/gim,
+        '',
+      )
+    return manga.test(intent.replaceAll('_', ' '))
+  })
+  const entries = useFullText
+    ? merged
+    : merged.map((skill) =>
+        explicitSkillIds.includes(skill.id) ? skill : deferMangaExamples(skill),
+      )
+  return { ...composeSkillDocuments(feature, version, entries, coreText()), explicitSkills }
 }
 
 export { userSkillDir } from './paths'

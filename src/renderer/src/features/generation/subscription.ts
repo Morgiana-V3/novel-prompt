@@ -1,7 +1,8 @@
-import { reactive } from 'vue'
-import type { NaiSubscription } from '@shared/generation/types'
+import { computed, onBeforeUnmount, onMounted, reactive, shallowReadonly, watch } from 'vue'
+import type { NaiAccountReading, NaiSubscription } from '@shared/generation/types'
 import { settingsState } from '../settings/state'
 import { cleanErr } from '../../shared/lib/format'
+import { reportError } from '../../shared/lib/notifications'
 
 export const subscriptionState = reactive({
   subscription: null as NaiSubscription | null,
@@ -9,6 +10,52 @@ export const subscriptionState = reactive({
   error: '',
   updatedAt: 0,
 })
+
+let lastQuery = 0
+function acceptReading({ queryId, observedAt, ...subscription }: NaiAccountReading) {
+  if (!settingsState.settings?.naiToken?.trim() || queryId <= lastQuery) {
+    return
+  }
+  lastQuery = queryId
+  Object.assign(subscriptionState, { subscription, updatedAt: observedAt, error: '' })
+}
+
+/** 主界面和画布共享查询语义；每个窗口只注册一个只读事件监听器。 */
+export function useAccountDisplay() {
+  const stop = window.api.onNaiAccountRead(acceptReading)
+  function refreshIfStale() {
+    if (Date.now() - subscriptionState.updatedAt > 60_000) {
+      refreshSubscription().catch(reportError)
+    }
+  }
+  watch(
+    () => settingsState.settings?.naiToken,
+    () => {
+      resetSubscription()
+      refreshSubscription().catch(reportError)
+    },
+    { immediate: true, flush: 'sync' },
+  )
+  onMounted(() => window.addEventListener('focus', refreshIfStale))
+  onBeforeUnmount(() => {
+    stop()
+    window.removeEventListener('focus', refreshIfStale)
+  })
+  const balance = computed(() => {
+    const account = subscriptionState.subscription
+    if (!account || (account.anlasFixed === undefined && account.anlasPurchased === undefined)) {
+      return null
+    }
+    return (account.anlasFixed ?? 0) + (account.anlasPurchased ?? 0)
+  })
+  const lastUpdate = computed(() =>
+    subscriptionState.updatedAt
+      ? '最近查询 ' +
+        new Date(subscriptionState.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })
+      : '',
+  )
+  return { state: shallowReadonly(subscriptionState), balance, lastUpdate }
+}
 
 let revision = 0
 let pending: Promise<void> | null = null
@@ -32,17 +79,21 @@ export function refreshSubscription(afterGeneration = false): Promise<void> {
     return pending
   }
   const requestRevision = ++revision
+  const priorReading = lastQuery
   subscriptionState.loading = true
   subscriptionState.error = ''
   pending = (async () => {
     try {
-      const subscription = await window.api.naiSubscription()
+      const reading = await window.api.naiSubscription()
       if (requestRevision === revision && token === settingsState.settings?.naiToken?.trim()) {
-        subscriptionState.subscription = subscription
-        subscriptionState.updatedAt = Date.now()
+        acceptReading(reading)
       }
     } catch (error) {
-      if (requestRevision === revision && token === settingsState.settings?.naiToken?.trim()) {
+      if (
+        requestRevision === revision &&
+        priorReading === lastQuery &&
+        token === settingsState.settings?.naiToken?.trim()
+      ) {
         subscriptionState.error = cleanErr(error)
       }
     } finally {

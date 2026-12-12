@@ -1,4 +1,5 @@
 import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '../../../shared/canvas-project'
+import { CANVAS_VISIBILITY } from '../../../shared/contracts/canvas-context'
 import { RESULT_SCHEMA } from './contract'
 import type { Schema } from './schema'
 import { pageExecutionObservationSchema, pageMessageEventSchema } from './workspace-event-schema'
@@ -7,6 +8,7 @@ const str = { type: 'string' }
 const num = { type: 'number' }
 const int = { type: 'integer' }
 const bool = { type: 'boolean' }
+const visibility = { type: 'string', enum: [...CANVAS_VISIBILITY] }
 const objectSchema = { type: 'object' }
 const nullable = (schema: Schema) => ({ anyOf: [schema, { type: 'null' }] })
 const array = (items: Schema = objectSchema) => ({ type: 'array', items })
@@ -95,13 +97,27 @@ const desktop = shape({
   creationConfig: shape({ params: objectSchema, img2img: nullable(img2imgConfig) }),
   model: str,
   image: nullable(image),
+  workspaceCreation: shape(
+    {
+      title: str,
+      source: { type: 'string', enum: ['blank', 'current', 'image'] },
+      imageName: str,
+      busy: bool,
+      canResume: bool,
+      error: str,
+    },
+    ['title', 'source', 'busy', 'canResume'],
+  ),
   workspace: nullable(desktopWorkspace),
   blockers: strings,
   frontend: nullable(objectSchema),
 })
 // frontend is optional before the first visible action; creationTabs is absent on older hosts.
 desktop.required = desktop.required.filter(
-  (text: string) => !['frontend', 'creationTabs', 'creationAi', 'creationConfig'].includes(text),
+  (text: string) =>
+    !['frontend', 'creationTabs', 'creationAi', 'creationConfig', 'workspaceCreation'].includes(
+      text,
+    ),
 )
 const workspace = shape(
   {
@@ -259,7 +275,35 @@ const canvasAttachments = array(
   shape({ kind: str, label: str, imageName: str, textLength: int, text: str }, ['kind', 'label']),
 )
 const scoredTag = shape({ name: str, score: num })
+const modelState = shape({
+  mode: { enum: ['off', 'active', 'paused'] },
+  revision: int,
+  pending: int,
+})
+const round = shape({
+  requestId: str,
+  traceId: str,
+  taskId: nullable(str),
+  task: str,
+  format: { enum: ['text', 'json_object'] },
+  createdAt: int,
+  messageCount: int,
+  round: int,
+  images: int,
+  length: int,
+  deadline: int,
+  tools: strings,
+})
 const namedSchemas: Record<string, Schema> = {
+  set_ai_session: shape({ state: modelState }),
+  read_ai_request: {
+    anyOf: [
+      shape({ state: modelState, requests: array(round), history: array(round) }),
+      shape({ request: round, data: str, offset: int, nextOffset: nullable(int) }),
+      shape({ request: round, imageIndex: int }),
+    ],
+  },
+  answer_ai_request: shape({ requestId: str, traceId: str, round: int, delivered: bool }),
   get_workspace: workspace,
   get_workspace_context: context,
   ui_infinite_canvas: shape(
@@ -285,6 +329,7 @@ const namedSchemas: Record<string, Schema> = {
   ),
   get_infinite_canvas_context: shape({
     open: bool,
+    visibility,
     activeTabId: nullable(str),
     tabs: array(
       shape({ id: str, title: str, revision: int, dirty: bool, selectedId: nullable(int) }),
@@ -313,6 +358,8 @@ const namedSchemas: Record<string, Schema> = {
               open: bool,
               hasDraft: bool,
               threadId: str,
+              compactedCount: int,
+              uncompactedCount: int,
               draftReferences: array(shape({ id: int, outputId: str, sourceId: int }, ['id'])),
               draftAttachments: canvasAttachments,
               latestUserMessageId: str,
@@ -342,7 +389,7 @@ const namedSchemas: Record<string, Schema> = {
                 ['id', 'role', 'text'],
               ),
             },
-            ['open', 'hasDraft', 'threadId', 'pending'],
+            ['open', 'hasDraft', 'threadId', 'pending', 'compactedCount', 'uncompactedCount'],
           ),
         },
         [
@@ -375,6 +422,7 @@ const namedSchemas: Record<string, Schema> = {
       capabilities: shape({ ai: objectSchema, generation: objectSchema, canAutoWakeAgent: bool }),
       visible: bool,
       infiniteCanvasOpen: bool,
+      infiniteCanvasVisibility: visibility,
       version: str,
       hostPid: int,
       runtime: objectSchema,
@@ -465,8 +513,28 @@ const namedSchemas: Record<string, Schema> = {
   ),
   read_image: shape({ original: dimensions, displayed: dimensions }),
   read_image_prompt: shape(
-    { ...draft.properties, width: num, height: num, sourceKind: nullable(str) },
-    draft.required,
+    {
+      ...draft.properties,
+      width: num,
+      height: num,
+      sourceKind: nullable(str),
+      artistGroups: array(shape({ field: str, section: int, original: str })),
+      weightWarnings: strings,
+      sampling: nullable(
+        shape({
+          version: str,
+          seed: nullable(int),
+          width: int,
+          height: int,
+          steps: int,
+          sampler: str,
+          noiseSchedule: str,
+          guidance: num,
+          cfgRescale: num,
+        }),
+      ),
+    },
+    [...draft.required, 'artistGroups', 'weightWarnings', 'sampling'],
   ),
   list_favorites: shape({ items: array(favoriteSummary), total: int, tags: strings }),
   get_favorite: shape(
@@ -527,7 +595,12 @@ const namedSchemas: Record<string, Schema> = {
     coverage: num,
     bounds: objectSchema,
   }),
-  nai_subscription: shape({ subscription: objectSchema, freeCheckForDefaults: objectSchema }),
+  nai_subscription: shape({
+    subscription: objectSchema,
+    freeCheckForDefaults: objectSchema,
+    observedAt: int,
+    queryId: int,
+  }),
   agent_guide: guide,
   inpaint_guide: report,
   prompt_guide: {
@@ -559,6 +632,8 @@ const namedSchemas: Record<string, Schema> = {
       verdict: { type: 'string', enum: ['converged', 'changes'] },
       verdict_reason: str,
       stabilized: strings,
+      protected_artists: strings,
+      warnings: strings,
     },
     [
       'positive',
@@ -571,6 +646,10 @@ const namedSchemas: Record<string, Schema> = {
       'fidelity',
     ],
   ),
+  preview_tag_translations: shape({
+    items: array(shape({ name: str, category: int, current: str, suggested: str })),
+    skipped: strings,
+  }),
   preview_prompt: shape({
     summary: str,
     confidence: str,
@@ -590,7 +669,7 @@ const namedSchemas: Record<string, Schema> = {
   }),
   plan_inpaint: shape({
     plans: array(shape({ id: str, summary: str, warning: str, changes: array(objectSchema) })),
-    mode: { enum: ['vision'] },
+    mode: { enum: ['vision', 'text'] },
     skills: strings,
     original: draft,
   }),

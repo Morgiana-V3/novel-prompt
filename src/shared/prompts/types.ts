@@ -28,6 +28,8 @@ export interface PromptToken {
 
 export interface AnalyzedToken extends PromptToken {
   status: TokenStatus
+  /** 标记原文里的画师、待确认的名字，以及与其共用权重的词。 */
+  artistRole?: 'explicit' | 'catalog' | 'possible' | 'shared'
   tag?: TagInfo
   /** 别名指向的标准 tag */
   aliasOf?: TagInfo
@@ -37,6 +39,7 @@ export interface AnalyzedToken extends PromptToken {
 
 export interface AnalysisResult {
   tokens: AnalyzedToken[]
+  weightWarnings?: string[]
   stats: {
     total: number
     valid: number
@@ -48,6 +51,8 @@ export interface AnalysisResult {
 }
 
 export interface AiOptimizeRequest {
+  /** 只影响本轮已有稿的画师修改。缺省保留原串，模型不能自行授权。 */
+  allowArtistChanges?: boolean
   /** 图片反推专用：只接受 PNG/JPEG/WebP data URL，必须实际识图，不能降级为纯文本。 */
   referenceImage?: string
   /** 未传入时不假定预设状态，兼容既有外部调用。 */
@@ -124,6 +129,8 @@ export interface EvidenceInfo {
 }
 
 export interface AiOptimizeResult {
+  /** 本轮保留的原始画师词，供审阅和局部采纳复核。 */
+  protectedArtists?: string[]
   /** 未修复的结构问题；调用方应展示并阻止无效位置被静默忽略。 */
   warnings?: string[]
   /** 绑定最终稿、需求、模型/预设、Skill 和证据的复查指纹。 */
@@ -137,7 +144,7 @@ export interface AiOptimizeResult {
   notes: string
   /** 逐条修改与建议（带依据） */
   changes: AiChange[]
-  /** 本地校验仍不存在的 tag */
+  /** 本地未确认的普通 tag 或别名 */
   invalid: string[]
   /** 原提示词里有、结果里被删掉且 changes 没有说明的内容（semantic 模式没有原提示词可比，为 null） */
   dropped: string[] | null
@@ -265,6 +272,8 @@ export interface AiInpaintRequest {
 }
 
 export interface InpaintChange {
+  /** 画师串有变化，只有手动勾选才采纳该字段。 */
+  requiresArtistReview?: boolean
   field: 'base' | 'negative' | 'character' | 'characterNegative'
   characterIndex?: number
   before: string
@@ -281,6 +290,6 @@ export interface InpaintPlan {
 
 export interface AiInpaintResult {
   plans: InpaintPlan[]
-  mode: 'vision'
+  mode: 'vision' | 'text'
   skills: string[]
 }

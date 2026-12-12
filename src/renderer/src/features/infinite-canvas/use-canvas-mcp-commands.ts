@@ -13,12 +13,14 @@ const stepLabels = {
   open_window: '打开画布窗口',
   close_window: '保留所有标签并关闭画布',
   fit_all: '定位所有元素',
+  set_camera: '调整画布视角',
   new_tab: '新建画布',
   undo: '撤销画布编辑',
   redo: '重做画布编辑',
   switch_tab: '切换画布标签',
   place_image: '放置图库图片',
   extract_output: '提取节点结果',
+  add_mask_strokes: '追加局部重绘遮罩',
   select_node: '定位画布元素',
   nudge_node: '微调画布元素',
   add_ai_reference: '添加节点到 AI 对话',
@@ -26,6 +28,7 @@ const stepLabels = {
   propose_edit: '向画布提交方案',
   apply_proposal: '应用画布方案',
   ask_ai: '询问画布 AI',
+  compact_ai: '整理画布较早的对话',
   run_operation: '执行画布节点',
 }
 
@@ -42,10 +45,14 @@ export function useCanvasMcpCommands(
 
   function assertVisible(
     tab: CanvasProjectTab,
-    revision: number,
+    revision: { document: number } | { content: number },
     kind: CanvasCommandRequest['action']['kind'],
   ) {
-    if (activeId.value !== tab.id || tab.revision !== revision) {
+    const changed =
+      'content' in revision
+        ? tab.contentRevision !== revision.content
+        : tab.revision !== revision.document
+    if (activeId.value !== tab.id || !tabs.value.includes(tab) || changed) {
       throw new Error('活动画布或文档版本已改变，请重新读取上下文')
     }
     if (
@@ -68,7 +75,9 @@ export function useCanvasMcpCommands(
     if (!tab) {
       throw new Error('目标标签已关闭，请重新读取画布')
     }
-    const revision = request.expectedRevision ?? tab.revision
+    const revision = { document: request.expectedRevision ?? tab.revision }
+    // 入口仍精确校验客户端看到的版本。展示操作期间仅平移或缩放不会改变已锁定的卡片内容。
+    const content = { content: tab.contentRevision }
     const originallySelected = tab.session.selectedId
     const conversationId = tab.chat.activeId
     const action = request.action
@@ -80,7 +89,12 @@ export function useCanvasMcpCommands(
         await new Promise<void>((resolve) => setTimeout(resolve, request.stepDelayMs))
       }
       await window.canvasApi.checkCanvasCommand(request.requestId)
-      assertVisible(tab, revision, action.kind)
+      const pinned =
+        action.kind === 'run_operation' ||
+        action.kind === 'ask_ai' ||
+        action.kind === 'propose_edit' ||
+        action.kind === 'apply_proposal'
+      assertVisible(tab, pinned ? content : revision, action.kind)
       if (originallySelected !== tab.session.selectedId || conversationId !== tab.chat.activeId) {
         throw new Error('用户已切换选择或对话，请重新读取画布')
       }

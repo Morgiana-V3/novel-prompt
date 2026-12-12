@@ -10,7 +10,7 @@ import { cleanErr } from '../../shared/lib/format'
 import { toast } from '../../shared/lib/notifications'
 import { shellState } from '../../shared/state/shell'
 import Icon from '../../shared/ui/Icon.vue'
-import { selectAiProfile, settingsState } from './state'
+import { selectAiProfile, settingsState, sessionModelLabel } from './state'
 
 const props = defineProps<{
   disabled?: boolean
@@ -105,7 +105,16 @@ function openSettings() {
 </script>
 
 <template>
+  <span
+    v-if="sessionModelLabel()"
+    class="ai-model-picker-trigger"
+    :class="{ compact }"
+    :title="sessionModelLabel()"
+  >
+    <span class="amp-label">{{ sessionModelLabel() }}</span>
+  </span>
   <button
+    v-else
     ref="trigger"
     type="button"
     class="ai-model-picker-trigger"

@@ -59,7 +59,10 @@ async function run() {
   if (running.value) {
     return
   }
-  if (!settingsState.settings?.apiKey) {
+  if (
+    !settingsState.settings ||
+    (!settingsState.settings.apiKey && settingsState.modelSession.mode === 'off')
+  ) {
     error.value = '请先在「应用设置 → AI 服务 → 模型接口」中填写 API Key'
     return
   }

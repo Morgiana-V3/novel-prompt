@@ -12,6 +12,7 @@ import type { NaiVersion } from '../../../shared/generation/types'
 import type { AiPreviewRequest, AnalyzedToken, PreviewIssue } from '../../../shared/prompts/types'
 import { CATEGORY_LABEL } from '../../../shared/tags/types'
 import { analyzePrompt } from './analyzer'
+import { interactionIssues } from '../../../shared/prompts/interactions'
 import { gatherEvidence } from './evidence'
 const WEAK_COUNT = 50
 const HEAVY_WEIGHT = 1.6
@@ -20,6 +21,11 @@ const fmtW = (width: number) => String(Number(width.toFixed(2)))
 function tokenLine(analyzedToken: AnalyzedToken, i: number): string {
   const text = Math.abs(analyzedToken.weight - 1) > 0.001 ? ` ×${fmtW(analyzedToken.weight)}` : ''
   const pre = analyzedToken.prefix ?? ''
+  if (analyzedToken.artistRole && analyzedToken.artistRole !== 'shared') {
+    const tag = analyzedToken.tag ?? analyzedToken.aliasOf
+    const details = tag?.category === 1 ? '画师|' + tag.count : '画师或疑似画师，本地未确认'
+    return i + '. ' + analyzedToken.raw + text + ' [' + details + '，保留原串及分组]'
+  }
   if (analyzedToken.status === 'valid') {
     const tag = analyzedToken.tag!
     const nai = tag.category === 100
@@ -34,7 +40,7 @@ function tokenLine(analyzedToken: AnalyzedToken, i: number): string {
     return `${i}. ${pre}${analyzedToken.core}${text} [非标准写法，标准为 ${tag.display}${tag.zh ? '|' + tag.zh : ''}，识别可能偏弱]`
   }
   if (analyzedToken.status === 'unknown') {
-    return `${i}. ${pre}${analyzedToken.core}${text} [✗ 库中不存在，模型可能忽略或按字面理解]`
+    return `${i}. ${pre}${analyzedToken.core}${text} [本地未收录，无法据此判断生成效果]`
   }
   if (analyzedToken.status === 'natural') {
     return `${i}. 「${analyzedToken.core}」${text} [自然语言]`
@@ -47,13 +53,16 @@ interface Section {
   text: string
   tokens: AnalyzedToken[]
   negative: boolean
+  weightWarnings: string[]
 }
 
 function section(label: string, text: string, negative: boolean, version: NaiVersion): Section {
+  const analysis = analyzePrompt(text, version)
   return {
     label,
     text: text.trim(),
-    tokens: text.trim() ? analyzePrompt(text, version).tokens : [],
+    tokens: analysis.tokens,
+    weightWarnings: analysis.weightWarnings ?? [],
     negative,
   }
 }
@@ -76,13 +85,17 @@ function collectIssues(sections: Section[], presetTokens: AnalyzedToken[]): Prev
     basis: PreviewIssue['basis'] = 'rule',
   ) => issues.push({ kind, where, text, basis })
   for (const section2 of sections) {
+    for (const warning of new Set(section2.weightWarnings)) {
+      add('weight', section2.label, warning)
+    }
     for (const analyzedToken of section2.tokens) {
       const raw = `${analyzedToken.prefix ?? ''}${analyzedToken.core}`
-      if (analyzedToken.status === 'unknown') {
-        add('unknown', section2.label, `${raw} 在库中不存在`)
-      } else if (analyzedToken.status === 'alias') {
+      if (!analyzedToken.artistRole && analyzedToken.status === 'unknown') {
+        add('unknown', section2.label, `${raw} 本地未收录，不能据此判定无效`)
+      } else if (!analyzedToken.artistRole && analyzedToken.status === 'alias') {
         add('alias', section2.label, `${raw} 是别名，标准写法 ${analyzedToken.aliasOf!.display}`)
       } else if (
+        !analyzedToken.artistRole &&
         analyzedToken.status === 'valid' &&
         analyzedToken.tag!.category !== 100 &&
         analyzedToken.tag!.count < WEAK_COUNT
@@ -94,7 +107,7 @@ function collectIssues(sections: Section[], presetTokens: AnalyzedToken[]): Prev
           'data',
         )
       }
-      if (analyzedToken.warning) {
+      if (analyzedToken.warning && !analyzedToken.artistRole) {
         add('warn', section2.label, `${raw}：${analyzedToken.warning}`)
       }
       if (section2.negative && analyzedToken.weight < 0) {
@@ -345,61 +358,7 @@ function structureIssues(req: AiPreviewRequest, sections: Section[]): PreviewIss
     })
   }
 
-  for (const analyzedToken2 of main?.tokens ?? []) {
-    if (analyzedToken2.kind === 'action') {
-      out.push({
-        kind: 'warn',
-        where: '主提示词',
-        basis: 'doc',
-        text: `${analyzedToken2.prefix}${analyzedToken2.core} 写在主提示词里：source# / target# / mutual# 只在角色提示词中使用（NovelAI 官方语法）`,
-      })
-    }
-  }
-
-  const roles = new Map<string, { source: number[]; target: number[]; mutual: number[] }>()
-  sections.forEach((section2) => {
-    const match = /^角色 (\d+)$/.exec(section2.label)
-    if (!match) {
-      return
-    }
-    for (const analyzedToken3 of section2.tokens) {
-      if (analyzedToken3.kind !== 'action') {
-        continue
-      }
-      const key = analyzedToken3.core.trim().toLowerCase()
-      const interactionRoles = roles.get(key) ?? { source: [], target: [], mutual: [] }
-      interactionRoles[
-        analyzedToken3.prefix!.replace('#', '') as 'source' | 'target' | 'mutual'
-      ].push(Number(match[1]))
-      roles.set(key, interactionRoles)
-    }
-  })
-  for (const [act, r] of roles) {
-    if (r.source.length && !r.target.length) {
-      out.push({
-        kind: 'warn',
-        where: `角色 ${r.source.join('、')}`,
-        basis: 'doc',
-        text: `写了 source#${act}，但没有角色写 target#${act}，被动方不明确`,
-      })
-    }
-    if (r.target.length && !r.source.length) {
-      out.push({
-        kind: 'warn',
-        where: `角色 ${r.target.join('、')}`,
-        basis: 'doc',
-        text: `写了 target#${act}，但没有角色写 source#${act}，主动方不明确`,
-      })
-    }
-    if (r.mutual.length === 1) {
-      out.push({
-        kind: 'warn',
-        where: `角色 ${r.mutual[0]}`,
-        basis: 'doc',
-        text: `mutual#${act} 只写在一个角色里，对等互动需要双方都写`,
-      })
-    }
-  }
+  out.push(...interactionIssues(req.base, req.characters))
 
   for (const [label, v] of [
     ['宽', req.params.width],
@@ -504,7 +463,7 @@ export function userPrompt(
     `请推测下面这套 NovelAI 提示词实际会画出的画面。`,
     ...reportBlocks(req, sections, issues, evidenceBlock),
     !req.forecastOnly && req.expectation.trim()
-      ? `## 作者想要的效果\n${req.expectation.trim()}\n请对比推测结果，在 gap 中说明差距，在 suggestions 中给出具体到 tag 的修改建议。`
+      ? `## 作者想要的效果\n${req.expectation.trim()}\n请在 gap 中对比预期与文本依据。用户只要求评估、无明确差距或缺少证据时 suggestions 留空，其他情况只给与差距直接相关的建议。`
       : '',
   ]
   return lines.filter(Boolean).join('\n\n')
@@ -539,7 +498,9 @@ export async function localReview(
   const tagCount = sections
     .filter((section2) => !section2.negative)
     .reduce((numericValue, section2) => numericValue + section2.tokens.length, 0)
-  const ev = await gatherEvidence(sections, onStep, signal)
+  const analyzeStyle =
+    !req.forecastOnly && /画风|画师|风格|\b(?:artist|style)\b/i.test(req.expectation)
+  const ev = await gatherEvidence(sections, onStep, signal, analyzeStyle)
   issues.push(...ev.issues)
   return { sections, issues, tagCount, ev }
 }

@@ -55,7 +55,7 @@ export function useInpaintAnalysis(host: AnalysisHost) {
       analysisInfo.value = response
       for (const region of annotated) {
         region.plan = response.plans.find((plan) => plan.id === region.id) ?? null
-        region.checked = region.plan?.changes.map(() => true) ?? []
+        region.checked = region.plan?.changes.map((change) => !change.requiresArtistReview) ?? []
         region.accepted = null
       }
       host.showSuggestions()

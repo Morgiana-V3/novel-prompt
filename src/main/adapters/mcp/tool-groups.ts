@@ -6,7 +6,7 @@ export const TOOL_GROUPS = {
   workspace: '后台工作台、需求、版本与区域管理',
   frontend: '窗口操作与前台工作台',
   images: '图库、生图、局部重绘、收藏与图片反推',
-  ai: '委托软件内置 AI',
+  ai: '应用 AI 和当前 Agent 的模型接管',
   skills: '读取和管理提示词规则',
 } as const
 export type ToolGroup = keyof typeof TOOL_GROUPS
@@ -37,7 +37,15 @@ const CORE = new Set([
   'get_operation',
 ])
 const TAGS = new Set(['search_tags', 'validate_tags', 'related_tags', 'tag_wiki', 'analyze_prompt'])
-const AI = new Set(['optimize_prompt', 'preview_prompt', 'plan_inpaint'])
+const AI = new Set([
+  'optimize_prompt',
+  'preview_prompt',
+  'preview_tag_translations',
+  'plan_inpaint',
+  'set_ai_session',
+  'read_ai_request',
+  'answer_ai_request',
+])
 export function toolGroup(name: string): ToolGroup {
   if (CORE.has(name)) {
     return 'core'

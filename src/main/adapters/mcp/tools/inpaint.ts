@@ -1,3 +1,5 @@
+import { modelAvailable } from '../../../modules/prompts/agent-model'
+import { MAX_CHARACTERS } from '../../../../shared/generation/presets'
 import { readImageFile } from '../file-access'
 import { createPreviewDirectory, previewRoot, readPreview } from '../inpaint-previews'
 import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
@@ -206,10 +208,11 @@ async function draft(
     }
     return value
   }
+  const limit = MAX_CHARACTERS[version(argumentsRecord.version)]
   let characters = original.characters
   if (argumentsRecord.characters !== undefined) {
-    if (!Array.isArray(argumentsRecord.characters) || argumentsRecord.characters.length > 12) {
-      throw new Error('characters 必须是最多 12 个角色的数组')
+    if (!Array.isArray(argumentsRecord.characters) || argumentsRecord.characters.length > limit) {
+      throw new Error('characters 必须是最多 ' + limit + ' 个角色的数组')
     }
     characters = argumentsRecord.characters.map((character): AiCharacter => {
       if (!character || typeof character.prompt !== 'string') {
@@ -222,6 +225,9 @@ async function draft(
         position: text(character.position, ''),
       }
     })
+  }
+  if (characters.length > limit) {
+    throw new Error('原图角色超过当前模型上限 ' + limit + '，请核对模型或显式提供角色数组')
   }
   return {
     base: text(argumentsRecord.base, original.base),
@@ -266,7 +272,9 @@ const DRAFT_PROPS = {
   negative: { type: 'string', description: '完整负面；省略沿用原图，空字符串表示清空' },
   characters: {
     type: 'array',
-    description: '完整角色数组，保留原顺序和坐标；省略沿用原图，空数组表示清空',
+    maxItems: MAX_CHARACTERS.v5,
+    description:
+      '完整角色数组，V4.5 最多 6 个，V5 最多 22 个，保留原顺序和坐标；省略沿用原图，空数组表示清空',
     items: {
       type: 'object',
       properties: {
@@ -398,7 +406,7 @@ export function inpaintTools(): McpTool[] {
         if (!getSettings().mcpAllowAi) {
           return '请在 Agent 接入中开启允许调用 AI' as const
         }
-        if (!getSettings().apiKey) {
+        if (!modelAvailable(!!getSettings().apiKey)) {
           return '请配置 AI API Key' as const
         }
         return null
@@ -440,7 +448,7 @@ export function inpaintTools(): McpTool[] {
         return json({
           ...result,
           original,
-          note: '每个方案独立基于 original。采纳字段后将完整 base / negative / characters 传给 inpaint_image；分析不会生成。',
+          note: '每个方案独立基于 original。requiresArtistReview=true 表示画师串发生变化，未明确要求时跳过该字段。采纳字段后将完整 base / negative / characters 传给 inpaint_image；分析不会生成。',
         })
       },
     },

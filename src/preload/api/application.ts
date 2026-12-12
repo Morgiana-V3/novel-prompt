@@ -1,3 +1,4 @@
+import type { ModelSessionState } from '../../shared/prompts/model-session'
 import type { CanvasWindowAction, CommunityImageResult } from '../../shared/contracts/api'
 import type { ConfirmationRequest } from '../../shared/contracts/confirmation'
 import type { McpInfo } from '../../shared/contracts/mcp'
@@ -44,6 +45,9 @@ export const applicationApi = {
   openTagsWindow: () => invoke('window:open-tags'),
   setImagePreviewActive: (active: boolean): Promise<void> => invoke('window:image-preview', active),
   cancelTask: (): Promise<void> => invoke('task:cancel'),
+  getModelSession: () => invoke('ai:session-state'),
+  restoreModelProvider: (revision: number) => invoke('ai:session-restore', revision),
+  onModelSessionChanged: (cb: (state: ModelSessionState) => void) => on('ai:session-changed', cb),
   getSettings: (): Promise<Settings> => invoke('settings:get'),
   saveSettings: (patch: Partial<Settings>): Promise<Settings> => invoke('settings:save', patch),
   selectAiProfile: (id: string): Promise<Settings> => invoke('settings:select-ai-profile', id),

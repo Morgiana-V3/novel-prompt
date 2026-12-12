@@ -705,7 +705,7 @@ async function updateImplications() {
 }
 
 async function translate() {
-  if (!settingsState.settings?.apiKey) {
+  if (!settingsState.settings?.apiKey && settingsState.modelSession.mode === 'off') {
     selectService('ai')
     return toast('请先配置并保存 AI 服务')
   }

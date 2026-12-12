@@ -1,3 +1,4 @@
+import type { CanvasCamera, CanvasStroke } from '../canvas-project'
 import type { CanvasAiEdit, CanvasAiMode, CanvasAiNodeReference } from '../canvas-ai'
 import type { PageExecutionObservation } from '../workspace/events'
 import type { NaiImage } from '../images/types'
@@ -6,11 +7,13 @@ export type CanvasCommandAction =
   | { kind: 'open_window' }
   | { kind: 'close_window' }
   | { kind: 'fit_all' }
+  | { kind: 'set_camera'; camera: CanvasCamera }
   | { kind: 'undo' }
   | { kind: 'redo' }
   | { kind: 'new_tab'; title: string }
   | { kind: 'switch_tab'; targetTabId: string }
   | { kind: 'extract_output'; nodeId: number; outputId?: string }
+  | { kind: 'add_mask_strokes'; nodeId: number; sourceId: number; strokes: CanvasStroke[] }
   | { kind: 'place_image'; image: NaiImage }
   | { kind: 'select_node'; nodeId: number; outputId?: string }
   | {
@@ -20,7 +23,8 @@ export type CanvasCommandAction =
       large?: boolean
     }
   | { kind: 'add_ai_reference'; nodeId: number; outputId?: string }
-  | { kind: 'set_ai_drawer'; open: boolean }
+  | { kind: 'set_ai_drawer'; open: boolean; messageId?: string }
+  | { kind: 'compact_ai'; threadId: string; lastMessageId: string }
   | { kind: 'ask_ai'; message: string; mode: CanvasAiMode; references?: CanvasAiNodeReference[] }
   | {
       kind: 'propose_edit'

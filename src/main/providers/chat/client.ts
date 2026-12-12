@@ -1,6 +1,6 @@
 import { authorizePaidOperation, operationSignal } from '../../infrastructure/operation-policy'
 import { net } from 'electron'
-import { reportUsage } from '../../infrastructure/usage-context'
+import { assertProviderRoute, reportUsage, sessionTask } from '../../infrastructure/usage-context'
 import { readTokenUsage, type TokenUsage } from '../../../shared/statistics/model'
 import {
   buildChatModelParams,
@@ -156,6 +156,7 @@ export async function requestChat(
   settings: { apiKey: string; baseUrl: string; model: string; reasoningEffort: ReasoningEffort },
   opts: ChatOptions = {},
 ): Promise<ChatMessage> {
+  assertProviderRoute()
   const { reasoningEffort } = settings
   const { apiKey, baseUrl, model } = opts.provider ?? settings
   if (!apiKey) {
@@ -271,6 +272,9 @@ export class AiServiceError extends Error {
 }
 
 export function paidChatError(reason: string): AiServiceError {
+  if (sessionTask()) {
+    return new AiServiceError(`${reason}。本轮由接管会话处理，未请求原模型接口。`)
+  }
   return new AiServiceError(`${reason}。服务端可能已处理并计费，请核对用量，确认后再手动重试。`)
 }
 

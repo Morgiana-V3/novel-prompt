@@ -50,9 +50,14 @@ const ATTRS = [
   { key: 'eyes', label: '瞳色', re: new RegExp(`^${COLOR}_eyes$`) },
 ]
 
-function positiveNames(section: EvSection): string[] {
+function positiveNames(section: EvSection, skipProtected = false): string[] {
   return section.tokens
-    .filter((analyzedToken) => analyzedToken.weight > 0 && tagOf(analyzedToken))
+    .filter(
+      (analyzedToken) =>
+        analyzedToken.weight > 0 &&
+        tagOf(analyzedToken) &&
+        (!skipProtected || !analyzedToken.artistRole),
+    )
     .map((analyzedToken) => tagOf(analyzedToken)!.name)
 }
 
@@ -64,7 +69,7 @@ function redundancyIssues(sections: EvSection[]): { issues: PreviewIssue[]; line
     if (section.negative) {
       continue
     }
-    for (const [a, c] of tagStore.redundantPairs(positiveNames(section))) {
+    for (const [a, c] of tagStore.redundantPairs(positiveNames(section, true))) {
       const text = `${disp(a)} 已包含 ${disp(c)}，${disp(c)} 可以删除`
       issues.push({ kind: 'redundant', where: section.label, text, basis: 'data' })
       lines.push(`- [${section.label}] ${text}`)
@@ -79,7 +84,7 @@ interface Subject {
   where: string[]
 }
 
-function collectSubjects(sections: EvSection[]): Subject[] {
+function collectSubjects(sections: EvSection[], includeArtists: boolean): Subject[] {
   const map = new Map<string, Subject>()
   for (const section of sections) {
     if (section.negative) {
@@ -87,6 +92,10 @@ function collectSubjects(sections: EvSection[]): Subject[] {
     }
     for (const analyzedToken of section.tokens) {
       const tag = tagOf(analyzedToken)
+      // 锁定的名字、别名和同组词不能变成新内容的题材来源。
+      if (!includeArtists && (analyzedToken.artistRole || tag?.category === 1)) {
+        continue
+      }
       if (!tag || analyzedToken.weight <= 0 || !(tag.category in LIMITS)) {
         continue
       }
@@ -120,7 +129,7 @@ function traitConflicts(
         !section.negative &&
         (section.label === where || (where !== '主提示词' && section.label === '主提示词')),
     )
-    const written = new Set(scope.flatMap(positiveNames))
+    const written = new Set(scope.flatMap((entry) => positiveNames(entry)))
     for (const attr of ATTRS) {
       // 出现率够高、且是该角色的显著特征（远高于全站平均），才视为「默认」
       const def = traits.find(
@@ -156,13 +165,16 @@ function subjectBlock(sub: Subject, relatedTagsResult: Related): string {
     sub.category === 4
       ? '默认外观（在该角色的图中的出现率）'
       : `常见元素（在该${label}的图中的出现率，均明显高于全站平均）`
-  return `${head}\n${title}：${items.map(fmtItem).join(', ')}`
+  const caution =
+    sub.category === 1 ? '（词库索引名可能是别名映射，不能据此改写原串或添加题材）' : ''
+  return `${head}${caution}\n${title}：${items.map(fmtItem).join(', ')}`
 }
 
 export async function gatherEvidence(
   sections: EvSection[],
   onStep: (text: string) => void,
   signal?: AbortSignal,
+  includeArtists = false,
 ): Promise<Evidence> {
   const info: EvidenceInfo = {
     related: [],
@@ -174,7 +186,7 @@ export async function gatherEvidence(
   const issues = [...redundancy.issues]
   const parts: string[] = []
 
-  const subjects = collectSubjects(sections)
+  const subjects = collectSubjects(sections, includeArtists)
   if (subjects.length) {
     onStep(`查询 Danbooru 统计：${subjects.map((subject) => disp(subject.name)).join(', ')}`)
     const { results, failed } = await relatedTags(
@@ -233,7 +245,7 @@ export function formatRelatedTool(lookup: Lookup<Related>): string {
     }
     if (!r || (r.postCount === 0 && !r.items.length)) {
       out.push(
-        `## ${disp(name)}\n（Danbooru 上没有这个 tag 的数据${tagStore.get(name) ? '' : '，本地库也没有收录，可能是不存在的 tag'}）`,
+        `## ${disp(name)}\n（Danbooru 上没有这个 tag 的数据${tagStore.get(name) ? '' : '，本地也未收录，无法据此判断模型效果'}）`,
       )
       continue
     }
@@ -266,7 +278,7 @@ export function formatWikiTool(lookup: Lookup<Wiki>): string {
       out.push(`## ${disp(name)}\n（网络不可用，未获取到释义）`)
     } else if (!w) {
       out.push(
-        `## ${disp(name)}\n（没有 wiki 释义${tagStore.get(name) ? '' : '，本地库也没有收录，可能是不存在的 tag'}）`,
+        `## ${disp(name)}\n（没有 wiki 释义${tagStore.get(name) ? '' : '，本地也未收录，无法据此判断模型效果'}）`,
       )
     } else {
       out.push(

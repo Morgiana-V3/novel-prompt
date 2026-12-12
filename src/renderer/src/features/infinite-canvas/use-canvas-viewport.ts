@@ -1,4 +1,4 @@
-import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '@shared/canvas-project'
+import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM, type CanvasCamera } from '@shared/canvas-project'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import type { CanvasAsset, CanvasImage, CanvasPoint, CanvasSession, CanvasBox } from './session'
 import { removeCanvasNode } from './operations'
@@ -236,6 +236,19 @@ export function useCanvasViewport(
       x: (point.x - origin.value.x) / zoom.value,
       y: (point.y - origin.value.y) / zoom.value,
     }
+  }
+
+  function setCamera({ x, y, zoom: scale }: CanvasCamera) {
+    if (
+      gesture ||
+      ![x, y, scale].every(Number.isFinite) ||
+      scale < MIN_CANVAS_ZOOM ||
+      scale > MAX_CANVAS_ZOOM
+    ) {
+      throw new Error('当前有手势操作或画布视角无效')
+    }
+    cancelFlight()
+    Object.assign(getSession().camera, { x, y, zoom: scale })
   }
 
   function setZoom(next: number, anchor = center.value) {
@@ -874,6 +887,7 @@ export function useCanvasViewport(
     isSelected,
     setSelectionIds,
     focusViewport,
+    setCamera,
     setZoom,
     zoomBy,
     zoomAtPointer,

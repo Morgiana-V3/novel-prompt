@@ -1,3 +1,5 @@
+import type { ModelTask } from '../../../shared/prompts/model-session'
+import { agentModelTurn, modelSessionState } from './agent-model'
 import {
   AiServiceError,
   hasImages,
@@ -17,6 +19,7 @@ import { modelVision, visionProvider } from '../../../shared/settings/vision'
  */
 export type VisionRoute = 'main' | 'vision' | 'text'
 interface RoutedChatOptions extends ChatOptions {
+  task: ModelTask
   requireVision?: boolean
   /** Called after image removal/provider selection, before request serialization. */
   onRoute?: (route: VisionRoute | undefined) => void
@@ -68,17 +71,20 @@ async function send(
     }
     closedTurns.add(messages)
     options.onRoute?.(visionRoutes.get(messages))
-    const reply = await requestChat(
-      messages,
-      settings,
-      provider ? { ...options, provider } : options,
-    )
+    const local = agentModelTurn(messages, options.task, options)
+    const reply = await (local ??
+      requestChat(messages, settings, provider ? { ...options, provider } : options))
     if (reply.tool_calls?.length) {
       closedTurns.delete(messages)
     }
     return reply
   }
   if (!hasImages(messages)) {
+    return dispatch()
+  }
+  // 接管发生在供应商选择和文字降级前，保留与应用本次任务相同的图像。
+  if (modelSessionState().mode !== 'off') {
+    visionRoutes.set(messages, 'main')
     return dispatch()
   }
   const vision = visionProvider(settings)
@@ -122,7 +128,7 @@ export async function chat(
     allowSkillReads?: boolean
     onRequest?: () => void
     onSkillRead?: (activity: SkillReadActivity) => void
-  } = {},
+  },
 ): Promise<ChatMessage> {
   const references =
     options.skillSnapshot?.sections?.filter((section) => section.resourcePath) ?? []

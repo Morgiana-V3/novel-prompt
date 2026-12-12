@@ -5,6 +5,7 @@ import { createCanvasCommands } from '../desktop/canvas-commands'
 import { withOperationContext } from '../../infrastructure/operation-policy'
 import { createPage } from '../../modules/workspace/service'
 import { createWorkspaceActions } from '../../modules/workspace/task-actions'
+import { reviewCanvasPrompts } from '../../modules/prompts/canvas-prompt-review'
 import { createPromptsActions } from '../../modules/prompts/task-actions'
 import { claimFrontend } from '../desktop/frontend-operations'
 import { createCanvasContextBridge } from '../desktop/canvas-context'
@@ -74,7 +75,7 @@ export function registerCanvasProjectIpc(context: IpcContext) {
   function paidContext(
     event: IpcMainInvokeEvent,
     ticket: string,
-    kind: 'ask_ai' | 'run_operation',
+    kind: 'ask_ai' | 'compact_ai' | 'run_operation',
     workspace?: string,
   ) {
     const canvasCommand = commands.claim(commandOwner(event), ticket, kind, workspace)
@@ -92,6 +93,17 @@ export function registerCanvasProjectIpc(context: IpcContext) {
     return withOperationContext(
       { origin: 'agent', signal: ctx.canvasCommand.signal, requesterId: event.sender.id },
       () => createWorkspaceActions(ctx)['pages:image-tool'](id, revision, tool),
+    )
+  })
+  handle('canvas:review-prompts', (event, edit, originals) => {
+    commandOwner(event)
+    return reviewCanvasPrompts(edit, originals)
+  })
+  handle('canvas:agent-compact', (event, ticket, req) => {
+    const ctx = paidContext(event, ticket, 'compact_ai')
+    return withOperationContext(
+      { origin: 'agent', signal: ctx.canvasCommand.signal, requesterId: event.sender.id },
+      () => createPromptsActions(ctx)['ai:canvas-compact'](req),
     )
   })
   handle('canvas:agent-ask', (event, ticket, req) => {

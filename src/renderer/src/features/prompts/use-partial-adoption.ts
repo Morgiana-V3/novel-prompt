@@ -23,9 +23,15 @@ export function usePartialAdoption(scope: string) {
       (key) => JSON.stringify(draft[key]) !== JSON.stringify(expected[key]),
     )
   })
-  function reset(before?: InpaintDraft, after?: InpaintDraft) {
+  function reset(
+    before?: InpaintDraft,
+    after?: InpaintDraft,
+    protectedArtists?: string[],
+    fromDescription = false,
+  ) {
     selected.value = new Set()
-    plan.value = before && after ? adoptionPlan(before, after) : null
+    plan.value =
+      before && after ? adoptionPlan(before, after, protectedArtists, fromDescription) : null
   }
   function apply(next: Set<string>) {
     if (!plan.value) {

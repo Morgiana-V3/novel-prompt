@@ -13,6 +13,12 @@ import {
   type PageWorkspace,
 } from '../../../shared/workspace/model'
 import { composeSkills } from '../skills/service'
+import {
+  assertProposalWeights,
+  proposalWarning,
+  reviewCreationSource,
+  reviewPromptSource,
+} from '../prompts/prompt-integrity'
 import { agentIsConnected } from './agent-sessions'
 import { buildPageInputContext } from './input-context'
 import { pageLocks } from './locks'
@@ -53,12 +59,14 @@ export function proposePage(
   if (!title.trim() || title.length > 200 || text.length > 6000) {
     throw new Error('建议标题或说明无效')
   }
+  const conflicts = reviewPromptSource(version.editor.draft).compare(draft)
+  assertProposalWeights(conflicts)
   const message = pageMessage('assistant', text || title, version.id)
   message.author = { kind: 'external', name: '外部 Agent' }
   message.proposal = {
     regionId: null,
     title,
-    warning: '',
+    warning: proposalWarning(conflicts),
     changes: pageChanges(version.editor.draft, draft),
     status: 'pending',
     contextKey: pageContextKey(version, null, workspace),
@@ -293,11 +301,17 @@ export function replyExternalRequest(
   message.skills = request.skills
   if (proposal && execution) {
     const before = pageDraft(version, request.regionId ?? null)
+    const conflicts = reviewCreationSource(before, request.text).compare(proposal.draft)
+    assertProposalWeights(conflicts)
     message.proposal = {
       regionId: request.regionId ?? null,
       regionIds: regionIds(request),
       title: proposal.title,
-      warning: [proposal.warning, attachmentReferenceNotice(request.attachments)]
+      warning: [
+        proposalWarning(conflicts),
+        proposal.warning,
+        attachmentReferenceNotice(request.attachments),
+      ]
         .filter(Boolean)
         .join('\n'),
       changes: pageChanges(before, proposal.draft),

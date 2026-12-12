@@ -1,3 +1,4 @@
+import type { PreciseReference } from '@shared/generation/references'
 import { copyBindingOverrides } from '@shared/generation/reference-overrides'
 import { canvasEditTargets } from '@shared/canvas-ai'
 import {
@@ -31,8 +32,10 @@ export {
 import {
   connectImageToOperation,
   disconnectImageFromOperation,
+  estimateOperationPrice,
   newOperation,
   operationSize,
+  operationSchedule,
   operationTitle,
   removeCanvasNode,
   resolvedReferenceName,
@@ -72,6 +75,7 @@ export function buildCanvasAiSnapshot(
   nodeIds?: ReadonlySet<number>,
   outputPage?: { offset: number; limit: number },
 ): CanvasAiSnapshot {
+  const assets = new Map(session.images.map((image) => [image.id, image.asset]))
   const linkedImages = new Map<number, CanvasImage[]>()
   const referenceSource = referenceSourceLookup(session.images)
   for (const image of session.images) {
@@ -153,6 +157,8 @@ export function buildCanvasAiSnapshot(
         height: node.request.params.height,
         steps: node.request.params.steps,
         guidance: node.request.params.scale,
+        cfgRescale: node.request.params.cfgRescale,
+        noiseSchedule: node.request.params.noiseSchedule,
         sampler: node.request.params.sampler,
         seed: node.request.params.seed,
         count: node.request.params.count,
@@ -166,12 +172,22 @@ export function buildCanvasAiSnapshot(
       scale: node.scale,
       margins: { ...node.margins },
       hasMask: node.strokes.length > 0,
+      effectiveNoiseSchedule: operationSchedule(node),
+      outputSize: operationSize(
+        node,
+        node.sourceId === null ? undefined : assets.get(node.sourceId),
+      ),
+      anlasEstimate: estimateOperationPrice(
+        node,
+        node.sourceId === null ? undefined : assets.get(node.sourceId),
+      ),
       preciseReferences: (node.request.params.preciseReferences ?? []).map((entry) => ({
         imageName: entry.imageName,
         imageId: referenceSource(node, 'precise', entry.imageName)?.id,
         mode: entry.mode,
         strength: entry.strength,
         fidelity: entry.fidelity,
+        preferSameOutfit: entry.preferSameOutfit,
         targetCharacterIds: entry.targetCharacterIds?.slice(),
         bindingOverrides: copyBindingOverrides(entry.bindingOverrides),
       })),
@@ -186,6 +202,39 @@ export function buildCanvasAiSnapshot(
   })
 
   return { title, selectedId: session.selectedId, images, operations }
+}
+
+function applyPreciseFields(
+  node: CanvasOperation,
+  entry: PreciseReference,
+  update: Partial<Omit<PreciseReference, 'imageName'>>,
+) {
+  if (update.mode) {
+    setCanvasReferenceMode(entry, update.mode, node.request.version)
+  }
+  if (update.strength !== undefined) {
+    entry.strength = update.strength
+  }
+  if (update.fidelity !== undefined) {
+    entry.fidelity = update.fidelity
+  }
+  if (update.preferSameOutfit !== undefined) {
+    entry.preferSameOutfit = update.preferSameOutfit
+  }
+  if (update.targetCharacterIds !== undefined) {
+    // 重新分配时不能把上一位角色的坐标或描述带给新角色。
+    const previous = entry.targetCharacterIds
+    if (
+      previous?.length !== update.targetCharacterIds.length ||
+      previous.some((id) => !update.targetCharacterIds!.includes(id))
+    ) {
+      delete entry.bindingOverrides
+    }
+    entry.targetCharacterIds = update.targetCharacterIds.slice()
+  }
+  if (update.bindingOverrides) {
+    entry.bindingOverrides = copyBindingOverrides(update.bindingOverrides)
+  }
 }
 
 function applyFields(
@@ -219,6 +268,12 @@ function applyFields(
   }
   if (patch.guidance !== undefined) {
     node.request.params.scale = patch.guidance
+  }
+  if (patch.cfgRescale !== undefined) {
+    node.request.params.cfgRescale = patch.cfgRescale
+  }
+  if (patch.noiseSchedule !== undefined) {
+    node.request.params.noiseSchedule = patch.noiseSchedule
   }
   if (patch.sampler !== undefined) {
     node.request.params.sampler = patch.sampler
@@ -323,11 +378,18 @@ export function applyCanvasAiEdit(
 ) {
   assertCanvasAiEditCurrent(session, guard)
   assertCanvasProposalTargets(session, edit)
+  const imagesById = new Map(session.images.map((image) => [image.id, image]))
+  const describe = (node: CanvasOperation, created = false) =>
+    describeOperation(
+      node,
+      node.sourceId === null ? undefined : imagesById.get(node.sourceId)?.asset,
+      created,
+    )
   const before = new Map<number, OperationDescription>()
   const { operationIds } = canvasEditTargets(edit)
   for (const node of session.operations) {
     if (operationIds.has(node.id)) {
-      before.set(node.id, describeOperation(node))
+      before.set(node.id, describe(node))
     }
   }
   const changes = new Map<number, OperationChange>()
@@ -336,7 +398,6 @@ export function applyCanvasAiEdit(
     fields: { label: string; before?: string; after?: string }[]
   }[] = []
   const focusBoxes: CanvasBox[] = []
-  const imagesById = new Map(session.images.map((image) => [image.id, image]))
   const imagesByTempId = new Map<string, CanvasImage>()
   const createdByTempId = new Map<string, CanvasOperation>()
   let lastCreated: CanvasOperation | null = null
@@ -528,21 +589,7 @@ export function applyCanvasAiEdit(
       const entry = boundReference(node.request.params.preciseReferences, image)
       recordChange(node, 'connected', 'references', '已连接精确参考')
       if (entry) {
-        if (ref.mode) {
-          setCanvasReferenceMode(entry, ref.mode, node.request.version)
-        }
-        if (ref.strength !== undefined) {
-          entry.strength = ref.strength
-        }
-        if (ref.fidelity !== undefined) {
-          entry.fidelity = ref.fidelity
-        }
-        if (ref.bindingOverrides) {
-          entry.bindingOverrides = copyBindingOverrides(ref.bindingOverrides)
-        }
-        if (ref.targetCharacterIds !== undefined) {
-          entry.targetCharacterIds = ref.targetCharacterIds.slice()
-        }
+        applyPreciseFields(node, entry, ref)
       }
       focusBoxes.push(image)
     }
@@ -597,15 +644,7 @@ export function applyCanvasAiEdit(
     } else if (wire.role === 'precise') {
       const entry = boundReference(node.request.params.preciseReferences, image)
       if (entry) {
-        if (wire.mode) {
-          setCanvasReferenceMode(entry, wire.mode, node.request.version)
-        }
-        if (wire.strength !== undefined) {
-          entry.strength = wire.strength
-        }
-        if (wire.fidelity !== undefined) {
-          entry.fidelity = wire.fidelity
-        }
+        applyPreciseFields(node, entry, wire)
       }
     } else if (wire.role === 'vibe') {
       const entry = boundReference(node.request.params.vibeReferences, image)
@@ -666,7 +705,7 @@ export function applyCanvasAiEdit(
     ...placedImageResults,
     ...Array.from(changes.values()).flatMap((change) => {
       const original = before.get(change.node.id)
-      const after = change.action === 'removed' ? undefined : describeOperation(change.node)
+      const after = change.action === 'removed' ? undefined : describe(change.node, !original)
       const fields = proposalDifferences(original, after)
       if (!fields.length) {
         return []
@@ -682,7 +721,7 @@ export function applyCanvasAiEdit(
         }
         target.summary = fields.map(({ label }) => label).join('、') + '已更改'
       } else if (after) {
-        target.summary = [after.模型, after.画幅, '底图 ' + after.底图].join(' · ')
+        target.summary = [after.模型, after.画幅, '底图 ' + after.底图].filter(Boolean).join(' · ')
       }
       return [{ target, fields }]
     }),

@@ -86,6 +86,73 @@ const frontendControl = inject<{ state: Ref<DesktopState['frontend']>; stop: () 
 const frontendRunning = computed(() => frontendControl?.state.value?.status === 'running')
 const modalOpen = () => creating.value
 const formLeaving = ref(false)
+// 只记录来源和是否已尝试提交。内容始终取自手动创建也在用的表单。
+const staged = ref<'prepared' | 'submitted'>()
+watch(
+  () => {
+    if (!creating.value) {
+      return
+    }
+    const dependencies = [
+      title.value,
+      start.value,
+      selectedImage.value,
+      img2imgConfig.value,
+      pendingTool.value,
+      settingsState.settings?.naiVersion,
+      initialParams(),
+    ]
+    const draft =
+      start.value === 'current'
+        ? [promptState.prompt, promptState.negative, promptState.characters]
+        : undefined
+    return [dependencies, draft]
+  },
+  () => {
+    staged.value = undefined
+  },
+  { deep: true, flush: 'sync' },
+)
+
+function creationState(): DesktopState['workspaceCreation'] {
+  if (!creating.value || !staged.value) {
+    return
+  }
+  const image = selectedImage.value
+  const source = start.value === 'gallery' ? 'image' : start.value
+  if (image instanceof File || (source !== 'blank' && source !== 'current' && source !== 'image')) {
+    return
+  }
+  return {
+    title: title.value,
+    source,
+    imageName: image?.name,
+    busy: busy.value,
+    canResume: !busy.value && staged.value === 'prepared',
+    error: error.value || undefined,
+  }
+}
+
+function requireStagedForm(request: FrontendRequest) {
+  const form = creationState()
+  if (
+    !form ||
+    form.busy ||
+    request.title !== form.title ||
+    request.source !== form.source ||
+    (form.source === 'image' && request.image_name !== form.imageName)
+  ) {
+    throw new Error('没有匹配的 Agent 新建表单，或表单已被手动编辑。请读取最新界面，保留用户输入。')
+  }
+  if (request.form_action !== 'cancel' && !form.canResume) {
+    throw new Error('已尝试提交，不能重复创建。请先核对 get_operation 和项目列表。')
+  }
+}
+function closeCreationForm() {
+  creating.value = false
+  pendingTool.value = null
+  error.value = ''
+}
 function dismissDialog() {
   if (frontendRunning.value) {
     frontendControl?.stop()
@@ -94,9 +161,7 @@ function dismissDialog() {
   if (busy.value) {
     return
   }
-  creating.value = false
-  pendingTool.value = null
-  error.value = ''
+  closeCreationForm()
 }
 const projectBackdrop = backdropCloser(() => dismissDialog())
 watch([creating, () => shellState.tab], async () => {
@@ -215,16 +280,33 @@ async function frontendAction(request: FrontendRequest, ctx: FrontendContext) {
     await nextTick()
     await ctx.step('已打开工作台项目')
   } else if (request.action === 'create') {
-    if (!(await prepareUpdate())) {
-      throw new Error('请先完成当前编辑或新建操作')
+    if (request.form_action === 'resume' || request.form_action === 'cancel') {
+      requireStagedForm(request)
+      await ctx.step(
+        request.form_action === 'resume' ? '继续提交已核对的新建表单' : '关闭尚未完成的新建表单',
+      )
+      requireStagedForm(request)
+      if (request.form_action === 'cancel') {
+        closeCreationForm()
+        await nextTick()
+        return
+      }
+    } else {
+      if (!(await prepareUpdate())) {
+        throw new Error('请先完成当前编辑或新建操作，已有 Agent 表单可用最新界面 token 恢复或关闭')
+      }
+      newSession(request.image)
+      title.value = request.title!
+      start.value = request.source === 'image' ? 'gallery' : request.source!
+      staged.value = 'prepared'
+      await ctx.step('已填写新建项目表单')
+      requireStagedForm(request)
+      if (request.form_action === 'prepare') {
+        return
+      }
     }
-    current.value = null
-    newSession(request.image)
-    title.value = request.title!
-    start.value = request.source === 'image' ? 'gallery' : request.source!
-    await ctx.step('已填写新建项目表单')
     await create()
-    if (error.value || !current.value) {
+    if (error.value || !current.value || creating.value) {
       throw new Error(error.value || '项目未创建')
     }
     await nextTick()
@@ -275,6 +357,7 @@ defineExpose({
   beginRemote,
   endRemote,
   desktopState,
+  creationState,
   isCreating,
   frontendAction,
 })
@@ -435,6 +518,9 @@ async function importDroppedImage(file: File) {
 async function create() {
   if (busy.value || (start.value === 'gallery' && !selectedImage.value)) {
     return
+  }
+  if (staged.value) {
+    staged.value = 'submitted'
   }
   busy.value = true
   error.value = ''

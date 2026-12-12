@@ -1,9 +1,11 @@
+import type { ModelSessionState } from '../prompts/model-session'
 import type { CanvasRecoveryResult, CanvasRecoverySession } from './canvas-recovery'
 import type { CanvasCloseScope, CanvasCommandReply, CanvasCommandRequest } from './canvas-command'
 import type { CanvasContextReply, CanvasContextRequest } from './canvas-context'
 import type {
   CanvasAiCompactRequest,
   CanvasAiCompactResult,
+  CanvasAiEdit,
   CanvasAiRequest,
   CanvasAiResult,
   CanvasAiStreamEvent,
@@ -23,6 +25,7 @@ import type {
   NaiImg2ImgRequest,
   NaiInpaintRequest,
   NaiSubscription,
+  NaiAccountReading,
   NaiVersion,
 } from '../generation/types'
 import type { ImageRecipe, NaiImage, SavedRecipe } from '../images/types'
@@ -222,6 +225,9 @@ export interface Api {
   tagComplete: (query: string, limit?: number, category?: TagCategory) => Promise<SearchHit[]>
   setZh: (name: string, zh: string) => Promise<void>
   analyze: (text: string) => Promise<AnalysisResult>
+  getModelSession: () => Promise<ModelSessionState>
+  restoreModelProvider: (revision: number) => Promise<ModelSessionState>
+  onModelSessionChanged: (cb: (state: ModelSessionState) => void) => () => void
   getSettings: () => Promise<Settings>
   saveSettings: (patch: Partial<Settings>) => Promise<Settings>
   selectAiProfile: (id: string) => Promise<Settings>
@@ -248,7 +254,8 @@ export interface Api {
   skillsReveal: (id?: string) => Promise<void>
   copy: (text: string) => Promise<void>
   readClipboard: () => Promise<string>
-  naiSubscription: () => Promise<NaiSubscription>
+  naiSubscription: () => Promise<NaiAccountReading>
+  onNaiAccountRead: (cb: (reading: NaiAccountReading) => void) => () => void
   naiFreeCheck: (
     params: NaiGenParams,
     version: NaiVersion,
@@ -284,6 +291,9 @@ export type CanvasWindowApi = Pick<
   Api,
   | 'collectionsList'
   | 'copy'
+  | 'getModelSession'
+  | 'restoreModelProvider'
+  | 'onModelSessionChanged'
   | 'getSettings'
   | 'selectAiProfile'
   | 'naiCopyImage'
@@ -292,6 +302,7 @@ export type CanvasWindowApi = Pick<
   | 'naiReveal'
   | 'naiSaveAs'
   | 'naiSubscription'
+  | 'onNaiAccountRead'
   | 'pagesEdit'
   | 'pagesGenerate'
   | 'naiRecipe'
@@ -353,8 +364,12 @@ export type CanvasWindowApi = Pick<
   replyContext: (requestId: string, reply: CanvasContextReply) => Promise<void>
   closeProject: (tab: string) => Promise<void>
   favoriteImage: (id: string) => Promise<CanvasGalleryAsset>
+  reviewCanvasPrompts: (
+    edit: CanvasAiEdit,
+    originals: (InpaintDraft & { id: number })[],
+  ) => Promise<string>
   askCanvasAi: (req: CanvasAiRequest, canvasRequestId?: string) => Promise<CanvasAiResult>
-  compactCanvasAi: (req: CanvasAiCompactRequest) => Promise<CanvasAiCompactResult>
+  compactCanvasAi: (req: CanvasAiCompactRequest, ticket?: string) => Promise<CanvasAiCompactResult>
   onCanvasAiStream: (callback: (event: CanvasAiStreamEvent) => void) => () => void
   focusClassicWindow: () => Promise<void>
   onCloseRequest: (callback: (request: CanvasCloseRequest) => void) => () => void
@@ -385,6 +400,7 @@ export interface IpcContract {
     args: [string, ...Parameters<Api['pagesImageTool']>]
     result: PageWorkspace
   }
+  'canvas:agent-compact': { args: [string, CanvasAiCompactRequest]; result: CanvasAiCompactResult }
   'canvas:agent-ask': { args: [string, CanvasAiRequest]; result: CanvasAiResult }
   'canvas:context-reply': { args: Parameters<CanvasWindowApi['replyContext']>; result: void }
   'canvas:session-save': {
@@ -410,6 +426,10 @@ export interface IpcContract {
   'canvas:favorite-image': {
     args: Parameters<CanvasWindowApi['favoriteImage']>
     result: Awaited<ReturnType<CanvasWindowApi['favoriteImage']>>
+  }
+  'canvas:review-prompts': {
+    args: Parameters<CanvasWindowApi['reviewCanvasPrompts']>
+    result: string
   }
   'ai:canvas-ask': {
     args: [CanvasAiRequest]
@@ -557,6 +577,14 @@ export interface IpcContract {
   'nai:recipe': {
     args: Parameters<Api['naiRecipe']>
     result: Awaited<ReturnType<Api['naiRecipe']>>
+  }
+  'ai:session-state': {
+    args: Parameters<Api['getModelSession']>
+    result: Awaited<ReturnType<Api['getModelSession']>>
+  }
+  'ai:session-restore': {
+    args: Parameters<Api['restoreModelProvider']>
+    result: Awaited<ReturnType<Api['restoreModelProvider']>>
   }
   'agents:list': {
     args: Parameters<Api['agentConnections']>
@@ -827,6 +855,8 @@ export interface AppEvents {
   'snippets:changed': null
   'tasks:changed': TaskSnapshot
   'agents:changed': PageAgentIdentity[]
+  'ai:session-changed': ModelSessionState
+  'nai:account-read': NaiAccountReading
   'nai:step': NaiStep
   'update:state': UpdateInfo
   progress: UpdateProgress

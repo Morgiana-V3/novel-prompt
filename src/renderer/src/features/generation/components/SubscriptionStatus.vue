@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AnimatedNumber from '../../../shared/ui/AnimatedNumber.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { taskIsActive } from '@shared/tasks/model'
 import { settingsState } from '../../settings/state'
 import { shellState } from '../../../shared/state/shell'
@@ -8,8 +8,9 @@ import { taskState } from '../../../shared/state/tasks'
 import Icon from '../../../shared/ui/Icon.vue'
 import { reportError } from '../../../shared/lib/notifications'
 import { imageState } from '../state'
-import { refreshSubscription, resetSubscription, subscriptionState } from '../subscription'
+import { refreshSubscription, useAccountDisplay } from '../subscription'
 
+const { state: subscriptionState, balance, lastUpdate } = useAccountDisplay()
 const hasToken = computed(() => !!settingsState.settings?.naiToken?.trim())
 const subscription = computed(() => subscriptionState.subscription)
 const label = computed(() => {
@@ -29,13 +30,6 @@ const label = computed(() => {
     ? 'NovelAI 账户'
     : `会员等级 ${subscription.value.tier}`
 })
-const balance = computed(() => {
-  const account = subscription.value
-  if (!account || (account.anlasFixed === undefined && account.anlasPurchased === undefined)) {
-    return null
-  }
-  return (account.anlasFixed ?? 0) + (account.anlasPurchased ?? 0)
-})
 const balanceNotice = ref('')
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 watch(
@@ -52,7 +46,7 @@ watch(
     const change = amount - previousAmount
     balanceNotice.value =
       change < 0
-        ? `本次消耗 ${(-change).toLocaleString()} Anlas`
+        ? `余额减少 ${(-change).toLocaleString()} Anlas`
         : `余额增加 ${change.toLocaleString()} Anlas`
     clearTimeout(noticeTimer)
     noticeTimer = setTimeout(() => {
@@ -73,14 +67,6 @@ function openSettings() {
   settingsState.settingsAnchor = 'nai'
   shellState.tab = 'settings'
 }
-watch(
-  () => settingsState.settings?.naiToken,
-  () => {
-    resetSubscription()
-    refreshSubscription().catch(reportError)
-  },
-  { immediate: true },
-)
 watch(
   () =>
     taskState.tasks
@@ -106,14 +92,7 @@ watch(
     }
   },
 )
-function refreshOnFocus() {
-  if (Date.now() - subscriptionState.updatedAt > 60_000) {
-    refreshSubscription().catch(reportError)
-  }
-}
-onMounted(() => window.addEventListener('focus', refreshOnFocus))
 onBeforeUnmount(() => {
-  window.removeEventListener('focus', refreshOnFocus)
   clearTimeout(noticeTimer)
 })
 </script>
@@ -166,7 +145,14 @@ onBeforeUnmount(() => {
       </button>
     </header>
     <template v-if="hasToken">
-      <div class="subscription-row">
+      <div
+        class="subscription-row"
+        :title="
+          lastUpdate
+            ? lastUpdate + '。余额变化包含账户其他操作，单次费用请核对执行记录。'
+            : undefined
+        "
+      >
         <span>Anlas</span><b><AnimatedNumber :value="balance" /></b>
       </div>
       <div

@@ -15,7 +15,12 @@ import {
   checkReferenceTargets,
   hasOutfitPreference,
 } from './generation/references'
-import { NAI_SAMPLERS, NAI_VERSIONS, UC_PRESET_NAMES } from './generation/types'
+import {
+  NAI_NOISE_SCHEDULES,
+  NAI_SAMPLERS,
+  NAI_VERSIONS,
+  UC_PRESET_NAMES,
+} from './generation/types'
 import { MAX_VIBES } from './generation/vibes'
 import { validBindingOverrides } from './generation/reference-overrides'
 import { validateArguments, type Schema } from './contracts/json-schema'
@@ -60,6 +65,8 @@ const fields = {
   height: dimension,
   steps: { type: 'integer', minimum: 1, maximum: 50 },
   guidance: { type: 'number', minimum: 0, maximum: 10 },
+  cfgRescale: fraction,
+  noiseSchedule: { type: 'string', enum: NAI_NOISE_SCHEDULES },
   sampler: { type: 'string', enum: NAI_SAMPLERS },
   seed: { type: ['integer', 'null'], minimum: 0, maximum: 4294967295 },
   count: { type: 'integer', enum: [1, 2, 4] },
@@ -80,6 +87,11 @@ const placeImage = object(
   } satisfies Record<keyof CanvasAiPlaceImage, Schema>,
   ['tempId', 'imageName'],
 )
+const bindingFields = {
+  preferSameOutfit: REFERENCE_SCHEMA.items.properties.preferSameOutfit,
+  bindingOverrides: REFERENCE_SCHEMA.items.properties.bindingOverrides,
+  targetCharacterIds: REFERENCE_SCHEMA.items.properties.targetCharacterIds,
+}
 const create = object(
   {
     ...fields,
@@ -94,8 +106,7 @@ const create = object(
         mode,
         strength: amount,
         fidelity: fraction,
-        bindingOverrides: REFERENCE_SCHEMA.items.properties.bindingOverrides,
-        targetCharacterIds: REFERENCE_SCHEMA.items.properties.targetCharacterIds,
+        ...bindingFields,
       }),
       MAX_REFERENCES,
     ),
@@ -126,6 +137,7 @@ const connect = object(
     noise: fraction,
     mode,
     fidelity: fraction,
+    ...bindingFields,
     information: fraction,
   },
   ['role'],
@@ -212,6 +224,12 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
     checkParameters({ ...spec, version })
     for (const ref of spec.preciseReferences ?? []) {
       assertImageSource(ref.imageId, ref.imageTempId)
+      if (
+        ref.preferSameOutfit !== undefined &&
+        (version !== 'v5' || !hasOutfitPreference(ref.mode ?? 'character'))
+      ) {
+        throw new Error('仅 V5 角色类精确参考支持沿用服装')
+      }
       if (!validBindingOverrides(ref.bindingOverrides, ref.targetCharacterIds)) {
         throw new Error('参考覆盖的角色、描述或坐标无效')
       }
@@ -273,8 +291,23 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
     if (wire.operationTempId !== undefined && !tempIds.has(wire.operationTempId)) {
       throw new Error('连线引用的临时卡片不存在')
     }
-    if (wire.role !== 'precise' && (wire.mode !== undefined || wire.fidelity !== undefined)) {
-      throw new Error('mode 和 fidelity 仅适用于精确参考连线')
+    const hasBinding = wire.targetCharacterIds !== undefined || wire.preferSameOutfit !== undefined
+    if (
+      wire.role !== 'precise' &&
+      (wire.mode !== undefined ||
+        wire.fidelity !== undefined ||
+        hasBinding ||
+        wire.bindingOverrides !== undefined)
+    ) {
+      throw new Error('模式、保真、沿用服装和角色绑定仅适用于精确参考连线')
+    }
+    if (
+      !validBindingOverrides(wire.bindingOverrides, wire.targetCharacterIds) ||
+      (wire.targetCharacterIds &&
+        new Set(wire.targetCharacterIds).size !== wire.targetCharacterIds.length) ||
+      (hasBinding && wire.mode && !hasOutfitPreference(wire.mode))
+    ) {
+      throw new Error('精确参考连线的模式、关联角色或绑定覆盖无效')
     }
     if (wire.role !== 'vibe' && wire.information !== undefined) {
       throw new Error('information 仅适用于 Vibe 连线')

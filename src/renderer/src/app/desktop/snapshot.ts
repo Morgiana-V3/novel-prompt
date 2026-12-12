@@ -41,6 +41,7 @@ export function createDesktopSnapshot(host: DesktopHost, frontend: Ref<DesktopSt
       creationTabs: tabSummaries(),
       model: settingsState.settings?.naiVersion ?? 'v5',
       image: imageState.currentImage ? { ...imageState.currentImage } : null,
+      workspaceCreation: workspaceView.value?.creationState(),
       workspace: workspaceView.value?.desktopState() ?? null,
       blockers,
       frontend: frontend.value ? { ...frontend.value } : null,

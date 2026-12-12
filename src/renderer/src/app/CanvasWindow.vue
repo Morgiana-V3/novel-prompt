@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModelSessionBadge from './ModelSessionBadge.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CanvasWindowAction } from '@shared/contracts/api'
 import InfiniteCanvasView from '../features/infinite-canvas/InfiniteCanvasView.vue'
@@ -171,12 +172,6 @@ function runWindowAction(action: CanvasWindowAction) {
   void window.canvasApi.canvasWindowAction(action).catch(reportError)
 }
 
-function handleWindowFocus() {
-  if (Date.now() - subscriptionState.updatedAt > 60_000) {
-    void refreshQuota().catch(reportError)
-  }
-}
-
 onMounted(() => {
   offSnippets = window.canvasApi.onSnippetsChanged(() => {
     void refreshSnippets().catch(reportError)
@@ -193,15 +188,12 @@ onMounted(() => {
       settingsState.settings = settings
     })
     .catch(reportError)
-  void refreshQuota().catch(reportError)
-  window.addEventListener('focus', handleWindowFocus)
 })
 
 onBeforeUnmount(() => {
   offSnippets?.()
   offConfirmations?.()
   offSettings?.()
-  window.removeEventListener('focus', handleWindowFocus)
 })
 </script>
 
@@ -345,6 +337,7 @@ onBeforeUnmount(() => {
       />
 
       <div class="canvas-topbar-end">
+        <ModelSessionBadge />
         <div
           class="canvas-file-group"
           role="group"

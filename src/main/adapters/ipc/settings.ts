@@ -1,3 +1,8 @@
+import {
+  checkModelConnection,
+  modelSessionState,
+  restoreModelProvider,
+} from '../../modules/prompts/agent-model'
 import { requestConfirmation, replyConfirmation } from '../desktop/confirmations'
 import { dialog, shell } from 'electron'
 import { storageRoot } from '../../infrastructure/storage-root'
@@ -40,8 +45,19 @@ export function registerSettingsIpc(context: IpcContext): void {
     deleteSnippet(id)
     context.send('snippets:changed', null)
   })
-  handle('ai:vision-test', (_e, provider) => testVision(provider))
+  handle('ai:session-state', () => modelSessionState())
+  handle('ai:session-restore', (_e, revision: number) => restoreModelProvider(revision))
+  function checkDirectTest() {
+    if (modelSessionState().mode !== 'off') {
+      throw new Error('当前由会话模型接管。测试已保存的模型接口前，请在前台结束接管。')
+    }
+  }
+  handle('ai:vision-test', (_e, provider) => {
+    checkDirectTest()
+    return testVision(provider)
+  })
   handle('ai:test-connection', async (_event, config) => {
+    checkDirectTest()
     await requestChat([{ role: 'user', content: '请只回复 OK。' }], config)
   })
   handle('ai:list-models', (_e, provider) => fetchAvailableModels(provider))
@@ -71,6 +87,7 @@ export function registerSettingsIpc(context: IpcContext): void {
       }
     }
     const saved = saveSettings(rest)
+    checkModelConnection()
     context.send('settings:changed', saved)
     return saved
   })

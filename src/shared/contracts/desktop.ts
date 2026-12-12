@@ -30,6 +30,7 @@ export type FrontendAction =
   | 'reverse-adopt'
   | 'reverse-transfer'
   | 'creation-ai-config'
+  | 'creation-ai-run'
   | 'creation-ai-propose'
   | 'creation-ai-review'
   | 'creation-config'
@@ -59,6 +60,8 @@ export interface FrontendRequest {
   id?: string
   expected_token?: string
   title?: string
+  form_action?: 'prepare' | 'resume' | 'cancel'
+  image_name?: string
   confirm?: boolean
   source?: 'blank' | 'current' | 'image'
   image?: NaiImage
@@ -89,8 +92,12 @@ export interface FrontendRequest {
   patch?: WorkspaceConfigPatch
   agent_session?: string
   fresh?: boolean
+  allow_artist_changes?: boolean
+  artist_source?: ReverseArtistSource
   change_ids?: string[]
   creation_proposal?: { draft: InpaintDraft; summary: string; changes: AiChange[] }
+  /** 主进程从当前创作快照提取，外部建议不能指定保护清单。 */
+  protectedArtists?: string[]
   reverse_proposal?: { draft: InpaintDraft; summary: string }
 }
 export interface FrontendContext {
@@ -112,6 +119,8 @@ export interface CreationInpaintReceipt {
   stopped: string | null
 }
 
+export type ReverseArtistSource = 'none' | 'recorded' | 'recommended'
+
 export interface DesktopState {
   reverse?: {
     reference: string
@@ -120,6 +129,10 @@ export interface DesktopState {
     version: NaiVersion
     params: NaiGenParams
     artist: string
+    artistSource: ReverseArtistSource
+    artistRecorded: string
+    artistRecommended: string
+    artistWarning: string
     running: boolean
     error: string
     localResult: ReverseResult | null
@@ -134,6 +147,7 @@ export interface DesktopState {
     source: 'internal' | 'external'
     instruction: string
     fresh: boolean
+    allowArtistChanges: boolean
     running: boolean
     error: string
     result: AiOptimizeResult | null
@@ -149,6 +163,15 @@ export interface DesktopState {
   creationTabs?: { id: string; title: string; active: boolean; empty: boolean }[]
   model: NaiVersion
   image: NaiImage | null
+  /** 仅向 MCP 提供由 Agent 填写且此后未被手动编辑的新建表单。 */
+  workspaceCreation?: {
+    title: string
+    source: 'blank' | 'current' | 'image'
+    imageName?: string
+    busy: boolean
+    canResume: boolean
+    error?: string
+  }
   workspace: {
     id: string
     revision: number

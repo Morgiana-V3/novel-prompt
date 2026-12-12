@@ -2,6 +2,7 @@ import { contextBridge } from 'electron'
 import type { CanvasWindowApi } from '../shared/contracts/api'
 import { applicationApi } from './api/application'
 import { invoke, on } from './api/bridge'
+import { generationApi } from './api/generation'
 import { imagesApi } from './api/images'
 import { promptsApi } from './api/prompts'
 import { tagsApi } from './api/tags'
@@ -10,11 +11,15 @@ import { workspaceApi } from './api/workspace'
 const sharedApi = {
   copy: applicationApi.copy,
   getSettings: applicationApi.getSettings,
+  getModelSession: applicationApi.getModelSession,
+  onModelSessionChanged: applicationApi.onModelSessionChanged,
+  restoreModelProvider: applicationApi.restoreModelProvider,
   selectAiProfile: applicationApi.selectAiProfile,
   onSettingsChanged: applicationApi.onSettingsChanged,
   naiImportReference: (source: Uint8Array | string) => invoke('nai:import-reference', source),
   naiList: () => invoke('nai:list'),
-  naiSubscription: () => invoke('nai:subscription'),
+  naiSubscription: generationApi.naiSubscription,
+  onNaiAccountRead: generationApi.onNaiAccountRead,
   naiVibeStatuses: imagesApi.naiVibeStatuses,
   naiVibeEncode: imagesApi.naiVibeEncode,
   naiVibeReset: imagesApi.naiVibeReset,
@@ -64,9 +69,13 @@ const canvasApi: CanvasWindowApi = {
   saveProject: (tab, title, session, saveAs) =>
     invoke('canvas:project-save', tab, title, session, saveAs),
   favoriteImage: (id) => invoke('canvas:favorite-image', id),
+  reviewCanvasPrompts: (edit, originals) => invoke('canvas:review-prompts', edit, originals),
   askCanvasAi: (req, ticket) =>
     ticket !== undefined ? invoke('canvas:agent-ask', ticket, req) : invoke('ai:canvas-ask', req),
-  compactCanvasAi: (req) => invoke('ai:canvas-compact', req),
+  compactCanvasAi: (req, ticket) =>
+    ticket !== undefined
+      ? invoke('canvas:agent-compact', ticket, req)
+      : invoke('ai:canvas-compact', req),
   onCanvasAiStream: (callback) => on('ai:canvas-stream', callback),
   collectionsList: () => invoke('collections:list'),
   naiCopyImage: (name) => invoke('nai:copyImage', name),

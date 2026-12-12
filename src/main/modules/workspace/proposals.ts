@@ -7,6 +7,7 @@ import {
   type PageAction,
   type PageWorkspace,
 } from '../../../shared/workspace/model'
+import { assertProposalWeights, reviewPromptSource } from '../prompts/prompt-integrity'
 import { clone, pageEvent } from './snapshot'
 import { checkDraft, validateProposalExecution } from './validation'
 
@@ -56,6 +57,8 @@ export function applyProposalDecision(
         ? clone(proposal.after)
         : applyInpaintChanges(pageDraft(version, proposal.regionId), proposal.changes)
       checkDraft(next, workspace.model)
+      const source = reviewPromptSource(pageDraft(version, proposal.regionId))
+      assertProposalWeights(source.compare(next, true))
       const attachments =
         workspace.messages.find((request) => request.id === message.requestId)?.attachments ?? []
       const previous = version.editor.params.preciseReferences

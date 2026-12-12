@@ -1,3 +1,5 @@
+import { checkReferenceTargets, hasOutfitPreference } from '@shared/generation/references'
+import { referenceSourceLookup } from './canvas-reference-bindings'
 import { canvasEditTargets } from '@shared/canvas-ai'
 import { parseCanvasProposalEdit } from '@shared/canvas-ai-proposal'
 import type { CanvasAiEdit, CanvasAiReferenceMode } from '@shared/canvas-ai'
@@ -31,8 +33,20 @@ export function captureCanvasAiEditGuard(session: CanvasSession): CanvasAiEditGu
 
 function assertPreciseReferenceModel(
   version: NaiVersion,
-  ref: { mode?: CanvasAiReferenceMode; strength?: number },
+  ref: {
+    mode?: CanvasAiReferenceMode
+    strength?: number
+    preferSameOutfit?: boolean
+    targetCharacterIds?: string[]
+  },
+  previousMode?: CanvasAiReferenceMode,
 ) {
+  if (
+    (ref.targetCharacterIds !== undefined || ref.preferSameOutfit !== undefined) &&
+    (version !== 'v5' || !hasOutfitPreference(ref.mode ?? previousMode ?? 'character'))
+  ) {
+    throw new Error('仅 V5 角色类精确参考支持关联角色或沿用服装')
+  }
   if (version === 'v4.5' && (ref.mode === 'costume' || (ref.strength ?? 0) > 1)) {
     throw new Error('V4.5 精确参考不支持服装用途或超过 1 的强度')
   }
@@ -61,18 +75,56 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
       throw new Error(`节点 #${id} 正在执行，请在任务完成后重新读取画布`)
     }
   }
+  const referenceSource = referenceSourceLookup(session.images)
   const targetModels = new Map<
     number | string,
-    { kind: CanvasOperation['kind']; version: NaiVersion }
+    {
+      kind: CanvasOperation['kind']
+      version: NaiVersion
+      characters: CanvasOperation['request']['characters']
+    }
   >()
   for (const id of targets.operationIds) {
     const node = operations.get(id)!
-    targetModels.set(id, { kind: node.kind, version: node.request.version })
+    targetModels.set(id, {
+      kind: node.kind,
+      version: node.request.version,
+      characters: node.request.characters,
+    })
   }
   for (const update of edit.updateOperations ?? []) {
     const model = targetModels.get(update.id)!
     model.kind = update.kind ?? model.kind
     model.version = update.version ?? model.version
+    model.characters = update.characters ?? model.characters
+  }
+  // 先在当前快照中核对变更后还会保留的参考，写入前拦住丢失的角色 ID。
+  for (const update of edit.updateOperations ?? []) {
+    if (update.characters === undefined && update.version === undefined) {
+      continue
+    }
+    const node = operations.get(update.id)!
+    const model = targetModels.get(node.id)!
+    for (const ref of node.request.params.preciseReferences ?? []) {
+      const source = referenceSource(node, 'precise', ref.imageName)
+      const matches = (wire: { role: string; operationId?: number; imageId?: number }) =>
+        !!source &&
+        wire.role === 'precise' &&
+        wire.operationId === node.id &&
+        wire.imageId === source.id
+      if (edit.disconnectWires?.some(matches)) {
+        continue
+      }
+      const patch = edit.connectWires?.find(matches)
+      if (
+        patch?.targetCharacterIds !== undefined ||
+        (patch?.mode && !hasOutfitPreference(patch.mode))
+      ) {
+        continue
+      }
+      assertPreciseReferenceModel(model.version, ref)
+      checkReferenceTargets([ref], model.characters)
+    }
   }
   for (const spec of edit.createOperations ?? []) {
     const version = spec.version ?? defaultCanvasVersion(spec.kind)
@@ -83,7 +135,7 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
       throw new Error('Vibe 参考需要 V4.5 节点')
     }
     if (spec.tempId !== undefined) {
-      targetModels.set(spec.tempId, { kind: spec.kind, version })
+      targetModels.set(spec.tempId, { kind: spec.kind, version, characters: spec.characters ?? [] })
     }
   }
   for (const wire of edit.connectWires ?? []) {
@@ -95,8 +147,47 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
       throw new Error('Vibe 连线需要 V4.5 节点')
     }
     if (wire.role === 'precise') {
-      assertPreciseReferenceModel(target.version, wire)
+      const node = wire.operationId === undefined ? undefined : operations.get(wire.operationId)
+      const previous = node?.request.params.preciseReferences?.find(
+        (ref) =>
+          wire.imageId !== undefined &&
+          referenceSource(node, 'precise', ref.imageName)?.id === wire.imageId,
+      )
+      assertPreciseReferenceModel(target.version, wire, previous?.mode)
+      checkReferenceTargets([wire], target.characters)
     }
+  }
+}
+
+/** 外部助手提案、用户和助手采纳都在这里复核；仅送检查所需的原稿，不发送底图。 */
+export async function checkCanvasPromptChanges(session: CanvasSession, edit: CanvasAiEdit) {
+  const targetIds = new Set(
+    (edit.updateOperations ?? [])
+      .filter(
+        (entry) =>
+          entry.base !== undefined ||
+          entry.negative !== undefined ||
+          entry.characters !== undefined,
+      )
+      .map((entry) => entry.id),
+  )
+  if (!targetIds.size && !edit.createOperations?.length) {
+    return
+  }
+  const originals = session.operations
+    .filter((node) => targetIds.has(node.id))
+    .map(({ id, request }) => ({
+      id,
+      base: request.base,
+      negative: request.negative,
+      characters: request.characters,
+    }))
+  const issue = await window.canvasApi.reviewCanvasPrompts(
+    JSON.parse(JSON.stringify(edit)),
+    JSON.parse(JSON.stringify(originals)),
+  )
+  if (issue) {
+    throw new Error(issue)
   }
 }
 

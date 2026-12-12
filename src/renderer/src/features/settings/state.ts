@@ -1,8 +1,10 @@
+import type { ModelSessionState } from '@shared/prompts/model-session'
 import type { Settings } from '@shared/settings/types'
 import type { UpdateInfo } from '@shared/updates/types'
 import { reactive } from 'vue'
 
 export const settingsState = reactive({
+  modelSession: { mode: 'off', pending: 0, revision: 0 } as ModelSessionState,
   settings: null as Settings | null,
 
   /** 切到设置页后滚动到的区块 id */
@@ -14,6 +16,14 @@ export const settingsState = reactive({
   /** 用户关掉了这次的更新提示 */
   updateDismissed: false,
 })
+
+export function sessionModelLabel() {
+  const session = settingsState.modelSession
+  if (session.mode === 'paused') {
+    return '接管已暂停'
+  }
+  return session.mode === 'active' ? session.agent || '外部助手' : ''
+}
 
 export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   settingsState.settings = await window.api.saveSettings(patch)

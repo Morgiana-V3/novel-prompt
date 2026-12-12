@@ -12,10 +12,15 @@ import {
 } from '@shared/canvas-ai'
 import type { CanvasCommandRequest, CanvasCommandResult } from '@shared/contracts/canvas-command'
 import { markRaw } from 'vue'
-import { assertCanvasProposalTargets, scopeCanvasAiEditGuard } from './canvas-ai-edit-guard'
+import {
+  assertCanvasAiEditCurrent,
+  assertCanvasProposalTargets,
+  checkCanvasPromptChanges,
+  scopeCanvasAiEditGuard,
+} from './canvas-ai-edit-guard'
 import type { SkillConfigItem } from '@shared/skills/types'
 import { modelVision, visionProvider } from '@shared/settings/vision'
-import { settingsState } from '../settings/state'
+import { settingsState, sessionModelLabel } from '../settings/state'
 import AiModelPicker from '../settings/AiModelPicker.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import { DRAG_ASSET_MIME, activeCanvasDrag, clearCanvasDrag } from './canvas-drag'
@@ -375,6 +380,9 @@ const isEditorEmpty = computed(
 )
 
 const configuredModel = computed(() => {
+  if (sessionModelLabel()) {
+    return sessionModelLabel()
+  }
   const settings = settingsState.settings
   if (!settings) {
     return ''
@@ -530,6 +538,9 @@ const contextUsageHint = computed(() => {
   }
   const formatTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
   const approx = usage.estimated ? '约 ' : ''
+  if (!usage.contextWindow) {
+    return `压缩较早对话（最近输入${approx}${formatTokens(usage.promptTokens)} tokens）`
+  }
   return `压缩较早对话（最近输入${approx}${formatTokens(usage.promptTokens)} / ${formatTokens(usage.contextWindow)} tokens）`
 })
 
@@ -564,7 +575,12 @@ function isVisualReference(reference: CanvasAiNodeReference) {
 
 const textOnlyImages = computed(() => {
   const settings = settingsState.settings
-  if (!settings || modelVision(settings.model) !== 'no' || visionProvider(settings)) {
+  if (
+    sessionModelLabel() ||
+    !settings ||
+    modelVision(settings.model) !== 'no' ||
+    visionProvider(settings)
+  ) {
     return false
   }
   return (
@@ -872,6 +888,23 @@ function scrollToLatest(smooth = false) {
     const animate = smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     list.scrollTo({ top: list.scrollHeight, behavior: animate ? 'smooth' : 'instant' })
   }
+}
+
+async function revealMessage(id: string) {
+  await nextTick()
+  const list = messagesRef.value
+  const target = Array.from(
+    messageFlow.value?.querySelectorAll<HTMLElement>('article[data-message-id]') ?? [],
+  ).find((element) => element.dataset.messageId === id)
+  if (!list || !target) {
+    throw new Error('当前会话中找不到这条消息，请重新读取画布')
+  }
+  // 不切对话、不改草稿。仅滚动消息区，保持底部跟随的状态和手动滚动一致。
+  target.scrollIntoView({
+    block: target.offsetHeight > list.clientHeight ? 'start' : 'center',
+    behavior: 'instant',
+  })
+  trackScroll()
 }
 
 const resizeStart = ref<{ x: number; width: number; pointerId: number } | null>(null)
@@ -1739,6 +1772,7 @@ async function applyProposal(message: CanvasChatMessage, commandId?: string) {
   proposal.error = ''
   const session = props.session
   try {
+    await checkCanvasPromptChanges(session, proposal.edit)
     const placedDimensions = new Map<string, { width: number; height: number }>()
     const placedByTempId = new Map<string, string>()
     for (const placed of proposal.edit.placeImages ?? []) {
@@ -1883,12 +1917,10 @@ async function submitQuestion(agent?: AgentQuestion) {
     agent?.frontendId,
     activeValid,
   )
-  if (!agent) {
-    nearBottom.value = true
-    await nextTick()
-    if (thread === conversation.value) {
-      scrollToLatest()
-    }
+  nearBottom.value = true
+  await nextTick()
+  if (thread === conversation.value) {
+    scrollToLatest()
   }
   return reply
 }
@@ -1928,6 +1960,25 @@ async function runCanvasCommand(
   request: CanvasCommandRequest,
 ): Promise<Partial<CanvasCommandResult>> {
   const action = request.action
+  if (action.kind === 'compact_ai') {
+    const thread = conversation.value
+    if (thread.id !== action.threadId || thread.messages.at(-1)?.id !== action.lastMessageId) {
+      throw new Error('当前对话或消息已改变，请重新读取画布')
+    }
+    if (!canManualCompact.value || hasCanvasChatDraft(thread) || thread.importingAttachments) {
+      throw new Error('请先处理草稿或等待当前请求结束，至少需要 6 条未压缩消息')
+    }
+    const previous = thread.contextSummary?.compactedCount ?? 0
+    await compactCanvasThread(thread, props.title, request.requestId)
+    const count = (thread.contextSummary?.compactedCount ?? 0) - previous
+    if (thread.error || count <= 0) {
+      throw new Error(thread.error || '较早的对话未压缩')
+    }
+    return {
+      message: `已将 ${count} 条早期消息整理为摘要，原消息仍保留。`,
+      messageId: action.lastMessageId,
+    }
+  }
   if (action.kind === 'apply_proposal') {
     const thread = conversations.value.find((entry) =>
       entry.messages.some((message) => message.id === action.proposalId),
@@ -1965,6 +2016,13 @@ async function runCanvasCommand(
       action.edit,
       referencedIds,
     )
+    const session = props.session
+    await checkCanvasPromptChanges(session, action.edit)
+    await window.canvasApi.checkCanvasCommand(request.requestId)
+    if (session !== props.session || thread !== conversation.value || thread.pending) {
+      throw new Error('画布或会话已变化，请重新读取后提交方案')
+    }
+    assertCanvasAiEditCurrent(session, guard)
     const message: CanvasChatMessage = {
       id: crypto.randomUUID(),
       origin: 'external',
@@ -1974,6 +2032,10 @@ async function runCanvasCommand(
       proposal: { edit: action.edit, guard: markRaw(guard), applying: false, error: '' },
     }
     thread.messages.push(message)
+    await nextTick()
+    if (thread === conversation.value) {
+      scrollToLatest()
+    }
     return { messageId: message.id, proposalId: message.id }
   }
   if (hasCanvasChatDraft(thread) || thread.importingAttachments) {
@@ -2044,7 +2106,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', closePopoversOnOutsidePress)
 })
 
-defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
+defineExpose({ focusInput, runCanvasCommand, attachNodeReference, revealMessage })
 </script>
 
 <template>
@@ -2244,6 +2306,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference })
           >
             <article
               :aria-label="messageLabel(message)"
+              :data-message-id="message.id"
               :class="'chat-' + message.role"
             >
               <div

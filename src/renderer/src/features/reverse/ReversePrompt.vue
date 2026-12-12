@@ -3,12 +3,9 @@ import { computed, ref, watch } from 'vue'
 import type { AiOptimizeResult, InpaintDraft } from '@shared/prompts/types'
 import type { NaiGenRequest } from '@shared/generation/types'
 import type { FrontendRequest, FrontendContext } from '@shared/contracts/desktop'
-import {
-  MAX_CHARACTERS,
-  isGridPosition,
-  parsePosition,
-  joinPrompt,
-} from '@shared/generation/presets'
+import { MAX_CHARACTERS, isGridPosition, parsePosition } from '@shared/generation/presets'
+import { withArtistMix } from '@shared/reverse/artist-source'
+import { useReverseArtists } from './use-reverse-artists'
 import ReversePromptResult from './ReversePromptResult.vue'
 import ReverseTagBoard from './ReverseTagBoard.vue'
 import { importGenerationRequest } from '../prompts/public/import-export'
@@ -43,8 +40,9 @@ const params = computed(() => ({
   seed: null,
   count: 1,
 }))
-const includeArtist = ref(true)
-const artist = computed(() => (includeArtist.value ? props.artistStyle : ''))
+const { recorded, artist, source, select, protectDraft, warning, conflict, inspecting, ready } =
+  useReverseArtists(props)
+const artistSource = computed({ get: () => source.value, set: select })
 const proposal = ref<AiOptimizeResult | null>(null)
 const notes = ref('')
 const diagnostics = ref<string[]>([])
@@ -52,7 +50,7 @@ const error = ref('')
 const composing = ref(false)
 const cancelRequested = ref(false)
 const running = computed(() => composing.value)
-const locked = computed(() => props.disabled || running.value)
+const locked = computed(() => props.disabled || running.value || inspecting.value)
 const hasDraft = computed(
   () => !!draft.value.base.trim() || draft.value.characters.some((role) => role.prompt.trim()),
 )
@@ -161,7 +159,6 @@ watch(
     proposal.value = null
     notes.value = ''
     diagnostics.value = []
-    includeArtist.value = true
     dimensions.value = null
     error.value = ''
     if (!file) {
@@ -247,6 +244,7 @@ function applyResult(result: AiOptimizeResult) {
       characters: result.characters,
     }),
   )
+  protectDraft(result.protectedArtists)
   notes.value = result.notes
   diagnostics.value = [
     ...(result.invalid.length ? [`仍需确认的标签：${result.invalid.join('、')}`] : []),
@@ -260,24 +258,30 @@ function adopt() {
   }
 }
 function request(style = artist.value): NaiGenRequest {
+  if (inspecting.value) {
+    throw new Error('请稍候，正在核对原图记录')
+  }
+  if (style && conflict.value) {
+    throw new Error(conflict.value)
+  }
   if (proposal.value || !hasDraft.value || problems.value.length) {
     throw new Error(problems.value.join('；') || '请先采纳完整提示词草稿')
   }
   return JSON.parse(
     JSON.stringify({
       ...draft.value,
-      base: joinPrompt(style, draft.value.base),
+      base: withArtistMix(draft.value.base, style),
       version: version.value,
       params: params.value,
     }),
   )
 }
-async function transfer() {
+async function transfer(title?: string) {
   if (locked.value) {
     throw new Error('请等待反推完成')
   }
   const candidate = request()
-  if (!openTabForLoad(`反推 · ${props.file?.name ?? '参考图'}`)) {
+  if (!openTabForLoad(title?.trim() || `反推 · ${props.file?.name ?? '参考图'}`)) {
     throw new Error('暂时无法打开生图标签，反推草稿已保留')
   }
   await importGenerationRequest(candidate, '已带入完整反推提示词')
@@ -304,6 +308,10 @@ function desktopState() {
     version: version.value,
     params: params.value,
     artist: artist.value,
+    artistSource: source.value,
+    artistRecommended: props.artistStyle,
+    artistRecorded: recorded.value,
+    artistWarning: warning.value,
     running: running.value,
     error: error.value,
   }
@@ -312,7 +320,24 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
   if (locked.value) {
     throw new Error('图片反推正在处理，请稍后再操作')
   }
+  const file = props.file
+  const previousArtist = artist.value
+  const previousDraft = draft.value
+  const previousProposal = proposal.value
+  const previousStyle = props.artistStyle
+  const model = version.value
   await context.step(input.label)
+  if (
+    file !== props.file ||
+    previousArtist !== artist.value ||
+    previousStyle !== props.artistStyle ||
+    previousDraft !== draft.value ||
+    previousProposal !== proposal.value ||
+    model !== version.value ||
+    locked.value
+  ) {
+    throw new Error('反推内容已变化，请重新读取当前状态')
+  }
   const abort = () => {
     void cancel().catch(reportError)
   }
@@ -333,6 +358,7 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
         negative: candidate.draft.negative,
         characters: JSON.parse(JSON.stringify(candidate.draft.characters)),
         notes: `外部 Agent 建议：${candidate.summary}`,
+        protectedArtists: input.protectedArtists,
         invalid: [],
         dropped: null,
         fidelity: [],
@@ -346,7 +372,10 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
       }
       adopt()
     } else if (input.action === 'reverse-transfer') {
-      await transfer()
+      if (input.artist_source) {
+        select(input.artist_source)
+      }
+      await transfer(input.title)
     }
   } finally {
     context.signal.removeEventListener('abort', abort)
@@ -359,6 +388,7 @@ defineExpose({
   compose,
   cancel,
   request,
+  ready,
   desktopState,
   frontendAction,
 })
@@ -405,6 +435,43 @@ defineExpose({
     >
       {{ error }}
     </p>
+    <div
+      v-if="!proposal && hasDraft && (artistStyle || recorded || warning)"
+      class="artist-transfer"
+    >
+      <label class="artist-choice">
+        复制或带入时
+        <select
+          v-model="artistSource"
+          :disabled="locked || !!conflict"
+        >
+          <option value="none">不附加画师</option>
+          <option
+            v-if="recorded"
+            value="recorded"
+          >
+            保留原图画师串
+          </option>
+          <option
+            v-if="artistStyle"
+            value="recommended"
+          >
+            使用识别推荐
+          </option>
+        </select>
+      </label>
+      <code v-if="artist">{{ artist }}</code>
+      <span
+        v-if="warning"
+        class="hint"
+        >{{ warning }}</span
+      >
+      <span
+        v-if="artistSource === 'recommended'"
+        class="hint"
+        >推荐仅表示画风相似，不代表原图用了这些画师。</span
+      >
+    </div>
     <template v-if="proposal || hasDraft">
       <div
         v-if="proposal"
@@ -431,15 +498,6 @@ defineExpose({
         v-if="!proposal"
         class="actions"
       >
-        <label
-          v-if="artistStyle"
-          class="artist-choice"
-          ><input
-            v-model="includeArtist"
-            type="checkbox"
-            :disabled="locked"
-          />带入时包含推荐画师串</label
-        >
         <button
           class="btn small ghost"
           :disabled="locked || !!problems.length"
@@ -510,6 +568,19 @@ defineExpose({
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.artist-transfer {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.artist-transfer code {
+  color: var(--text2);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .artist-choice {

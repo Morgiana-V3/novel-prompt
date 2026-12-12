@@ -11,7 +11,7 @@ import { toast } from '../../shared/lib/notifications'
 import { cleanErr } from '../../shared/lib/format'
 import { readField, writeField, fieldLabel, fieldList, sameField, validField } from './actions'
 import { type FieldRef } from './state'
-import { findTextBlock } from '@shared/generation/presets'
+import { formatPromptSpacing } from '@shared/prompts/format'
 import { promptSelectionRanges, removePromptTokens } from '@shared/prompts/remove-tokens'
 import { revealTextareaRange } from '../../shared/lib/reveal-textarea-range'
 import { highlightTextareaRanges } from '../../shared/lib/textarea-highlights'
@@ -179,6 +179,9 @@ const groups = computed(() => {
   }
 })
 
+const bulkUnknown = computed(() => groups.value.unknown.filter((token) => !token.artistRole))
+const bulkAliases = computed(() => groups.value.alias.filter((token) => !token.artistRole))
+
 /** 检查摘要：只列有数量的项，问题排在前面；点一下滚动到对应分组 */
 const summary = computed(() => {
   const stats = result.value?.stats
@@ -194,9 +197,9 @@ const summary = computed(() => {
     },
     {
       kind: 'alias',
-      label: '可改写',
+      label: '别名',
       count: stats.alias,
-      title: '别名或非标准写法，可一键改成标准 tag',
+      title: '批量修正会保留画师串及其共用权重组',
     },
     {
       kind: 'other',
@@ -329,13 +332,13 @@ function replaceWith(analyzedToken: AnalyzedToken, tag: TagInfo) {
 function fixAllAliases() {
   if (
     applyReplacements(
-      groups.value.alias.map((analyzedToken) => ({
+      bulkAliases.value.map((analyzedToken) => ({
         t: analyzedToken,
         text: replacement(analyzedToken, analyzedToken.aliasOf!),
       })),
     )
   ) {
-    toast('已全部修正为标准写法')
+    toast('已修正普通别名，保留画师串和共用权重组')
   }
 }
 
@@ -347,51 +350,20 @@ function removeToken(analyzedToken: AnalyzedToken) {
 }
 
 function removeAllUnknown() {
-  if (!currentTokens(groups.value.unknown)) {
+  if (!currentTokens(bulkUnknown.value)) {
     return
   }
-  setPrompt(removePromptTokens(text.value, groups.value.unknown))
-  toast('已移除不存在的 tag，可 Ctrl+Z 撤销')
+  setPrompt(removePromptTokens(text.value, bulkUnknown.value))
+  toast('已移除未收录的普通词，保留画师串和共用权重组，可 Ctrl+Z 撤销')
 }
 
-/**
- * 整理格式：逗号/换行统一为「, 」分隔，压缩多余空白。
- * 与解析器保持一致：换行也是分隔符（避免把两个 tag 合并成一个），
- * 引号内文字与 Text: 块原样保留。
- */
 function formatPrompt() {
-  const src = text.value
-  const textAt = findTextBlock(src)
-  const parts: string[] = []
-  let buf = ''
-  let inQuote = false
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i]
-    if (i === textAt) {
-      buf += src.slice(i)
-      break
-    }
-    if (ch === '"') {
-      inQuote = !inQuote
-    }
-    if (!inQuote && (ch === ',' || ch === '\n' || ch === '\r')) {
-      parts.push(buf)
-      buf = ''
-      continue
-    }
-    buf += ch
+  if (!result.value || resultStale.value) {
+    toast('正在检查画师串，请稍后再整理')
+    return
   }
-  parts.push(buf)
-  const out = parts
-    .map((text2) =>
-      text2.includes('"') || /text:/i.test(text2)
-        ? text2.trim()
-        : text2.replace(/\s+/g, ' ').trim(),
-    )
-    .filter(Boolean)
-    .join(', ')
-  setPrompt(out)
-  toast('已整理格式')
+  setPrompt(formatPromptSpacing(text.value, result.value.tokens))
+  toast('已整理格式，保留画师串和共用权重组')
 }
 </script>
 
@@ -469,6 +441,13 @@ function formatPrompt() {
           </button>
         </div>
       </div>
+      <p
+        v-for="warning in new Set(result?.weightWarnings ?? [])"
+        :key="warning"
+        class="evidence-note warn"
+      >
+        {{ warning }}
+      </p>
       <div
         v-if="!tagState.db?.loaded"
         class="empty"
@@ -516,13 +495,14 @@ function formatPrompt() {
           <h3>词库未收录</h3>
           <span class="group-count">{{ groups.unknown.length }}</span>
           <button
+            v-if="bulkUnknown.length"
             class="btn ghost small ml-auto"
             @click="removeAllUnknown"
           >
             <Icon
               name="trash"
               :size="14"
-            />全部移除
+            />{{ bulkUnknown.length === groups.unknown.length ? '全部移除' : '移除普通词' }}
           </button>
         </div>
         <TransitionGroup
@@ -547,7 +527,11 @@ function formatPrompt() {
               class="unknown-head"
               @click="locate(group, $event)"
             >
-              <span class="tag-raw wavy">{{ group.prefix ?? '' }}{{ group.core }}</span>
+              <span
+                class="tag-raw"
+                :class="{ wavy: !group.artistRole }"
+                >{{ group.raw }}</span
+              >
               <span
                 v-if="group.section"
                 class="muted small"
@@ -565,7 +549,13 @@ function formatPrompt() {
               </button>
             </div>
             <div
-              v-if="group.suggestions?.length"
+              v-if="group.artistRole"
+              class="muted small"
+            >
+              {{ group.warning || '与画师共用权重，批量操作会保留。' }}
+            </div>
+            <div
+              v-else-if="group.suggestions?.length"
               class="suggest"
             >
               <span class="muted small">是不是想找：</span>
@@ -608,13 +598,14 @@ function formatPrompt() {
           <h3>别名 / 非标准写法</h3>
           <span class="group-count">{{ groups.alias.length }}</span>
           <button
+            v-if="bulkAliases.length"
             class="btn ghost small ml-auto"
             @click="fixAllAliases"
           >
             <Icon
               name="check"
               :size="14"
-            />全部修正
+            />{{ bulkAliases.length === groups.alias.length ? '全部修正' : '修正普通别名' }}
           </button>
         </div>
         <TransitionGroup
@@ -636,7 +627,12 @@ function formatPrompt() {
             @keydown.space.self.prevent="locate(group, $event)"
             @click="locate(group, $event)"
           >
-            <span class="tag-raw">{{ group.core }}</span>
+            <span class="tag-raw">{{ group.raw }}</span>
+            <span
+              v-if="group.artistRole"
+              class="muted small"
+              >画师串 · 批量保留</span
+            >
             <span class="arrow"
               ><Icon
                 name="arrow"

@@ -5,7 +5,7 @@ import Icon from '../../shared/ui/Icon.vue'
 import ThemeSelect from '../../shared/ui/ThemeSelect.vue'
 import { vSegIndicator } from '../../shared/lib/seg-indicator'
 import SharedParams from '../generation/components/SharedParams.vue'
-import { isGenerateKind, operationLabel, operationSize } from './operations'
+import { isGenerateKind, operationLabel, operationSchedule, operationSize } from './operations'
 import type { CanvasAsset, CanvasOperation } from './session'
 
 const card = defineModel<CanvasOperation>('card', { required: true })
@@ -15,6 +15,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ references: [] }>()
 const params = computed(() => card.value.request.params)
+const schedule = computed(() => operationSchedule(card.value))
 const targetSize = computed(() => operationSize(card.value, props.source))
 const samplerLabels: Record<NaiSampler, string> = {
   k_euler_ancestral: 'Euler Ancestral',
@@ -233,7 +234,7 @@ function setMargin(side: keyof typeof margins, event: Event) {
         <summary>
           高级设置
           <span
-            >{{ samplerLabels[params.sampler] }} · {{ params.noiseSchedule }} · Rescale
+            >{{ samplerLabels[params.sampler] }} · {{ schedule ?? params.noiseSchedule }} · Rescale
             {{ params.cfgRescale }}</span
           >
         </summary>
@@ -267,6 +268,9 @@ function setMargin(side: keyof typeof margins, event: Event) {
               :options="schedules"
               :disabled="disabled"
             />
+            <small v-if="schedule && schedule !== params.noiseSchedule">
+              此操作实际使用 {{ schedule }}，保留所选配置。
+            </small>
           </div>
         </div>
       </details>

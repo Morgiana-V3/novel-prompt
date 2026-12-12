@@ -1,3 +1,4 @@
+import { modelSessionState } from './agent-model'
 import {
   MAX_CHARACTERS,
   isGridPosition,
@@ -16,9 +17,12 @@ import type {
 } from '../../../shared/prompts/types'
 import { extractJson, paidChatError, type ChatInputMessage } from '../../providers/chat/client'
 import { reverseReference, reverseSystemPrompt } from './reverse-reference'
-import { composeSkills } from '../skills/service'
+import { composeTaskSkills } from '../skills/service'
 import { getSettings } from '../settings/service'
 import { analyzePrompt } from './analyzer'
+import { optimizationGuard } from './optimization-review'
+import { interactionIssues } from '../../../shared/prompts/interactions'
+import { ARTIST_GUIDANCE, PEOPLE_GUIDANCE, reviewReverseDraft } from './prompt-integrity'
 import { chat } from './chat'
 import { gatherEvidence, type EvSection } from './evidence'
 import { TAG_TOOL_DEFS as TOOLS, runTool, type ToolLog } from './tag-tools'
@@ -44,27 +48,29 @@ function systemPrompt(version: NaiVersion, skillText: string): string {
 ---
 # 程序约定（优先于所有 Skill）
 - 目标模型：**${modelName}**（只使用该版本适用的语法与 tag，Skill 中标注另一版本专用的内容不要使用）
-- 工具：search_tags / validate_tags 查询本地 tag 库；related_tags / tag_wiki 联网查询 Danbooru 共现统计与释义（按需使用，不必每个 tag 都查）。除 NAI 专用质量词和自然语言片段外，**所有 tag 必须来自工具返回的结果**。
+- 工具：search_tags / validate_tags 查询本地 tag 库，related_tags / tag_wiki 联网查询 Danbooru 共现统计与释义。新写的普通 tag 须有查询依据。原稿保留项、NAI 专用词、画面文字和自然语言不受新增词校验限制。
+- ${ARTIST_GUIDANCE}
+- ${PEOPLE_GUIDANCE}
+- 修改前区分原稿、用户目标和自动追加词。先确定要改的字段，再做最小改动。已有稿不套用从零编排的排序。避免同时改变多个无关因素。没有实图时不要断言噪点成因，也不能把词库分类当成实际成图效果。
 - 查询以已有证据为起点：本地解析已确认的词不重搜；新增的已知拼写批量校验，缺失或语义不确定时才批量搜索。英文关系句不作为 tag 查询。用户明确的年龄等限定必须保留在实际提示词，不能用额外限定年龄或体型的近义词替代；无准确 tag 时保留英文描述。
 - 本软件按以下写法解析提示词：
   - tag 之间用英文逗号分隔；英文自然语言短句的句内不用逗号，以句号结尾（句内逗号会把句子拆碎）。
-  - 权重写法：\`{tag}\` / \`[tag]\` / \`1.2::tag::\`。
+  - 权重写法：\`{tag}\` / \`[tag]\` / \`1.2::tag ::\`。负数、0 和小于 1 的权重有不同含义，不能改写成正向强调或移入负面。
   - 画面文字写成 \`Text: 文字\`，放在所在提示词（主提示词或某条角色提示词）的**最末尾**，之后不能再接任何内容。
   - 互动前缀 \`source#动作\` / \`target#动作\` / \`mutual#动作\` 只能写在角色提示词里。
 - 角色提示词（characters）：${pos}。它是带位置的区域提示词，内容会集中在 position 附近。
 - 完成后只输出一个 JSON 对象（不要多余文字）：
 {"verdict":"changes 或 converged","verdictReason":"一句话说明为什么需要修改或为什么已达标","positive":"主提示词","negative":"完整的负面提示词，可空","characters":[{"prompt":"角色提示词","position":"位置","negative":"该角色的负面提示词，可空"}],"assessment":"整体评估，一两句话","changes":[{"scope":"positive","text":"twin tails → twintails","basis":"rule","evidence":"validate_tags：别名"}]}
 - **稳定性原则（收敛）**：优化的目标是一次修到位，而不是每轮都找新问题。只在有明确问题时修改：硬规则错误（rule）、工具数据证实的问题（data）、违反启用 Skill 的明确要求（doc），或用户本次提出的要求。以下都**不算问题**，不要改：同义替换、措辞润色、调换词条顺序、调整空格/逗号/大小写、把已正确的写法换成另一种等价写法、增删不影响画面的修饰词。没有上述明确问题时，verdict 填 converged，positive / negative / characters 原样返回，changes 为空（审美建议仍可放 scope=optional）。有修改时 verdict 填 changes，每条修改都要能说出具体问题。
-- scope 取 positive / character / negative / optional。basis 取值：rule = 可被程序校验的硬规则（tag 不存在、别名、语法、版本、位置写法）；data = 统计数据或工具结果；doc = 依据启用的 Skill 或官方文档（evidence 写出 Skill 名称）；taste = 你自己的审美判断。**basis 为 taste 的内容只能放在 scope=optional，不能直接改进提示词**；按 Skill 要求做的修改属于 doc，不是 taste。
+- scope 取 positive / character / negative / optional。basis 取值：rule = 可被程序校验的硬规则（语法、版本、位置写法）；data = 统计数据或工具结果；doc = 依据启用的 Skill 或官方文档（evidence 写出 Skill 名称）；taste = 你自己的审美判断。**basis 为 taste 的内容只能放在 scope=optional，不能直接改进提示词**；按 Skill 要求做的修改属于 doc，不是 taste。
+- assessment 只谈原稿能证实的事实和具体目标，区分“没有限定光线强弱”和“画面过曝”这样的推测。changes 逐项对照实际结果，只写真的改动。不要把保留项、复述原句或无关审美建议列为修改。用户只要求一处时，仅改对应短语，避免扩写整段。必要时提示保留特定区域可考虑局部重绘，不承诺仅靠提示词锁定原图。
 - 删除或改写了用户原有的内容时，changes 的 text 里要写出原文；Text: 块里的文字必须逐字符保留。
 - scope=character 的每条说明必须用 characterIndex（从 0 开始）、characterField（prompt / negative / position）定位到一个角色字段。characterSide=after 表示输出角色列表；删除角色用 characterSide=before 和输入列表的序号。涉及多个角色或字段时分别写明，不把多项解释混在一起。无法归属具体字段的整体建议用 optional。
-- 不需要角色提示词时 characters 为 []。`
+- 不需要角色提示词时 characters 为 []。优化时保留原角色顺序、负面和已有的空位，不为调整其他字段而删掉角色。`
 }
 
 function buildSections(req: AiOptimizeRequest): EvSection[] {
-  const chars = (req.characters ?? []).filter(
-    (character) => character.prompt?.trim() || character.negative?.trim(),
-  )
+  const chars = req.characters ?? []
   const mk = (label: string, text: string, negative: boolean): EvSection => ({
     label,
     negative,
@@ -85,8 +91,13 @@ function precheck(req: AiOptimizeRequest, sections: EvSection[]): string[] {
   const lines: string[] = []
   for (const section of sections) {
     for (const analyzedToken of section.tokens) {
+      if (analyzedToken.artistRole) {
+        continue
+      }
       if (analyzedToken.status === 'unknown') {
-        lines.push(`- [${section.label}]「${analyzedToken.raw}」不存在`)
+        lines.push(
+          `- [${section.label}]「${analyzedToken.raw}」本地未收录，仅供核对。不可据此删除或替换`,
+        )
       } else if (analyzedToken.status === 'alias') {
         lines.push(
           `- [${section.label}]「${analyzedToken.raw}」是别名，标准写法 ${analyzedToken.aliasOf!.display}`,
@@ -117,7 +128,12 @@ function precheck(req: AiOptimizeRequest, sections: EvSection[]): string[] {
   if (chars.length > limit) {
     lines.push(`- 角色数 ${chars.length} 超过当前模型上限 ${limit}`)
   }
-  lines.push(...positionProblems(chars, req.version).map((text) => `- ${text}`))
+  lines.push(
+    ...interactionIssues(req.prompt, req.characters).map(
+      (issue) => `- [${issue.where}] ${issue.text}`,
+    ),
+  )
+  lines.push(...positionProblems(req.characters, req.version).map((text) => `- ${text}`))
   return lines
 }
 
@@ -126,7 +142,7 @@ function positionProblems(chars: AiCharacter[], version: NaiVersion): string[] {
   const out: string[] = []
   chars.forEach((character, i) => {
     const path = character.position?.trim()
-    if (!path) {
+    if (!character.prompt.trim() || !path) {
       return
     }
     if (version === 'v4.5' && !isGridPosition(path)) {
@@ -145,6 +161,7 @@ function userPrompt(
   rules: string[],
   dataIssues: string[],
   evidenceBlock: string,
+  protection: string,
 ): string {
   let task = req.mode === 'semantic' ? '将用户描述转换为提示词。' : '根据用户要求调整已有提示词。'
   if (req.referenceImage) {
@@ -161,8 +178,13 @@ function userPrompt(
       description: req.instruction,
       base: req.prompt,
       negative: req.negative,
-      characters: req.characters,
+      characters: req.characters.map(({ prompt, negative, position }) => ({
+        prompt,
+        negative,
+        position,
+      })),
     }),
+    protection,
     rules.length ? '本地解析检查：\n' + rules.join('\n') : '',
     dataIssues.length ? '数据检查：\n' + dataIssues.join('\n') : '',
     evidenceBlock,
@@ -175,7 +197,7 @@ function userPrompt(
 /** 上一轮的修改与当前状态：已全部采纳时要求只修正新出现的硬问题 */
 function previousRoundBlock(req: AiOptimizeRequest): string {
   const previous = req.previous
-  if (!previous || req.mode !== 'optimize') {
+  if (!previous || req.mode !== 'optimize' || req.allowArtistChanges) {
     return ''
   }
   const changes = (Array.isArray(previous.changes) ? previous.changes : [])
@@ -194,33 +216,20 @@ function collectInvalid(result: AiOptimizeResult, version: NaiVersion): string[]
     result.negative,
     ...result.characters.flatMap((character) => [character.prompt, character.negative ?? '']),
   ]
+  const preserved = new Set(result.protectedArtists)
   const bad = new Set<string>()
   for (const text of texts) {
     for (const analyzedToken of analyzePrompt(text ?? '', version).tokens) {
-      if (analyzedToken.status === 'unknown' || analyzedToken.status === 'alias') {
+      if (
+        !preserved.has(analyzedToken.raw) &&
+        !(preserved.size && analyzedToken.artistRole === 'shared') &&
+        (analyzedToken.status === 'unknown' || analyzedToken.status === 'alias')
+      ) {
         bad.add(analyzedToken.raw)
       }
     }
   }
   return [...bad]
-}
-
-/** 程序支持的互动前缀位置。编排方法由启用的 Skill 决定。 */
-function regionIssues(req: AiOptimizeRequest, result: AiOptimizeResult): string[] {
-  const modelVersion = req.version
-  const out: string[] = []
-  const main = analyzePrompt(result.positive, modelVersion).tokens
-
-  const misplaced = main
-    .filter((analyzedToken) => analyzedToken.kind === 'action')
-    .map((analyzedToken) => `${analyzedToken.prefix}${analyzedToken.core}`)
-  if (misplaced.length) {
-    out.push(
-      `主提示词里出现了互动前缀 ${misplaced.join(', ')}：source# / target# / mutual# 只能写在角色提示词里，请移到主动方 / 被动方各自的角色提示词`,
-    )
-  }
-
-  return out
 }
 
 /** 模型上限、位置格式、互动前缀与修改依据的程序校验。 */
@@ -248,8 +257,12 @@ function structureIssues(req: AiOptimizeRequest, result: AiOptimizeResult): stri
       }
     })
   }
-  out.push(...positionProblems(chars, version))
-  out.push(...regionIssues(req, result))
+  out.push(...positionProblems(result.characters, version))
+  out.push(
+    ...interactionIssues(result.positive, result.characters).map(
+      (issue) => `${issue.where}：${issue.text}`,
+    ),
+  )
   const taste = result.changes.filter(
     (change) => change.basis === 'taste' && change.scope !== 'optional',
   )
@@ -403,16 +416,21 @@ function normalizeChanges(raw: unknown): AiChange[] {
     .filter((change) => change.text)
 }
 
-function normalizeResult(raw: Record<string, unknown>, evidence: EvidenceInfo): AiOptimizeResult {
+function normalizeResult(
+  raw: Record<string, unknown>,
+  evidence: EvidenceInfo,
+  preserveSlots: boolean,
+): AiOptimizeResult {
   const chars = Array.isArray(raw.characters) ? (raw.characters as Partial<AiCharacter>[]) : []
   const normalizedCharacters = chars.map((character) => ({
-    prompt: String(character?.prompt ?? '').trim(),
+    prompt: String(character?.prompt ?? ''),
     position: character?.position ? String(character.position).trim() : undefined,
-    negative: character?.negative ? String(character.negative).trim() : undefined,
+    negative: character?.negative ? String(character.negative) : undefined,
   }))
+  const keep = (character: AiCharacter) => preserveSlots || !!character.prompt.trim()
   const indices = new Map<number, number>()
   normalizedCharacters.forEach((character, index) => {
-    if (character.prompt) {
+    if (keep(character)) {
       indices.set(index, indices.size)
     }
   })
@@ -426,7 +444,7 @@ function normalizeResult(raw: Record<string, unknown>, evidence: EvidenceInfo): 
   return {
     positive: String(raw.positive ?? ''),
     negative: String(raw.negative ?? ''),
-    characters: normalizedCharacters.filter((character) => character.prompt),
+    characters: normalizedCharacters.filter(keep),
     notes: String(raw.assessment ?? raw.notes ?? '').trim(),
     verdict: parseVerdict(raw.verdict),
     verdictReason: String(raw.verdictReason ?? '').trim(),
@@ -448,12 +466,27 @@ export async function optimizePrompt(
     throw new Error('图片反推必须使用语义生成模式')
   }
   const sections = buildSections(req)
+  const guard = reference ? undefined : optimizationGuard(req)
+  if (guard?.protectedArtists.length) {
+    onStep('已识别并保护画师串和共用权重，本轮仅调整其他内容')
+  }
   const rules = precheck(req, sections)
-  const ev = await gatherEvidence(sections, onStep, signal)
+  const ev = await gatherEvidence(
+    sections,
+    onStep,
+    signal,
+    req.allowArtistChanges === true && !reference,
+  )
   const dataIssues = ev.issues.map((issue) => `- [${issue.where}] ${issue.text}`)
 
   // 图片反推与创作规则隔离：不加载 Skill 正文，也不向模型开放 Skill 资料读取。
-  const skills = reference ? undefined : composeSkills('optimize', req.version)
+  const skills = reference
+    ? undefined
+    : composeTaskSkills('optimize', req.version, [
+        req.instruction,
+        req.prompt,
+        ...req.characters.map((c) => c.prompt),
+      ])
   const system = reference
     ? reverseSystemPrompt(req.version)
     : systemPrompt(req.version, skills!.text)
@@ -462,13 +495,15 @@ export async function optimizePrompt(
     system,
     ev.block,
     ev.info,
-    settings.model,
-    settings.baseUrl,
-    settings.reasoningEffort,
+    modelSessionState().mode === 'active'
+      ? ['session', modelSessionState().agent]
+      : [settings.model, settings.baseUrl, settings.reasoningEffort],
   ])
   if (
     !reference &&
+    modelSessionState().mode === 'off' &&
     !rules.length &&
+    !guard?.warnings.length &&
     !dataIssues.length &&
     !ev.info.failed.length &&
     canReuseReview(req, reviewContext)
@@ -494,9 +529,10 @@ export async function optimizePrompt(
         reviewContext,
       ),
       reused: true,
+      protectedArtists: guard?.protectedArtists,
     }
   }
-  const prompt = userPrompt(req, rules, dataIssues, ev.block)
+  const prompt = userPrompt(req, rules, dataIssues, ev.block, guard?.instructions ?? '')
   const messages: ChatInputMessage[] = [
     {
       role: 'system',
@@ -527,6 +563,7 @@ export async function optimizePrompt(
     onStep(forced ? 'AI 正在整理最终结果…' : 'AI 思考中…')
     // 始终携带 tools：DeepSeek 思考模式下带 tools 的多轮对话需要完整回传 reasoning_content
     const msg = await chat(messages, {
+      task: reference ? 'reverse' : req.mode,
       requireVision: !!reference,
       json: true,
       skillSnapshot: skills?.snapshot,
@@ -567,10 +604,16 @@ export async function optimizePrompt(
     if (typeof raw.positive !== 'string') {
       throw paidChatError('AI 返回的优化结果缺少有效的主提示词字段')
     }
-    result = normalizeResult(raw, evidence())
-    result.invalid = collectInvalid(result, req.version)
-    result.dropped = req.mode === 'optimize' ? droppedItems(req, result) : null
-    result.fidelity = fidelityIssues(req, result)
+    if (
+      req.mode === 'optimize' &&
+      ((req.negative.trim() && typeof raw.negative !== 'string') ||
+        (req.characters.length && !Array.isArray(raw.characters)))
+    ) {
+      throw paidChatError('AI 没有返回完整负面词或角色列表，原稿已保留')
+    }
+    const preserveSlots =
+      req.mode === 'optimize' && req.characters.some((character) => !character.prompt.trim())
+    result = normalizeResult(raw, evidence(), preserveSlots)
     break
   }
 
@@ -578,20 +621,35 @@ export async function optimizePrompt(
     throw paidChatError('AI 在工具查询轮数上限内未返回最终结果')
   }
   // 收敛校验：AI 判定已达标或只做了无实质改写时保持原提示词，警告按最终内容重算
-  const stable = stabilizeResult(req, result)
-  if ((stable.stabilized?.length ?? 0) !== (result.stabilized?.length ?? 0)) {
-    stable.invalid = collectInvalid(stable, req.version)
-    stable.dropped = droppedItems(req, stable)
-    stable.fidelity = fidelityIssues(req, stable)
+  const blocked = guard?.check(result) ?? []
+  result = stabilizeResult(req, result)
+  if (reference) {
+    try {
+      result.protectedArtists = reviewReverseDraft({
+        base: result.positive,
+        negative: result.negative,
+        characters: result.characters,
+      })
+    } catch (error) {
+      throw paidChatError(error instanceof Error ? error.message : '反推稿检查失败')
+    }
   }
-  result = stable
-  result.warnings = structureIssues(req, result)
+  result.invalid = collectInvalid(result, req.version)
+  result.dropped = req.mode === 'optimize' ? droppedItems(req, result) : null
+  result.fidelity = fidelityIssues(req, result)
+  result.warnings = [
+    ...new Set([
+      ...blocked,
+      ...(guard?.remainingWarnings(result) ?? []),
+      ...structureIssues(req, result),
+    ]),
+  ]
   result.evidence = evidence()
   if (
     !result.invalid.length &&
     !result.fidelity.length &&
     !result.dropped?.length &&
-    !structureIssues(req, result).length
+    !result.warnings.length
   ) {
     result.reviewKey = reviewKey(req, result, reviewContext)
   }

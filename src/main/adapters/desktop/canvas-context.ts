@@ -6,6 +6,7 @@ import type {
   CanvasContextRequest,
   CanvasWindowContext,
 } from '../../../shared/contracts/canvas-context'
+import { canvasVisibility } from './canvas-window'
 
 export function createCanvasContextBridge(getWindow: () => BrowserWindow | null) {
   const pending = new Map<
@@ -24,7 +25,13 @@ export function createCanvasContextBridge(getWindow: () => BrowserWindow | null)
     signal.throwIfAborted()
     const win = getWindow()
     if (!win || win.isDestroyed()) {
-      return Promise.resolve({ open: false, activeTabId: null, tabs: [], document: null })
+      return Promise.resolve({
+        open: false,
+        visibility: 'closed',
+        activeTabId: null,
+        tabs: [],
+        document: null,
+      })
     }
     if (pending.size >= 16) {
       throw new Error('画布读取请求较多，请稍后再读')
@@ -43,7 +50,12 @@ export function createCanvasContextBridge(getWindow: () => BrowserWindow | null)
         if ('error' in result) {
           reject(new Error(result.error))
         } else {
-          resolve(result.context)
+          const visibility = canvasVisibility(win)
+          if (visibility === 'closed' || getWindow() !== win) {
+            reject(new Error('画布已关闭或更换，请重新读取'))
+          } else {
+            resolve({ ...result.context, visibility })
+          }
         }
       }
       pending.set(request.requestId, { owner, finish })

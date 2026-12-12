@@ -1,6 +1,6 @@
 import type { CanvasTool } from './canvas-project'
 import type { PreciseReference } from './generation/references'
-import type { NaiSampler, NaiVersion, UcPreset } from './generation/types'
+import type { NaiNoiseSchedule, NaiSampler, NaiVersion, UcPreset } from './generation/types'
 import type { AiCharacter } from './prompts/types'
 
 export const MAX_CANVAS_AI_REFERENCES = 6
@@ -90,6 +90,7 @@ export function canvasAiRecentReferences(messages: readonly CanvasAiMessage[]) {
 }
 
 export interface CanvasAiPreciseRefSummary {
+  preferSameOutfit?: boolean
   targetCharacterIds?: string[]
   bindingOverrides?: PreciseReference['bindingOverrides']
   imageName: string
@@ -149,6 +150,8 @@ export interface CanvasAiOperationSummary {
     height: number
     steps: number
     guidance: number
+    cfgRescale: number
+    noiseSchedule: NaiNoiseSchedule
     sampler: NaiSampler
     seed: number | null
     count: number
@@ -162,6 +165,10 @@ export interface CanvasAiOperationSummary {
   scale: 1 | 1.5
   margins: { left: number; right: number; top: number; bottom: number }
   hasMask: boolean
+  /** 与画布执行栏相同的估算，缺少订阅信息时返回区间。 */
+  anlasEstimate?: string
+  effectiveNoiseSchedule?: NaiNoiseSchedule
+  outputSize?: { width: number; height: number }
   preciseReferences: CanvasAiPreciseRefSummary[]
   vibeReferences: CanvasAiVibeRefSummary[]
   outputMode: 'inline' | 'branch'
@@ -198,6 +205,8 @@ export interface CanvasAiCreateOperation {
   height?: number
   steps?: number
   guidance?: number
+  cfgRescale?: number
+  noiseSchedule?: NaiNoiseSchedule
   sampler?: NaiSampler
   seed?: number | null
   count?: number
@@ -215,6 +224,7 @@ export interface CanvasAiCreateOperation {
     mode?: CanvasAiReferenceMode
     strength?: number
     fidelity?: number
+    preferSameOutfit?: boolean
     targetCharacterIds?: string[]
     bindingOverrides?: PreciseReference['bindingOverrides']
   }[]
@@ -239,6 +249,8 @@ export interface CanvasAiUpdateOperation {
   height?: number
   steps?: number
   guidance?: number
+  cfgRescale?: number
+  noiseSchedule?: NaiNoiseSchedule
   sampler?: NaiSampler
   seed?: number | null
   count?: number
@@ -262,6 +274,9 @@ export interface CanvasAiConnectWire {
   noise?: number
   mode?: CanvasAiReferenceMode
   fidelity?: number
+  preferSameOutfit?: boolean
+  targetCharacterIds?: string[]
+  bindingOverrides?: PreciseReference['bindingOverrides']
   information?: number
 }
 
@@ -296,7 +311,8 @@ export interface CanvasAiUsage {
   promptTokens: number
   completionTokens: number
   totalTokens: number
-  contextWindow: number
+  /** 接管助手未声明模型上限时省略。 */
+  contextWindow?: number
   estimated?: boolean
 }
 
@@ -337,6 +353,8 @@ export interface CanvasAiRequest {
 
 export interface CanvasAiResult {
   message: string
+  /** 本轮由主进程确认返回过完整配置的卡片，采纳时需要检查原稿。 */
+  inspectedOperationIds?: number[]
   edit?: CanvasAiEdit
   compaction?: CanvasContextCompaction
   usage?: CanvasAiUsage

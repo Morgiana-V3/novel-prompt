@@ -15,16 +15,47 @@ import { getSettings } from '../settings/service'
 export function createPromptsActions(context: TaskContext) {
   const { tasks, send } = context
 
+  function canvasTask<T>(
+    requestId: string | undefined,
+    perform: (onStep: (step: string) => void, signal: AbortSignal) => Promise<T>,
+  ) {
+    const front = context.canvasCommand
+    return tasks.run(
+      'canvas-ai',
+      async ({ id, signal, progress }) => {
+        const cancel = () => tasks.cancel(id)
+        front?.signal.throwIfAborted()
+        front?.signal.addEventListener('abort', cancel, { once: true })
+        try {
+          return await perform((step) => {
+            if (progress(step)) {
+              front?.report(step)
+              send('ai:step', { id, kind: 'canvas', step })
+            }
+          }, signal)
+        } finally {
+          front?.signal.removeEventListener('abort', cancel)
+        }
+      },
+      { targetId: requestId, ...(front ? { origin: 'agent', label: front.label } : {}) },
+    )
+  }
+
   return {
     'ai:optimize': (req: AiOptimizeRequest, actionId?: string) => {
-      const front = context.claimFrontend(actionId, 'reverse-compose', '')
-      if (front && (!getSettings().mcpAllowAi || !req.referenceImage)) {
-        throw new Error('Agent 识图权限已关闭或缺少参考图')
+      const front = context.claimFrontend(
+        actionId,
+        req.referenceImage ? 'reverse-compose' : 'creation-ai-run',
+        '',
+      )
+      if (front && !getSettings().mcpAllowAi) {
+        throw new Error('Agent 调用 AI 的权限已关闭')
       }
       return tasks.run(
         'optimize',
         async ({ id, signal, progress }) => {
           const cancel = () => tasks.cancel(id)
+          front?.signal.throwIfAborted()
           front?.signal.addEventListener('abort', cancel, { once: true })
           try {
             return await optimizePrompt(
@@ -64,48 +95,11 @@ export function createPromptsActions(context: TaskContext) {
         return result
       }),
     'ai:inpaint-plan-cancel': () => tasks.cancelKey('inpaint-plan'),
-    'ai:canvas-ask': (req: CanvasAiRequest) => {
-      const front = context.canvasCommand
-      return tasks.run(
-        'canvas-ai',
-        async ({ id, signal, progress }) => {
-          const cancel = () => tasks.cancel(id)
-          front?.signal.addEventListener('abort', cancel, { once: true })
-          try {
-            return await askCanvasAi(
-              req,
-              (step) => {
-                if (progress(step)) {
-                  front?.report(step)
-                  send('ai:step', { id, kind: 'canvas', step })
-                }
-              },
-              signal,
-              (event) => {
-                send('ai:canvas-stream', event)
-              },
-            )
-          } finally {
-            front?.signal.removeEventListener('abort', cancel)
-          }
-        },
-        { targetId: req.requestId, ...(front ? { origin: 'agent', label: front.label } : {}) },
-      )
-    },
-    'ai:canvas-compact': (req: CanvasAiCompactRequest) =>
-      tasks.run(
-        'canvas-ai',
-        ({ id, signal, progress }) =>
-          compactCanvasConversation(
-            req,
-            (step) => {
-              if (progress(step)) {
-                send('ai:step', { id, kind: 'canvas', step })
-              }
-            },
-            signal,
-          ),
-        { targetId: req.requestId },
+    'ai:canvas-ask': (req: CanvasAiRequest) =>
+      canvasTask(req.requestId, (onStep, signal) =>
+        askCanvasAi(req, onStep, signal, (event) => send('ai:canvas-stream', event)),
       ),
+    'ai:canvas-compact': (req: CanvasAiCompactRequest) =>
+      canvasTask(req.requestId, (onStep, signal) => compactCanvasConversation(req, onStep, signal)),
   } satisfies Partial<IpcActions>
 }

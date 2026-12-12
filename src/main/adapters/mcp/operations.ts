@@ -46,7 +46,9 @@ function canonical(value: unknown): string {
   return JSON.stringify(value)
 }
 export const tracksOperation = (tool: McpTool) =>
-  ['optimize_prompt', 'preview_prompt', 'plan_inpaint'].includes(tool.name) ||
+  ['optimize_prompt', 'preview_prompt', 'plan_inpaint', 'preview_tag_translations'].includes(
+    tool.name,
+  ) ||
   (!tool.annotations?.readOnlyHint &&
     !['report_workspace_progress', 'configure_tools'].includes(tool.name))
 

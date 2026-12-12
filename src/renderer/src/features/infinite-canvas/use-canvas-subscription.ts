@@ -1,53 +1,10 @@
-import { computed, reactive } from 'vue'
-import type { NaiSubscription } from '@shared/generation/types'
-import { cleanErr } from '../../shared/lib/format'
+import { computed } from 'vue'
+import { refreshSubscription, useAccountDisplay } from '../generation/public'
 
-export const canvasSubscriptionState = reactive({
-  subscription: null as NaiSubscription | null,
-  loading: false,
-  error: '',
-  updatedAt: 0,
-})
-
-let activeRequest: Promise<void> | undefined
-
-export function refreshCanvasSubscription(force = false): Promise<void> {
-  if (typeof window.canvasApi?.naiSubscription !== 'function') {
-    return Promise.resolve()
-  }
-  if (activeRequest && !force) {
-    return activeRequest
-  }
-  canvasSubscriptionState.loading = true
-  canvasSubscriptionState.error = ''
-  const request = window.canvasApi
-    .naiSubscription()
-    .then((account) => {
-      canvasSubscriptionState.subscription = account
-      canvasSubscriptionState.updatedAt = Date.now()
-    })
-    .catch((reason) => {
-      canvasSubscriptionState.error = cleanErr(reason)
-    })
-    .finally(() => {
-      canvasSubscriptionState.loading = false
-      if (activeRequest === request) {
-        activeRequest = undefined
-      }
-    })
-  activeRequest = request
-  return request
-}
+export { refreshSubscription as refreshCanvasSubscription }
 
 export function useCanvasSubscription() {
-  const balance = computed(() => {
-    const account = canvasSubscriptionState.subscription
-    if (!account || (account.anlasFixed === undefined && account.anlasPurchased === undefined)) {
-      return null
-    }
-    return (account.anlasFixed ?? 0) + (account.anlasPurchased ?? 0)
-  })
-
+  const { state: canvasSubscriptionState, balance, lastUpdate } = useAccountDisplay()
   const freePercent = computed(() => canvasSubscriptionState.subscription?.usagePercent)
 
   const tooltip = computed(() => {
@@ -76,6 +33,12 @@ export function useCanvasSubscription() {
           : `${Math.ceil(account.usageNextSeconds / 60)} 分钟`
       parts.push(`约 ${duration}后恢复 1%`)
     }
+    if (lastUpdate.value) {
+      parts.push(lastUpdate.value)
+    }
+    if (canvasSubscriptionState.error) {
+      parts.push('刷新失败，当前为上次查询的余额')
+    }
     parts.push('点击刷新')
     return parts.join('\n')
   })
@@ -85,6 +48,6 @@ export function useCanvasSubscription() {
     balance,
     freePercent,
     tooltip,
-    refresh: refreshCanvasSubscription,
+    refresh: refreshSubscription,
   }
 }

@@ -14,6 +14,14 @@ export interface PromptPresets {
   ucPreset: UcPreset
 }
 
+/** 其他建议入口只需提供预设的实际增量，保留各自的草稿和回复协议。 */
+export function presetAdditions(version: NaiVersion, presets: PromptPresets) {
+  return {
+    quality: qualityTagsFor(version, effectiveQualityMode(version, presets)),
+    uc: UC_PRESETS[version][presets.ucPreset],
+  }
+}
+
 /** Use the same preset strings as the generation payload; never write them into the editable draft. */
 export function presetContext(
   version: NaiVersion,
@@ -24,8 +32,7 @@ export function presetContext(
   if (!presets) {
     return '## 内置提示词设置\n调用方未提供质量词或 UC 预设状态；不要假定开启或关闭，也不要声称其必然影响画面。'
   }
-  const quality = qualityTagsFor(version, effectiveQualityMode(version, presets))
-  const uc = UC_PRESETS[version][presets.ucPreset]
+  const { quality, uc } = presetAdditions(version, presets)
   return [
     '## 内置提示词设置（与实际生图一致）',
     `Add Quality Tags：${presets.qualityTags ? `开启（${effectiveQualityMode(version, presets)}）` : '关闭'}；自动附加：${quality || '无'}`,

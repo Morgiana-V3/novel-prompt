@@ -36,7 +36,11 @@ export function renderCanvasMask(strokes: CanvasStroke[], width: number, height:
   return mask.toDataURL('image/png').split(',')[1]
 }
 
-export function canvasMaskPreviews(session: CanvasSession, references: CanvasAiNodeReference[]) {
+export function canvasMaskPreviews(
+  session: CanvasSession,
+  references: CanvasAiNodeReference[],
+  size: 'preview' | 'source' = 'preview',
+) {
   const previews: CanvasAiMaskPreview[] = []
   for (const { id, sourceId } of references) {
     if (sourceId === undefined || previews.some((preview) => preview.operationId === id)) {
@@ -50,7 +54,16 @@ export function canvasMaskPreviews(session: CanvasSession, references: CanvasAiN
     if (!asset?.width || !asset.height) {
       continue
     }
-    const ratio = Math.min(1, CANVAS_MASK_PREVIEW_EDGE / Math.max(asset.width, asset.height))
+    if (
+      size === 'source' &&
+      (asset.width * asset.height > 4 * 1024 * 1024 || asset.width % 64 || asset.height % 64)
+    ) {
+      throw new Error('原尺寸重绘遮罩要求底图宽高均为 64 的倍数且不超过 4194304 像素')
+    }
+    const ratio =
+      size === 'source'
+        ? 1
+        : Math.min(1, CANVAS_MASK_PREVIEW_EDGE / Math.max(asset.width, asset.height))
     const width = Math.max(1, Math.round(asset.width * ratio))
     const height = Math.max(1, Math.round(asset.height * ratio))
     previews.push({ operationId: id, sourceId, png: renderCanvasMask(card.strokes, width, height) })

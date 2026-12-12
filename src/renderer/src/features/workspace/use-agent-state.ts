@@ -1,7 +1,7 @@
 import type { PageAgentIdentity, PageWorkspace } from '@shared/workspace/model'
 import type { Ref } from 'vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { settingsState } from '../settings/state'
+import { settingsState, sessionModelLabel } from '../settings/state'
 export function useAgentState(work: Ref<PageWorkspace>) {
   const connections = ref<PageAgentIdentity[]>([])
 
@@ -46,7 +46,7 @@ export function useAgentState(work: Ref<PageWorkspace>) {
   const agentLabel = computed(() =>
     external.value
       ? (work.value.externalAgent?.name ?? '外部 Agent')
-      : settingsState.settings?.model || '内置 AI',
+      : sessionModelLabel() || settingsState.settings?.model || '内置 AI',
   )
   let unsubscribe: (() => void) | undefined
   let alive = true

@@ -10,9 +10,9 @@ import type { PromptToken } from './types'
  * - 文字：Text: 块（到结尾，可跟在逗号、换行或句末标点之后）、"引号内文字"（V5 自动转 Text 块）
  */
 const BRACE_W = 1.05
-const NUM_WEIGHT_RE = /^(-?\d+(?:\.\d+)?)::/
+export const NUM_WEIGHT_RE = /^(-?\d+(?:\.\d+)?)::/
 const ACTION_RE = /^(source|target|mutual)#\s*/i
-const ARTIST_RE = /^artist:\s*/i
+const ARTIST_RE = /^artist\s*[:：]\s*/i
 
 interface Buf {
   text: string
@@ -161,7 +161,7 @@ function findLast(stack: { kind: string }[], kind: string): number {
  */
 function splitSentences(input: string, tokenBuffer: Buf, core: string): Buf[] {
   const raw = input.slice(tokenBuffer.start, tokenBuffer.end)
-  if (raw !== core || !/[.!?。！？]\s/.test(core)) {
+  if (raw !== core || ARTIST_RE.test(core) || !/[.!?。！？]\s/.test(core)) {
     return [{ ...tokenBuffer, text: core }]
   }
   const out: Buf[] = []

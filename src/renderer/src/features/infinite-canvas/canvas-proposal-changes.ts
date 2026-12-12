@@ -1,5 +1,6 @@
-import type { CanvasOperation } from './session'
-import { operationLabel } from './operations'
+import { referenceTargetLabel } from '@shared/generation/references'
+import type { CanvasOperation, CanvasAsset } from './session'
+import { isGenerateKind, operationLabel, operationSchedule, operationSize } from './operations'
 
 export interface ProposalDifference {
   label: string
@@ -7,7 +8,7 @@ export interface ProposalDifference {
   after?: string
 }
 
-export function describeOperation(node: CanvasOperation) {
+export function describeOperation(node: CanvasOperation, source?: CanvasAsset, created = false) {
   const { request } = node
   const params = request.params
   const text = (value: unknown): string => {
@@ -29,6 +30,12 @@ export function describeOperation(node: CanvasOperation) {
     [
       boundName('precise', entry.imageName),
       entry.mode,
+      entry.targetCharacterIds?.length
+        ? '角色 ' +
+          referenceTargetLabel(entry, request.characters) +
+          (params.omitReferenceBindingFields ? '（未发送绑定）' : '')
+        : '',
+      entry.bindingOverrides ? '绑定覆盖 ' + JSON.stringify(entry.bindingOverrides) : '',
       '强度 ' + entry.strength,
       entry.fidelity === undefined ? '' : '保真 ' + entry.fidelity,
       entry.preferSameOutfit === undefined ? '' : '沿用服装 ' + text(entry.preferSameOutfit),
@@ -43,13 +50,29 @@ export function describeOperation(node: CanvasOperation) {
       '信息 ' + entry.information,
     ].join(' · '),
   )
+  const size = operationSize(node, source)
+  const schedule = operationSchedule(node)
+  const noiseLabel =
+    schedule && schedule !== params.noiseSchedule
+      ? params.noiseSchedule + '（实际使用 ' + schedule + '）'
+      : params.noiseSchedule
+  const generates = isGenerateKind(node.kind)
+  const samples = node.kind !== 'upscale'
+  // 新卡只列会送往当前操作的参数。更新旧卡时，未生效但已被写入的值也必须可见。
+  const display = (value: unknown, active: boolean) => {
+    if (active) {
+      return text(value)
+    }
+    return created ? undefined : text(value) + '（当前不生效）'
+  }
+  const usesNoise = (generates && node.sourceId !== null) || node.kind === 'enhance'
   return {
     类型: operationLabel(node.kind),
-    模型: request.version.toUpperCase(),
+    模型: display(request.version.toUpperCase(), samples),
     底图: node.sourceId === null ? '无' : '#' + node.sourceId,
-    主提示词: text(request.base),
-    负面提示词: text(request.negative),
-    角色: text(
+    主提示词: display(request.base, samples),
+    负面提示词: display(request.negative, samples),
+    角色: display(
       request.characters
         .map((item) =>
           [item.prompt, item.negative && '负面 ' + item.negative, item.position]
@@ -57,25 +80,29 @@ export function describeOperation(node: CanvasOperation) {
             .join(' · '),
         )
         .join('\n'),
+      samples,
     ),
-    画幅: params.width + ' × ' + params.height,
-    采样器: text(params.sampler),
-    步数: text(params.steps),
-    引导: text(params.scale),
-    种子: params.seed === null || params.seed === undefined ? '随机' : String(params.seed),
-    数量: text(params.count),
-    质量词: text(params.qualityTags),
-    质量模式: text(params.qualityMode),
-    负面预设: text(params.ucPreset),
-    强度: text(node.strength),
-    噪声: text(node.noise),
-    放大倍率: text(node.scale),
-    扩图边距: [node.margins.left, node.margins.right, node.margins.top, node.margins.bottom].join(
-      ' / ',
+    画幅: size ? size.width + ' × ' + size.height : '连接底图后计算',
+    采样器: display(params.sampler, samples),
+    步数: display(params.steps, samples),
+    引导: display(params.scale, samples),
+    引导重标定: display(params.cfgRescale, samples),
+    噪声调度: display(noiseLabel, samples),
+    种子: display(params.seed ?? '随机', samples),
+    数量: display(params.count, samples),
+    质量词: display(params.qualityTags, samples),
+    质量模式: display(params.qualityMode, samples),
+    负面预设: display(params.ucPreset, samples),
+    强度: display(node.strength, usesNoise || node.kind === 'inpaint'),
+    噪声: display(node.noise, usesNoise),
+    放大倍率: display(node.scale, node.kind === 'enhance'),
+    扩图边距: display(
+      [node.margins.left, node.margins.right, node.margins.top, node.margins.bottom].join(' / '),
+      node.kind === 'outpaint',
     ),
-    遮罩: node.strokes.length + ' 笔',
-    精确参考: text(precise?.join('\n')),
-    Vibe: text(vibes?.join('\n')),
+    遮罩: display(node.strokes.length + ' 笔', node.kind === 'inpaint'),
+    精确参考: display(precise?.join('\n'), generates || !!precise?.length),
+    Vibe: display(vibes?.join('\n'), (generates && request.version === 'v4.5') || !!vibes?.length),
   }
 }
 
