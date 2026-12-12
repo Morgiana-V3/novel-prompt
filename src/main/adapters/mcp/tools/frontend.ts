@@ -179,7 +179,9 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
             request.form_action !== 'cancel') ||
           action === 'reverse-load' ||
           action === 'creation-inpaint' ||
-          (action === 'creation-config' && request.creation_config_action === 'set_img2img')
+          (action === 'creation-config' &&
+            (request.creation_config_action === 'set_img2img' ||
+              request.creation_config_action === 'preview'))
         ) {
           request.image = imageInfo(String(argumentsRecord.image_name)) ?? undefined
           if (!request.image) {
@@ -237,11 +239,14 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
     ),
     tool(
       'ui_creation_config',
-      '设置、收藏或载入创作配置',
+      '预览图片或管理创作配置',
       'creation-config',
-      '对当前生图创作标签操作。set_img2img 用图库内的 image_name 设底图，必须同时提供 strength 和 noise；先用 apply_app_prompt(target:fresh_tab) 可以在新标签编辑。save 收藏当前配置。load 需要 favorite_id，按载入规则保留用户现有标签，可传 keep_seed。底图与参数在 desktop.creationConfig 中，收藏详情用 get_favorite 读取。',
+      'preview 仅在当前创作标签预览图库 image_name，保留提示词、参数和底图。set_img2img 用图库内的 image_name 设底图，必须同时提供 strength 和 noise。先用 apply_app_prompt(target:fresh_tab) 可以在新标签编辑。save 收藏当前配置。load 需要 favorite_id，按载入规则保留用户现有标签，可传 keep_seed。底图与参数在 desktop.creationConfig 中，收藏详情用 get_favorite 读取。',
       {
-        creation_config_action: { type: 'string', enum: ['set_img2img', 'save', 'load'] },
+        creation_config_action: {
+          type: 'string',
+          enum: ['set_img2img', 'save', 'load', 'preview'],
+        },
         image_name: { type: 'string', description: 'list_images 返回的图库文件名' },
         strength: { type: 'number', minimum: 0.01, maximum: 0.99 },
         noise: { type: 'number', minimum: 0, maximum: 0.99 },
@@ -251,7 +256,13 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       ['creation_config_action'],
       (input) => {
         const action = input.creation_config_action
-        if (action === 'set_img2img') {
+        if (action === 'preview') {
+          nonempty(input.image_name, '图库图片名')
+          const incompatible = ['strength', 'noise', 'favorite_id', 'keep_seed']
+          if (incompatible.some((key) => input[key] !== undefined)) {
+            throw new Error('预览只接收图库图片名，请移除底图参数和收藏选项')
+          }
+        } else if (action === 'set_img2img') {
           nonempty(input.image_name, '图库图片名')
           if (
             typeof input.strength !== 'number' ||

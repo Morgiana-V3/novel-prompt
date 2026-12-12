@@ -50,7 +50,7 @@ ${AGENT_ENTRY}
 | 外部处理者 | set_workspace_agent、reply_workspace_request、cancel_workspace_request；对应 ui_* | 接管、回复、取消；分析来自你，不是内置 AI |
 | 前台工作台 | ui_open_workspace、ui_create_workspace、ui_set_workspace_input、ui_send_workspace_message、ui_view_workspace、ui_review_workspace | 在真实窗口中打开、填写、提交、切 tab、展示方案、审核和查看历史 |
 | 前台创作建议 | ui_configure_creation_ai、ui_run_creation_ai、ui_propose_creation_edit、ui_review_creation_ai | 填写要求后选 run 运行当前模型或 propose 展示外部建议。review 单独采纳或撤销 |
-| 前台创作配置 | ui_creation_config | 设置图生图底图、收藏当前配置或载入收藏，底图与参数见 desktop.creationConfig |
+| 前台创作配置 | ui_creation_config | preview 只更新图片预览。设置图生图底图、收藏当前配置或载入收藏见 desktop.creationConfig |
 | 前台独立局部重绘 | ui_inpaint_creation_image | 在生图创作的局部重绘编辑器打开图库图片、显示选区并执行，结果进入预览与图库 |
 | 完整图片反推 | ui_load_reverse_image、ui_compose_reverse_prompt、ui_propose_reverse_prompt、ui_adopt_reverse_prompt、ui_transfer_reverse_prompt | 先取本地标签/身份候选再识图，不依赖创作 Skill；只读结果带入既有生图页，外部建议先审阅采纳。画师试画属于独立的画风对比功能 |
 | 前台图生图与局部重绘 | ui_add_workspace_region、ui_update_workspace_region、ui_delete_workspace_region、ui_generate_workspace | 用已采纳稿生成新图、以底稿做整图图生图或按已有区域重绘 |
@@ -94,7 +94,7 @@ ${AGENT_ENTRY}
 
 生图创作建议的采纳：读取 desktop.creationAi 的 result、sent、changes 和过期状态，按授权 ui_review_creation_ai(decision:accept|undo,change_ids?)。不传 change_ids 表示全部；逐项选择使用当前 changes[].id。每步使用最新 token。采纳只改提示词；真实生图可用 ui_create_workspace(source:current) 承接当前稿，再配置参数、ui_generate_workspace 并 read_image 核验。
 
-创作配置：新草稿可用 apply_app_prompt(target:fresh_tab) 承接；用 list_images 和 read_image 确认图库底图，再通过 ui_creation_config(creation_config_action:set_img2img) 设置底图、重绘强度和额外噪声。save 收藏当前配置，get_favorite 读取已保存的底图和数值，load 按现有载入规则恢复。每次操作都使用最新 token。
+创作配置：新草稿可用 apply_app_prompt(target:fresh_tab) 承接。仅查看图库图片时用 ui_creation_config(creation_config_action:preview, image_name)，结果见 desktop.image。需要图生图时用 list_images 和 read_image 确认图库底图，再通过 set_img2img 设置底图、重绘强度和额外噪声。save 收藏当前配置，get_favorite 读取已保存的底图和数值，load 按现有载入规则恢复。每次操作都使用最新 token。检查模型时可用 navigate_app(tab:settings, settings_section:ai) 打开模型接口页，主模型协议见 capabilities.ai.providerProtocol。
 
 从收藏后台生图时，按 generate_image 的输入 schema 构造请求。将 get_favorite.request.params 中需要的参数展开到顶层，例如将 cfgRescale 映射为 cfg_rescale。图生图配置中的 img2img.imageName 对应 img2img.image_name，并沿用保存的 strength 和 noise。获得用户生成授权后传 confirm:true，涉及付费时仍需相应授权。图生图或局部重绘成品的 request 记录该次处理使用的提示词与参数。
 

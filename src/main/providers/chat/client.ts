@@ -2,14 +2,12 @@ import { authorizePaidOperation, operationSignal } from '../../infrastructure/op
 import { net } from 'electron'
 import { assertProviderRoute, reportUsage, sessionTask } from '../../infrastructure/usage-context'
 import { readTokenUsage, type TokenUsage } from '../../../shared/statistics/model'
-import {
-  buildChatModelParams,
-  supportsStreamUsageOption,
-  usesResponsesApi,
-} from '../../../shared/settings/ai-capabilities'
 import type { AiModelOption, AiModelsResult, ReasoningEffort } from '../../../shared/settings/types'
 
-import { responsesBody, readResponsesReply, type ResponseReasoningItem } from './responses'
+import { normalizeApiBaseUrl, prepareChatRequest } from './request'
+import { readResponsesReply, type ResponseReasoningItem } from './responses'
+
+export { normalizeApiBaseUrl } from './request'
 
 export interface ToolCall {
   id: string
@@ -52,14 +50,6 @@ export interface ChatOptions {
   onToolCallStart?: (name: string) => void
   /** 返回本次请求解析后的 Token 用量 */
   onTokenUsage?: (usage: TokenUsage) => void
-}
-
-export function normalizeApiBaseUrl(baseUrl: string): string {
-  return baseUrl
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\/(?:chat\/completions|responses)$/i, '')
-    .replace(/\/models$/i, '')
 }
 
 const NON_CHAT_MODEL =
@@ -162,35 +152,12 @@ export async function requestChat(
   if (!apiKey) {
     throw new Error('请先在「设置」中填写 AI 服务的 API Key')
   }
-  const responses = usesResponsesApi(model)
-  const url = normalizeApiBaseUrl(baseUrl) + (responses ? '/responses' : '/chat/completions')
-  const thinkingOn = opts.thinking !== false && reasoningEffort !== 'off'
-  const streaming = Boolean((opts.onTextDelta || opts.onReasoningDelta) && !opts.json)
-
-  const body: Record<string, unknown> = {
-    model: model.trim().replace(/^models\//i, ''),
+  const { url, protocol, streaming, body } = prepareChatRequest(
     messages,
-    ...buildChatModelParams({
-      baseUrl,
-      model,
-      reasoningEffort,
-      temperature: opts.temperature,
-      thinking: opts.thinking,
-      hasTools: Boolean(opts.tools?.length),
-    }),
-  }
-  if (streaming) {
-    body.stream = true
-    if (supportsStreamUsageOption(baseUrl, model)) {
-      body.stream_options = { include_usage: true }
-    }
-  }
-  if (opts.tools?.length) {
-    body.tools = opts.tools
-  }
-  if (opts.json) {
-    body.response_format = { type: 'json_object' }
-  }
+    { baseUrl, model, reasoningEffort },
+    opts,
+  )
+  const thinkingOn = opts.thinking !== false && reasoningEffort !== 'off'
 
   // 单次请求的上限：网络卡住时不再无限显示「AI 思考中」。思考越深允许越久。
   const resolveLimitMs = () => {
@@ -203,9 +170,7 @@ export async function requestChat(
     return 300_000
   }
   const limitMs = resolveLimitMs()
-  const payload = JSON.stringify(
-    responses ? responsesBody(messages, model, opts, reasoningEffort, streaming) : body,
-  )
+  const payload = JSON.stringify(body)
   let provider = '自定义接口'
   try {
     provider = new URL(url).origin
@@ -239,7 +204,7 @@ export async function requestChat(
         opts.onTokenUsage?.(parsed)
       },
       opts.onDispatch,
-      responses,
+      protocol === 'responses',
       streaming
         ? {
             onTextDelta: opts.onTextDelta,

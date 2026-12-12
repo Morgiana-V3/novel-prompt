@@ -379,7 +379,10 @@ async function testConnection() {
   try {
     await window.api.aiTestConnection(config)
     if (revision === connectionRevision) {
-      connectionResult.value = { ok: true, message: `${config.model} 接口测试成功` }
+      connectionResult.value = {
+        ok: true,
+        message: `${config.model} 文字请求成功，未测试工具调用`,
+      }
     }
   } catch (error) {
     if (revision === connectionRevision) {
@@ -1259,6 +1262,7 @@ async function translate() {
                     {{ option.label }}
                   </button>
                 </div>
+                <small v-if="reasoningCap.note">{{ reasoningCap.note }}</small>
               </div>
               <details
                 :key="editingProfile?.id"

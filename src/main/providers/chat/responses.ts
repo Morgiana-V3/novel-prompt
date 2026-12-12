@@ -1,5 +1,6 @@
 import type { ChatInputMessage, ChatMessage, ChatOptions, ToolCall } from './client'
 import type { ReasoningEffort } from '../../../shared/settings/types'
+import { responsesReasoningEffort } from '../../../shared/settings/ai-capabilities'
 
 export interface ResponseReasoningItem {
   type: 'reasoning'
@@ -73,13 +74,16 @@ export function responsesBody(
       input.push({ type: 'function_call', call_id: call.id, ...call.function })
     }
   }
-  const reasoningEffort = options.thinking === false || effort === 'off' ? 'low' : effort
+  const reasoningEffort = responsesReasoningEffort(
+    model,
+    options.thinking === false ? 'off' : effort,
+  )
   return {
     model: model.trim().replace(/^models\//i, ''),
     input,
     store: false,
     include: ['reasoning.encrypted_content'],
-    reasoning: { effort: reasoningEffort === 'max' ? 'xhigh' : reasoningEffort },
+    reasoning: { effort: reasoningEffort },
     tools: options.tools?.map((tool) => ({ type: 'function', ...tool.function, strict: false })),
     text: options.json ? { format: { type: 'json_object' } } : undefined,
     stream,

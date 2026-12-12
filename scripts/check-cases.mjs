@@ -3,6 +3,7 @@ export const cases = {
   contracts: ['node', 'scripts/check-contracts.mjs', false],
   'tests:registration': ['node', 'scripts/check-test-registration.mjs', false],
   'prompts:integrity': ['node', 'tests/unit/prompt-integrity-checks.cjs', false],
+  'chat:protocol': ['node', 'tests/unit/chat-protocol-checks.cjs', false],
   'reverse:artist-mix': ['node', 'tests/unit/artist-mix-checks.cjs', false],
   'mcp:readonly': ['node', 'tests/live/live-smoke.mjs', false, ['--read-only']],
   live: ['node', 'tests/live/live-smoke.mjs', false],

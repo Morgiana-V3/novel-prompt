@@ -19,11 +19,19 @@ if (mode === 'quick') {
     'contracts',
     'tests:registration',
     'prompts:integrity',
+    'chat:protocol',
     'reverse:artist-mix',
     'mcp:readonly',
   ]
 } else if (mode === 'full') {
-  selected = ['contracts', 'tests:registration', 'prompts:integrity', 'reverse:artist-mix', 'live']
+  selected = [
+    'contracts',
+    'tests:registration',
+    'prompts:integrity',
+    'chat:protocol',
+    'reverse:artist-mix',
+    'live',
+  ]
 }
 for (const name of selected) {
   if (legacyCases[name] || legacyOptionalCases[name]) {

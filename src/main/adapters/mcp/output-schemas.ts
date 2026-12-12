@@ -419,7 +419,16 @@ const namedSchemas: Record<string, Schema> = {
         nextActions: array(objectSchema),
         recovery: str,
       }),
-      capabilities: shape({ ai: objectSchema, generation: objectSchema, canAutoWakeAgent: bool }),
+      capabilities: shape({
+        ai: shape({
+          enabled: bool,
+          configured: bool,
+          providerProtocol: { type: 'string', enum: ['responses', 'chat/completions'] },
+          session: objectSchema,
+        }),
+        generation: objectSchema,
+        canAutoWakeAgent: bool,
+      }),
       visible: bool,
       infiniteCanvasOpen: bool,
       infiniteCanvasVisibility: visibility,

@@ -9,6 +9,7 @@ import { shellState, type Tab } from '../../shared/state/shell'
 import { cleanErr } from '../../shared/lib/format'
 import { toast, reportError } from '../../shared/lib/notifications'
 import { setPreviewImage } from '../../features/generation/public'
+import { settingsState } from '../../features/settings/state'
 import { applyWorkspace } from '../../features/prompts/public/editing'
 import { flushWorkspace } from '../../features/prompts/public/import-export'
 import {
@@ -91,6 +92,9 @@ export function useDesktopSession(host: DesktopHost) {
             throw new Error(`${reason}，暂时不能切换标签`)
           }
           switchTab(String(tabId))
+        }
+        if (argumentsRecord.tab === 'settings' && argumentsRecord.settings_section === 'ai') {
+          settingsState.settingsAnchor = 'ai'
         }
         shellState.tab = argumentsRecord.tab as Tab
       } else if (command.type === 'apply-prompt') {

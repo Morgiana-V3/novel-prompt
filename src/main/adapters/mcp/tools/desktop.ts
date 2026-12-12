@@ -1,5 +1,6 @@
 import { modelAvailable, modelSessionState } from '../../../modules/prompts/agent-model'
 import { CHARACTER_ID_SCHEMA } from '../../../../shared/generation/references'
+import { chatProtocol } from '../../../../shared/settings/ai-capabilities'
 import { nativeImage } from 'electron'
 import { readImageFile } from '../file-access'
 import { readPreview } from '../inpaint-previews'
@@ -161,6 +162,7 @@ export function desktopTools(
             ai: {
               enabled: settings.mcpAllowAi,
               configured: modelAvailable(!!settings.apiKey),
+              providerProtocol: chatProtocol(settings.model),
               session: modelSessionState(),
             },
             generation: { enabled: settings.mcpAllowGenerate, configured: !!settings.naiToken },
@@ -210,6 +212,11 @@ export function desktopTools(
         type: 'object',
         properties: {
           tab: { type: 'string', enum: [...APP_TABS] },
+          settings_section: {
+            type: 'string',
+            enum: ['ai'],
+            description: '仅适用于 settings，ai 定位到模型接口页，不更改设置或发起请求',
+          },
           workspace_id: ID,
           creation_tab_id: {
             type: 'string',
@@ -222,6 +229,12 @@ export function desktopTools(
       run: async (argumentsRecord) => {
         if (!APP_TABS.includes(argumentsRecord.tab as never)) {
           throw new Error('未知页面')
+        }
+        if (
+          argumentsRecord.settings_section !== undefined &&
+          (argumentsRecord.tab !== 'settings' || argumentsRecord.settings_section !== 'ai')
+        ) {
+          throw new Error('仅支持在 settings 页面定位到 ai 模型接口')
         }
         if (argumentsRecord.workspace_id && argumentsRecord.tab !== 'workspace') {
           throw new Error('workspace_id 只能与 workspace 页面一起使用')

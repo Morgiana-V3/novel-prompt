@@ -84,7 +84,7 @@ export interface FrontendRequest {
   mode?: 'internal' | 'external'
   response?: PageExternalReply
   config_action?: 'begin' | 'resume' | 'update' | 'save' | 'cancel'
-  creation_config_action?: 'set_img2img' | 'save' | 'load'
+  creation_config_action?: 'set_img2img' | 'save' | 'load' | 'preview'
   favorite_id?: string
   keep_seed?: boolean
   strength?: number

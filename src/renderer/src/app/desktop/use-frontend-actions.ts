@@ -11,7 +11,8 @@ import { taskIsActive } from '@shared/tasks/model'
 import { cleanErr } from '../../shared/lib/format'
 import type { DesktopHost } from './types'
 import { validImg2Img } from '@shared/generation/types'
-import { setCreationImg2Img } from '../../features/generation/public'
+import { imageState, setCreationImg2Img, setPreviewImage } from '../../features/generation/public'
+import { creationTabs } from '../../features/creation/public/navigation'
 import { loadFavoriteConfiguration } from '../../features/favorites/public'
 import { toast } from '../../shared/lib/notifications'
 
@@ -69,6 +70,28 @@ export function useFrontendActions(
   }
   async function runCreationConfig(request: FrontendRequest, context: FrontendContext) {
     const view = requireCreationView()
+    if (request.creation_config_action === 'preview') {
+      if (!request.image || imageState.generating) {
+        throw new Error('请确认图库图片存在且当前标签未在生图')
+      }
+      const tabId = creationTabs.activeId
+      const page = shellState.tab
+      const panel = host.creationPanel.value
+      const previous = imageState.currentImage
+      await context.step('正在选择图库图片，仅更新预览…')
+      if (
+        shellState.tab !== page ||
+        host.creationPanel.value !== panel ||
+        creationTabs.activeId !== tabId ||
+        imageState.currentImage !== previous ||
+        imageState.generating
+      ) {
+        throw new Error('创作标签或预览已经变化，保留当前选择')
+      }
+      setPreviewImage(request.image)
+      shellState.tab = 'generate'
+      return
+    }
     if (request.creation_config_action === 'load') {
       const favorite = (await window.api.recipesList()).find(
         (item) => item.id === request.favorite_id,

@@ -405,7 +405,9 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 ## 工作台输入组织与传输
 
 - `shared/workspace/context.ts` 定义 `PageInputContext`；`modules/workspace/input-context.ts` 在提交时冻结目标、保留要求、讨论对象、修改底稿与参数、图片用途、规则目录和历史范围。内置讨论及外部需求复用该构建入口，原规则正文仍保存在同一请求的 `skillSnapshot`。内置回复通过 `requestId` 关联请求；旧记录没有冻结输入时，不将当前状态当作历史事实。
-- 内置模型输入使用同一清单核心，保留原有最近消息及较早摘录，不新增规则删减或历史摘要替换。模型请求按无状态方式组织，gpt-6.2-astra 使用 Responses，其他模型使用 Chat Completions。每次携带本轮所需的消息和规则正文，Responses 在同一工具循环回传调用编号、执行结果和供应商加密的推理项；之前通过工具读入的参考正文也须保留在后续请求的消息中。本地缓存和供应商报告的缓存命中都不代表模型记得此前内容，不能据此省略必要文本。
+- 内置模型输入使用同一清单核心，保留原有最近消息及较早摘录，不新增规则删减或历史摘要替换。模型请求按无状态方式组织。每次携带本轮所需的消息和规则正文，Responses 在同一工具循环回传调用编号、执行结果和供应商加密的推理项。之前通过工具读入的参考正文也须保留在后续请求的消息中。本地缓存和供应商报告的缓存命中都不代表模型记得此前内容。
+- `shared/settings/ai-capabilities.ts` 统一选择协议。GPT-6 系列 Astra（包括 6.2、6.3）、GPT-6.1/6.2 Sol 与 GPT-6.1 Terra 使用 Responses，其余沿用 Chat Completions。识别时忽略厂商前缀和大小写，允许快照后缀。实际请求保留网关的模型名，仅去除首尾空白与 `models/`。Astra 与上述 Sol 的旧关闭设置按 low 请求，Terra 可用 none。旧版 GPT-6 Sol/Luna 带工具仍用 Chat Completions 的 none。
+- `providers/chat/request.ts` 按实际出站模型统一构造路径、流式标志和请求体。Responses 使用 `input`、`reasoning.effort`、扁平函数定义和 `text.format`。不发送 Chat Completions 专用的参数，不在失败后自动更换接口或重试。`get_app_state.capabilities.ai.providerProtocol` 只返回已配置主模型的协议（`responses` 或 `chat/completions`），不含地址、密钥和自定义模型名称。它不代表已经联网，接管与暂停查 `session.mode`，备用识图模型按其自身 ID 路由。
 - `discussion-images.ts` 保留每张图的讨论、修改、参考或区域用途；同一条模型请求内，编码内容相同的图片只装配一次字节，不同版本的角色说明和生成记录仍保留。JPEG 编码缓存最多 24 项、以字符串存储估算 16 MiB；源图内容、文件签名、遮罩与尺寸参与校验，外部替换不会沿用旧图。`images.mode` 及各项 `status` 说明装配带图、纯文本降级、缺图或外部可读取材料；部分装配失败会清除此前的 `included`、共用关系和区域边界，不能把半成品当作已发送输入。
 - 图片装配与请求投递分别记录。可选 `images.delivery` 表示最近一次供应商请求的阶段：`prepared` 为已准备、尚未进入该次网络提交；`attempted` 为通过本地 Key 存在、授权、地址及请求前取消检查后进入网络提交尝试；`responded` 为返回有效供应商消息。`attempts` / `responses` 累计本轮实际尝试及有效消息数，保留多轮处理中此前已发生的请求。网络失败或 HTTP 鉴权拒绝可能已有尝试而无有效回复；这些状态都不证明模型理解、方案正确或执行完成。外部客户端和旧快照没有这些字段时，不推断其投递状态。
 - `prompts/chat.ts` 在确定实际识图路由、必要时移除图片之后，通过可选 `onRoute` 同步快照的 `images` 字段及其 JSON 表示，再交给供应商序列化；纯文本降级按 `images.mode=text-only` 记录。供应商的可选 `onDispatch` 在实际提交前记录尝试，`onResponse` 在有效消息返回后记录回复。目标、草稿、规则和历史范围保持提交时的事实，图片路由及投递字段则记录本轮随后观察到的发送过程。
@@ -454,7 +456,9 @@ V5 角色参考的 `bindingOverrides.targets[]` 按同一参考已关联的 `cha
 
 `recipes:config` 保存纯创作配置，并使用生图的模型、精确参考与 Vibe 兼容检查。图生图底图的内容哈希文件名、重绘强度和额外噪声保存在 `SavedRecipe.img2img` 中。载入配置时在写入创作标签前检查底图可读取，再恢复图生图设置。独立成品 PNG 的内嵌记录继续使用 `ImageRecipe`，只记录当前图片。
 
-`ui_creation_config` 复用创作页的底图设置、收藏和载入动作，通过 `expected_token` 保护当前标签和用户编辑。`get_app_state.desktop.creationConfig` 提供当前参数和图生图设置，`get_favorite.img2img` 提供收藏中的图生图设置。前台配置动作只写入创作状态或收藏记录。
+`ui_creation_config` 复用创作页的预览、底图设置、收藏和载入动作，通过 `expected_token` 保护当前标签和用户编辑。`creation_config_action=preview` 配合 `image_name` 只选择图库预览，等待后复核页面、创作标签、原图和生成状态。结果见 `desktop.image`，不载入图片配方，不设置图生图底图，不启动生成。`get_app_state.desktop.creationConfig` 提供当前参数和图生图设置，`get_favorite.img2img` 提供收藏中的图生图设置。
+
+`navigate_app(tab=settings, settings_section=ai)` 复用设置页已有的模型接口定位入口。此导航不更改主模型、设置表单或权限，不执行接口测试。其他页面不接受 `settings_section`。
 
 `ui_inpaint_creation_image` 通过图库文件名打开创作页现有局部重绘编辑器，使用以原图左上角为原点的像素矩形建立遮罩。`prompt` 只覆盖本次重绘的主提示词，角色和负面沿用编辑器。执行复用 `nai:inpaint`，用前台一次性票据关联 Agent 任务、进度和取消，通过现有生成权限和付费授权处理。已保存结果返回紧凑回执，记录来源、成品、独立的 Anlas 与 V5 免费额度观测和停止原因，由现有操作编号日志持久化。后续可用 `get_operation` 核对。
 

@@ -296,7 +296,10 @@ try {
     'set_img2img',
     'save',
     'load',
+    'preview',
   ])
+  const navigate = catalog.find((tool) => tool.name === 'navigate_app')
+  assert.deepEqual(navigate.inputSchema.properties.settings_section.enum, ['ai'])
   const creationInpaint = catalog.find((tool) => tool.name === 'ui_inpaint_creation_image')
   for (const field of ['expected_token', 'image_name', 'rectangles', 'confirm']) {
     assert.ok(creationInpaint.inputSchema.required.includes(field))
@@ -392,6 +395,7 @@ try {
   assert.equal(modelReply.annotations.readOnlyHint, false)
   assert.equal(modelReply.inputSchema.properties.tool_calls.maxItems, 16)
   assert.ok(['off', 'active', 'paused'].includes(state.capabilities.ai.session.mode))
+  assert.ok(['responses', 'chat/completions'].includes(state.capabilities.ai.providerProtocol))
   const accountSchema = catalog
     .find((tool) => tool.name === 'nai_subscription')
     .outputSchema.anyOf.find((s) => s.properties?.subscription)

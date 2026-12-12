@@ -48,8 +48,25 @@ export function detectAiVendor(baseUrl: string, model: string): AiVendor {
   return 'custom'
 }
 
-export function usesResponsesApi(model: string) {
-  return /^gpt-6\.2-astra(?:-|$)/i.test(normalizeModelId(model))
+// Astra 工具请求需要 Responses。按系列识别，不能只匹配某一代的完整模型名。
+const ASTRA = /^gpt-6(?:\.\d+)?-astra(?:-|$)/
+const SOL_RESPONSES = /^gpt-6\.[12]-sol(?:-|$)/
+const TERRA_RESPONSES = /^gpt-6\.1-terra(?:-|$)/
+
+export function usesResponsesApi(model: string): boolean {
+  const id = normalizeModelId(model)
+  return ASTRA.test(id) || SOL_RESPONSES.test(id) || TERRA_RESPONSES.test(id)
+}
+
+export function chatProtocol(model: string): 'responses' | 'chat/completions' {
+  return usesResponsesApi(model) ? 'responses' : 'chat/completions'
+}
+
+export function responsesReasoningEffort(model: string, effort: ReasoningEffort) {
+  if (effort === 'off') {
+    return TERRA_RESPONSES.test(normalizeModelId(model)) ? 'none' : 'low'
+  }
+  return effort === 'max' ? 'xhigh' : effort
 }
 
 export function modelReasoningCapability(baseUrl: string, model: string): ReasoningCapability {
@@ -66,11 +83,16 @@ export function modelReasoningCapability(baseUrl: string, model: string): Reason
 
   if (vendor === 'openai') {
     if (usesResponsesApi(id)) {
+      const canDisable = responsesReasoningEffort(id, 'off') === 'none'
       return {
         supported: true,
         label: 'OpenAI 思考强度',
-        options: ['low', 'medium', 'high', 'max'],
-        note: '此模型通过 Responses 接口调用工具。',
+        options: canDisable
+          ? ['off', 'low', 'medium', 'high', 'max']
+          : ['low', 'medium', 'high', 'max'],
+        note: canDisable
+          ? '此模型通过 Responses 接口调用工具。'
+          : '此模型使用 Responses 接口，调用工具时保留思考强度。若原设置为关闭，按低档发送。',
       }
     }
     if (/^gpt-6-(sol|luna)(?:-|$)/i.test(id)) {
