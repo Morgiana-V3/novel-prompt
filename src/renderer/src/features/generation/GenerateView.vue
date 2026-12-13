@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { checkReferences, REFERENCE_FEE } from '@shared/generation/references'
-import { estimateGeneration, estimateLabel, anlasOutcomeText } from '@shared/generation/pricing'
+import { estimateLabel, anlasOutcomeText } from '@shared/generation/pricing'
 import Img2ImgReference from './components/Img2ImgReference.vue'
 import PreciseReferences from './components/PreciseReferences.vue'
 import {
@@ -19,7 +19,11 @@ import { useGallery } from './use-gallery'
 import { reportError } from '../../shared/lib/notifications'
 import { promptState } from '../prompts/public/draft'
 import { imageState, type WorkspaceToolKind } from './state'
-import { refreshSubscription as refreshSub, subscriptionState } from './subscription'
+import {
+  estimateForAccount,
+  refreshSubscription as refreshSub,
+  subscriptionState,
+} from './subscription'
 import { activeTask } from '../../shared/state/tasks'
 import { settingsState } from '../settings/state'
 import { shellState } from '../../shared/state/shell'
@@ -156,14 +160,11 @@ const feeStatus = computed(() => {
       hint: checkError.value || '正在检查当前配置的免费资格',
     }
   }
-  const estimate = estimateGeneration(
-    {
-      params: { ...gen, ...referenceParams.value, width: params.width, height: params.height },
-      version: version.value,
-      ...(referenceDraft.img2img ? { img2img: { strength: referenceDraft.img2img.strength } } : {}),
-    },
-    subscriptionState.error ? undefined : sub.value,
-  )
+  const estimate = estimateForAccount({
+    params: { ...gen, ...referenceParams.value, width: params.width, height: params.height },
+    version: version.value,
+    ...(referenceDraft.img2img ? { img2img: { strength: referenceDraft.img2img.strength } } : {}),
+  })
   return {
     text: estimateLabel(estimate),
     tone: check.value.ok ? 'ok' : 'bad',

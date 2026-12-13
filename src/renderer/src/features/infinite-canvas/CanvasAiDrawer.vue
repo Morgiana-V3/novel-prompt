@@ -425,15 +425,15 @@ const canvasItems = computed<CanvasRefItem[]>(() => {
 const starterPrompts = computed(() => {
   if (canvasItems.value.length) {
     return [
-      { icon: 'frame', text: '分析当前画布构图并提出优化建议' },
-      { icon: 'brush', text: '基于当前元素起草局部重绘方案' },
-      { icon: 'edit', text: '润色当前节点的提示词' },
+      { icon: 'frame', text: '检查图中人物的手与道具是否接触，先给建议' },
+      { icon: 'brush', text: '只重绘局部，保留人物和周围环境' },
+      { icon: 'edit', text: '保留画师串和构图，另做一张厚涂对照' },
     ] as const
   }
   return [
-    { icon: 'generate', text: '从零起草一个生图节点' },
-    { icon: 'layers', text: '规划一套角色多视角画布' },
-    { icon: 'chat', text: '介绍画布 AI 的常用配合方式' },
+    { icon: 'generate', text: '水彩插画，花店老板把一束花递给顾客' },
+    { icon: 'layers', text: '同一位旅人，分别在车站、渡口和山顶，分三张图' },
+    { icon: 'frame', text: '水墨远景，峡谷深处的船夫撑篙过江' },
   ] as const
 })
 
@@ -874,6 +874,20 @@ function openPreviewImage(url: string, label: string) {
 const nearBottom = ref(true)
 const messageFlow = ref<HTMLElement>()
 let scrollObserver: ResizeObserver | undefined
+
+// 提案和正文可能分两次到达。先记录更新前是否在读最新消息，避免大块提案撑高后误判为手动上滚。
+watch(
+  () => conversation.value.messages.at(-1)?.proposal,
+  async (proposal) => {
+    if (!proposal || !nearBottom.value) {
+      return
+    }
+    await nextTick()
+    if (conversation.value.messages.at(-1)?.proposal === proposal) {
+      scrollToLatest()
+    }
+  },
+)
 
 function trackScroll() {
   const list = messagesRef.value
@@ -2270,7 +2284,9 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference, revealMessage 
               name="sparkle"
               :size="22"
             />
-            <p>从当前画布开始对话</p>
+            <p>
+              {{ canvasItems.length ? '用 @ 指定要看的图片或卡片' : '选择一个例子，改好再发送' }}
+            </p>
             <div class="ai-starters">
               <button
                 v-for="prompt in starterPrompts"
@@ -2297,7 +2313,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference, revealMessage 
             >
               前往主窗口配置模型
             </button>
-            <span v-else>用 @ 引用画布元素，或拖入图片、Markdown 和 TXT 文档</span>
+            <span v-else>可拖入图片或文档。点「执行」才会生图。</span>
           </div>
 
           <template
@@ -3303,6 +3319,7 @@ defineExpose({ focusInput, runCanvasCommand, attachNodeReference, revealMessage 
 .ai-messages {
   flex: 1;
   min-width: 0;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   min-height: 0;
   padding: 14px 12px;

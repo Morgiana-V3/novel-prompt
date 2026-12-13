@@ -12,6 +12,7 @@ export interface IpcContext {
   openTagsWindow: () => Promise<void>
   setTagsWindowPinned: (pinned?: boolean) => boolean
   canvasCloseReady: () => void
+  whenCanvasReady: (listener: () => void) => () => void
   finishCanvasClose: (requestId: string, approved: boolean) => void
   send: (channel: string, payload: unknown) => void
   notifyAppChanged: () => void

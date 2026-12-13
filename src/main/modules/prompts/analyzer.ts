@@ -1,7 +1,7 @@
 import type { NaiVersion } from '../../../shared/generation/types'
 import type { AnalysisResult, AnalyzedToken, PromptToken } from '../../../shared/prompts/types'
 import { tagStore } from '../tags/store'
-import { parsePrompt } from './parser'
+import { parsePrompt, possibleSentenceBreak } from '../../../shared/prompts/parser'
 import { inspectField } from './prompt-integrity'
 
 const SENTENCE_PUNCT = /[.!?。！？]/
@@ -77,9 +77,18 @@ function analyzeToken(
 export function analyzePrompt(input: string, version: NaiVersion): AnalysisResult {
   const parsed = parsePrompt(input)
   const { roles, warnings } = inspectField(input, parsed)
-  const tokens = parsed.map((promptToken) => {
+  const tokens = parsed.map((promptToken, index) => {
     const artistRole = roles.get(promptToken.start)
     const analyzed = analyzeToken(promptToken, version, artistRole)
+    if (
+      !artistRole &&
+      analyzed.status === 'unknown' &&
+      !analyzed.warning &&
+      possibleSentenceBreak(input, parsed, index)
+    ) {
+      analyzed.warning =
+        '可能被英文逗号拆成了单独的标签。若属于一句描述，请用 and 连接或拆成完整短句。若是专名，请保留原文。'
+    }
     return artistRole ? { ...analyzed, artistRole } : analyzed
   })
   const count = (status2: AnalyzedToken['status']) =>

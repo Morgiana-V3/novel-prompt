@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Icon from '../../shared/ui/Icon.vue'
 import { previewCanvasProposal } from './canvas-proposal-preview'
+import { briefReplacement } from './canvas-proposal-changes'
 import type { CanvasSession } from './session'
 import type { CanvasChatMessage } from './canvas-ai-chat'
 
@@ -66,6 +67,41 @@ const removed = computed(
     >
       {{ issue }}
     </p>
+    <ul
+      v-if="preview.differences.length"
+      class="proposal-overview"
+      aria-label="方案概览"
+    >
+      <li
+        v-for="{ target, fields, anlasEstimate, presetWarnings } in preview.differences"
+        :key="target.id"
+      >
+        <span
+          class="proposal-action"
+          :data-action="target.action"
+          >{{ actionLabels[target.action] }}</span
+        >
+        <strong :title="target.title">{{ target.title }}</strong>
+        <span
+          v-if="anlasEstimate"
+          class="proposal-estimate"
+          title="按当前账户与本卡配置估算一批，含生图参考费。Vibe 首次编码另计，以执行时为准。"
+          >{{ anlasEstimate }}</span
+        >
+        <span class="proposal-summary">{{ target.summary }}</span>
+        <span
+          v-if="target.action === 'updated' && briefReplacement(fields)"
+          class="proposal-summary proposal-snippet"
+          >{{ briefReplacement(fields) }}</span
+        >
+        <span
+          v-for="warning in presetWarnings"
+          :key="warning"
+          class="proposal-warning"
+          >{{ warning }}</span
+        >
+      </li>
+    </ul>
     <details
       v-if="preview.differences.length"
       class="proposal-details"
@@ -138,6 +174,7 @@ const removed = computed(
       >
         重新拟定
       </button>
+      <small>应用后手动执行</small>
     </div>
     <button
       v-if="preview.status === 'stale' || preview.status === 'unavailable'"
@@ -153,6 +190,7 @@ const removed = computed(
 <style scoped>
 .proposal-preview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   min-width: 0;
   padding: 12px;
@@ -198,6 +236,62 @@ const removed = computed(
   color: var(--text);
   font-size: 13px;
   font-weight: 650;
+}
+
+.proposal-overview {
+  display: grid;
+  gap: 8px;
+  max-height: min(26vh, 208px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.proposal-overview li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 7px;
+  align-items: center;
+}
+
+.proposal-overview strong {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proposal-summary {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.proposal-estimate {
+  color: var(--text2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.proposal-warning {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+  color: var(--bad);
+  font-size: 11px;
+}
+
+.proposal-snippet {
+  color: var(--text);
+  user-select: text;
+}
+
+.proposal-actions small {
+  color: var(--text2);
+  font-size: 11px;
 }
 
 .proposal-remove {

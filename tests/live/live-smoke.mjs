@@ -291,6 +291,22 @@ try {
     assert.equal(optimizedSchema.properties[field].items.type, 'string')
   }
   const creationConfigTool = catalog.find((tool) => tool.name === 'ui_creation_config')
+  const appResult = catalog
+    .find((tool) => tool.name === 'get_app_state')
+    .outputSchema.anyOf.find((schema) => schema.properties?.desktop)
+  const creationAi = appResult.properties.desktop.anyOf.find((schema) => schema.type === 'object')
+    .properties.creationAi.properties
+  assert.equal(creationAi.partialWarnings.items.type, 'string')
+  assert.equal(creationAi.resultInstruction.type, 'string')
+  assert.equal(creationAi.protectedArtistGroups.items.properties.original.type, 'string')
+  assert.deepEqual(creationAi.changes.items.properties.bucket.enum, [
+    'base',
+    'negative',
+    'characters',
+  ])
+  for (const name of ['beforePreview', 'afterPreview', 'label', 'group']) {
+    assert.equal(creationAi.changes.items.properties[name].type, 'string')
+  }
   assert.ok(creationConfigTool.inputSchema.required.includes('expected_token'))
   assert.deepEqual(creationConfigTool.inputSchema.properties.creation_config_action.enum, [
     'set_img2img',
@@ -419,6 +435,10 @@ try {
   assert.ok(canvasAction.inputSchema.properties.thread_id)
   assert.ok(canvasAction.inputSchema.properties.last_message_id)
   const editFields = canvasAction.inputSchema.properties.edit.properties
+  const cardLabel = editFields.createOperations.items.properties.label
+  assert.equal(cardLabel.type, 'string')
+  assert.equal(cardLabel.maxLength, 60)
+  assert.equal(editFields.updateOperations.items.properties.label, undefined)
   const referenceFields =
     editFields.createOperations.items.properties.preciseReferences.items.properties
   for (const fields of [referenceFields, editFields.connectWires.items.properties]) {
@@ -427,6 +447,10 @@ try {
     assert.equal(fields.bindingOverrides.type, 'object')
   }
   for (const operation of [editFields.createOperations, editFields.updateOperations]) {
+    assert.match(
+      operation.items.properties.characters.items.properties.position.description,
+      /V4\.5.*A1～E5.*V5/,
+    )
     assert.equal(operation.items.properties.cfgRescale.maximum, 1)
     assert.ok(operation.items.properties.noiseSchedule.enum.includes('native'))
   }
@@ -444,6 +468,7 @@ try {
   assert.equal(strokes.items.properties.points.items.properties.x.maximum, 1)
   for (const action of [
     'fit_all',
+    'arrange_cards',
     'set_camera',
     'undo',
     'redo',
@@ -462,6 +487,9 @@ try {
     (schema) => schema.properties?.camera,
   )
   const range = viewport.properties.camera.properties.zoom
+  const difference = viewport.properties.chat.properties.message.properties.differences.items
+  assert.equal(difference.properties.anlasEstimate.type, 'string')
+  assert.equal(difference.properties.presetWarnings.items.type, 'string')
   assert.equal(range.minimum, 0.25)
   assert.equal(range.maximum, 4)
   const viewRange = canvasAction.inputSchema.properties.camera

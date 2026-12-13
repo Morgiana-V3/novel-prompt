@@ -51,7 +51,12 @@ function readChat(tab: CanvasProjectTab, query: CanvasContextQuery): CanvasConte
   let proposalIssue: string | undefined
   if (message?.proposal) {
     const preview = previewCanvasProposal(tab.session, message.proposal)
-    differences = preview.differences.map(({ target, fields }) => ({ nodeId: target.id, fields }))
+    differences = preview.differences.map(({ target, fields, anlasEstimate, presetWarnings }) => ({
+      nodeId: target.id,
+      fields,
+      anlasEstimate,
+      presetWarnings,
+    }))
     proposalStatus = preview.status
     proposalIssue = preview.error || undefined
   } else if (message?.appliedTargets) {
@@ -262,9 +267,7 @@ export function useCanvasMcpContext(
               )
               .map((animation) => animation.finished),
           )
-          await new Promise<void>((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-          })
+          await waitForVisiblePreviews()
         }
         reply = { context: read(query) }
       } catch (error) {
@@ -277,4 +280,58 @@ export function useCanvasMcpContext(
     })
   })
   onBeforeUnmount(() => stop?.())
+}
+
+// 适配全图后才会开始解码先前视口外的缩略图。只在截屏时等待，不拖慢普通读取。
+async function waitForVisiblePreviews() {
+  const viewport = document.querySelector('.canvas-viewport')
+  const deadline = performance.now() + 750
+  const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  await nextFrame()
+  if (viewport) {
+    const visible = viewport.getBoundingClientRect()
+    const decoded = new Set<HTMLImageElement>()
+    while (performance.now() < deadline) {
+      let pending = false
+      const images: HTMLImageElement[] = []
+      for (const element of viewport.querySelectorAll(
+        '[data-preview-loading], img.canvas-thumbnail',
+      )) {
+        const box = element.getBoundingClientRect()
+        if (
+          box.right <= visible.left ||
+          box.left >= visible.right ||
+          box.bottom <= visible.top ||
+          box.top >= visible.bottom
+        ) {
+          continue
+        }
+        if (element instanceof HTMLImageElement) {
+          if (!decoded.has(element)) {
+            images.push(element)
+          }
+        } else {
+          pending = true
+        }
+      }
+      if (images.length) {
+        // complete 只表明字节传输结束。异步解码的大图此时仍可能只绘制了上半部分。
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([
+          Promise.allSettled(images.map((image) => image.decode())),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.max(0, deadline - performance.now()))
+          }),
+        ])
+        clearTimeout(timer)
+        images.forEach((image) => decoded.add(image))
+        pending = true
+      }
+      if (!pending) {
+        break
+      }
+      await nextFrame()
+    }
+  }
+  await nextFrame()
 }

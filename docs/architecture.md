@@ -16,6 +16,8 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 
 画布编辑相机支持 25%～400% 缩放。滚轮、缩放按钮、项目写入和 MCP 相机契约共用倍率范围 0.25～4。读取旧版 `.npcanvas` 或恢复标签时，有限且大于零的越界倍率取最近边界，按新旧倍率比例换算相机偏移以保留视口中心的画布坐标。无法表示的极端中心坐标取最近可表示值。文件格式仍为版本 1。左下角工具栏提供非模态悬浮实时小地图（`CanvasOverview`），按「当前视口 + 全部节点」并集实时缩放投影，支持点击定位、按住视口框连续拖拽平移与滚轮缩放。右键菜单与前台 MCP 动作 `fit_all` 共用适配居中入口，沿用活动标签和版本检查；项目超出最低编辑倍率可覆盖的范围时，保留当前视角并展开悬浮小地图辅助定位。`get_infinite_canvas_context` 的 `document.camera` 返回相对视口中心的屏幕像素偏移 `x`、`y` 和倍率 `zoom`（1 表示 100%）。视角变化更新标签版本及恢复记录，不产生内容改动或撤销步骤。
 
+画布底栏「排列对照」与前台 MCP `arrange_cards` 共用同一编辑事务，仅适用于至少两张独立文生图卡，带素材、底图、参考或其他节点的项目保持原有布局。相同固定种子相邻，随机种子独立，根据视口选择列数，只写卡片坐标并定位全部，原数组、尺寸、参数和输出不动。使用 `undo`、`redo` 恢复或重做位置变化。重复执行相同布局不增加历史步骤。
+
 画布 AI 回复与经典工作台共用 `MarkdownText`。助手回复可显示 Markdown，用户输入按原文展示；回复中的图片只显示替代文本。点击 HTTP(S) 链接经画布 preload 的 `openWebUrl` 调用既有 `web:open` 校验后在外部浏览器打开。
 
 新建的生图节点（含图生图）采用 V5，其他节点采用 V4.5。`shared/canvas-project.ts` 的 `defaultCanvasVersion` 供画布、内置 AI 和前台 MCP 共用。从收藏或图片配方创建的节点继承配方模型，打开 `.npcanvas` 时沿用已保存的模型。配置编辑立即同步到当前节点，点击「完成」返回画布；节点工具栏的「执行」触发已有生成流程，最新结果显示在操作卡内，历次输出保留在节点历史中。从历史中提取为独立图片时保留工作台和版本编号。没有底图时，节点面仅显示图像占位和规格，提示词可在配置中查看；素材面板支持悬停预览浮层（`CanvasMaterialPreview`），工作流连线常显并支持 `Alt+点击` 剪断。
@@ -68,7 +70,7 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `canvas:close-ready`、`canvas:close-decision`                                                                                                 | `src/main/adapters/ipc/application.ts`                                                                                                             |
 | `canvas:command-reply`、`canvas:command-check`、`canvas:agent-create`、`canvas:agent-generate`、`canvas:agent-image-tool`、`canvas:agent-ask`、`canvas:agent-compact` | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
-| `canvas:review-prompts`、`canvas:context-reply`                                                                                               | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
+| `canvas:review-prompts`、`canvas:context-reply`、`canvas:output-draft`                                                                         | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `canvas:session-save`、`canvas:session-restore`                                                                                               | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `canvas:project-open`、`canvas:project-save`、`canvas:project-close`、`canvas:favorite-image`                                                 | `src/main/adapters/ipc/canvas-project.ts`                                                                                                          |
 | `agents:list`                                                                                                                                 | `src/main/adapters/ipc/tasks.ts` → `src/main/modules/workspace/task-actions.ts`                                                                    |
@@ -426,6 +428,10 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 
 前台智能优化由 `ui_configure_creation_ai` 填写要求，`ui_run_creation_ai` 共享 AiView 的运行入口，`ui_review_creation_ai` 显式采纳或撤销。每步需读取最新 `expected_token`。前台操作票据与任务按是否带参考图绑定到 `reverse-compose` 或 `creation-ai-run`，不能跨入口复用。接管期间同一连接并发收发模型请求。未接管时运行会使用配置的 AI 服务。
 
+再次优化前，`previous.adoption` 根据同一份审阅记录区分尚未采纳、已部分采纳、已全部采纳、无差异和另有编辑，不能据此跳过内容检查。预设变化和从描述重新生成时不沿用上轮建议。重试仅在新建议成功返回后替换审阅计划。取消或失败时 `desktop.creationAi.error` 记录本次中断，`result`、`sent`、`resultInstruction` 和已选项仍属于上一次成功结果。当前要求 `instruction` 可以不同。调用方应先检查运行状态和错误，再决定是否继续审阅原建议。
+
+`desktop.creationAi.changes[]` 取自实际的分项采纳计划。每项有本轮 `id`、`selected`、`kind`、`bucket`、`group`、`label` 及从差异附近截取最多 120 个 UTF-16 单元、截断处加省略号的 `beforePreview`、`afterPreview`，角色操作按需提供 `field` 和零基 `index`。全文对照使用 `sent` 和 `result`。建议中受保护的组可读 `protectedArtistGroups[]` 的 `field`、从 1 起算的 `section` 与 `original`。仅部分采纳时的 `partialWarnings` 按实际当前稿计算。词库遇到疑似被逗号拆开的句首时给出核对说明，保留原始分词和未知词状态。
+
 前台 MCP 反推工具共享界面动作与 desktop.reverse 快照（包含 localResult/localError）；load 只允许空页；compose 受 mcpAllowAi 控制，执行与按钮相同的本地识别及完整反推；transfer 只将稿件带入生图页，不生图、不调用供应商。expected_token 保护草稿；step_delay_ms 和取消使用现有前台操作链路。ai:optimize 的可选 actionId 使用一次性 claimFrontend 票据并标记任务 origin=agent。ui_propose_reverse_prompt 可在实际看图和查词后提交外部 Agent 草稿，明确标注来源和未运行内置 AI 复查，仍需显式采纳。
 
 反推页的 `desktop.reverse.artistSource` 和 `artist` 是本次选择及实际附加的串，`artistRecorded` 是本地 PNG 主词中可提取的连续原文，`artistRecommended` 是本地识别推荐，`artistWarning` 提示相关风险。这份元数据不发送给视觉模型。复制和带入默认只自动采用含完整生成记录且可确认的单串。含未确认词或共用其他词时需手选，异常权重、跨段、角色和负面不拼回全局。已有画师的反推稿不叠加新串。`ui_transfer_reverse_prompt` 可选 `artist_source` 为 `recorded`、`recommended` 或 `none`，省略时跟随界面。可选 `title` 最多 40 字。切换来源时核实最新界面，不能把识别结果当成作者。
@@ -466,6 +472,16 @@ Vibe Transfer 的配置位于 NaiGenParams.vibeReferences。编码使用官方 i
 
 ## 画布提示词和前台恢复
 
+只读画布请求通过既有的恢复就绪通知等待当前窗口注册监听。等待和读取都有超时，共用并发限制，关闭窗口及取消请求时释放等待。仅打开窗口时，等待期间允许平移和缩放，仍检查活动标签、内容、选择和对话。写操作不自动重发。
+
+画布提案的 `chat.message.differences[]` 依照预演后的实际卡片附带可选的 `anlasEstimate` 与 `presetWarnings`。前者为单卡执行一批的区间，已计参考费。后者提示有效正向标签与全局负面、自动负面预设同词，以及明确画面文字与自动 no text 的风险。角色负面仅与该角色自身对照。智能优化也检查完整建议及部分采纳后的当前稿。检查不改写设置、画师串或词序。前台执行后按工作台结构化事件显示该批的余额与免费额度变化，未知费用不得等同免费。
+
+选中的画布操作卡通过 `canvas:output-draft(workspaceId, versionId, imageName)` 只读核验所示版本。工作台、版本、文件名和执行记录均吻合才返回生成时的可编辑提示词，旧记录缺失时返回空。依据主词、负面、角色文本和位置识别图稿差异。画布 AI 对本轮引用的结果，在 `imageEvidence[].execution.changedFields` 区分当前卡与生成稿。仅有差异时按本轮 16000 字符总预算附带 `promptAtGeneration`；超限标记 `promptOmitted`。不携带工作台其他版本、对话、遮罩或账户余额。
+
+画布 AI 的 `edit_canvas` 和前台 MCP 的 `ui_infinite_canvas(action=propose_edit)` 共享 `createOperations[].label`。可选的单行标题为 1 至 60 个字符，去掉首尾空白后复用操作卡原有命名。未提供时保留类型与编号。建议概览、差异、卡片、引用及上下文共用该名称，节点定位仍用 id。更新已有节点不接受此字段，避免覆盖手动命名。标题不会写入生图请求。应用提案只修改画布，执行仍单独确认。
+
+通过前台 MCP 执行可辨认且已完整显示的卡片时保留当前视野，空间不足时再定位。显式选择和适应全图仍按请求移动视野。
+
 内置画布助手用完整节点配置核对原稿。外部提案和两种来源的采纳均通过 `canvas:review-prompts` 送交同一份本地词库与权重检查，按执行顺序合并同一卡的提示词更新。新增异常权重或覆盖已有画师时整组提案不写入卡片。检查结束再核对来源版本，保持手动编辑的优先权。`canvasRequestedArtists` 仅从本轮用户消息提取指定画师串，写入模型上下文 `requestedArtistGroups`。单张新建生图卡或单张空白卡的首次编排在返回提案前按原文核对，多个新建生图卡可试不同画师组合。画布不会从对话历史、附件或模型答复补设锁定。快照中的 `anlasEstimate` 取执行栏的费用估算，实际结果以执行事件为准。
 
 `ui_infinite_canvas(action=add_mask_strokes)` 要求活动标签、最新修订号、空闲重绘卡的 `node_id`、当前底图的 `source_id` 和 1 至 64 条笔画。每笔含短边比例 `radius`（0.0001 至 0.5）和 1 至 256 个从左上角按宽高归一化的 `points`。只追加到手动画笔使用的 `strokes`，一次操作可整体撤销。用 `get_infinite_canvas_context(node_id,include_mask_preview=true)` 核对当前黑白选区，白色为重绘区。预览复用内置助手的有界渲染，PNG 单独作为图片块返回。指定 `mask_size=preview` 可得到同样的预览。传 `mask_size=source` 按底图尺寸渲染，与执行共用相同笔画及绘制函数，限制为边长是 64 的倍数且不超过 4194304 像素。该图片块的 data 可直接用作 `plan_inpaint` 的 `mask_base64`。绘制、读取均不触发生成。截图等待画布绘制并复核标签、修订、选择、镜头和聊天状态。
@@ -487,6 +503,12 @@ Vibe Transfer 的配置位于 NaiGenParams.vibeReferences。编码使用官方 i
 `ui_infinite_canvas` 的 `compact_ai(thread_id,last_message_id,confirm=true)` 沿用手工压缩和单次授权票据。需当前 `chat.threadId`、`chat.message.id`、无草稿且 `chat.uncompactedCount` 至少 6，完成后检查 `chat.compactedCount`。压缩中也会显示 pending。所有动作在进入时精确核对标签和文档版本。`propose_edit`、`apply_proposal`、`ask_ai`、`run_operation` 的可见等待期间只允许单纯的镜头变化，仍核对活动标签、内容版本、选择、会话及编辑态。
 
 本轮已有指定图且没有回指时，不混入前几轮的旧图像素。历史消息及其编号仍保留。互动前缀的程序检查只按正权重、不同角色计数。锁定画师的优化不附加该画师的题材统计。启用且未改动的安装版漫画模板在无漫画意图的任务中仅提供适用条件和全文读取入口。显式指定、涉及漫画、已修改或带自定义资源的版本仍按完整入口加载。不会改写磁盘上的 Skill 或启用顺序。
+
+创作标签在本机已有的 `np-creation-tabs-v1` 中按标签记录未成功提交的 `aiInstruction`，已成功返回的同一要求、结果、重新生成开关和单次画师修改授权不写入。只有未发送要求的标签也视作有内容，外部导入会另开标签。
+
+画布按本轮需求、附带文档和明确引用卡的正向稿判断是否在首轮展开漫画全文。标题、先前对话、普通网点印刷或黑白摄影不单独触发展开，仍可用 `read_skill_reference` 补读冻结版本。用户本轮明确要求每幅共用一组画师原文时，画布模型上下文的 `requireArtistMixOnEachNewCard` 为真，`edit_canvas` 对各张新生图卡逐一核对 `requestedArtistGroups`。不同画师对照不套用整组要求。截屏等待可见缩略图，额外等待上限为 750 ms，普通上下文读取不等待图片解码。
+
+本轮没有新原文且明确要求保留上一条画师串时，仅核对最近一条未压缩的用户正文中带标记且不歧义的一组原文，并标记 `artistMixFromPrevious`。模型回复、附件和摘要不参与。画布建议逐卡核对角色数量和位置，V4.5 只允许 A1～E5 网格，V5 也可使用归一化坐标。角色数量或位置不合规时在对话保留原因和序号，整轮不提交，不自动重试。采纳前复核更新合并后的角色和模型。
 
 ## 会话模型
 

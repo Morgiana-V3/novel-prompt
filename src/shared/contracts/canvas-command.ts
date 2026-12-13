@@ -7,6 +7,7 @@ export type CanvasCommandAction =
   | { kind: 'open_window' }
   | { kind: 'close_window' }
   | { kind: 'fit_all' }
+  | { kind: 'arrange_cards' }
   | { kind: 'set_camera'; camera: CanvasCamera }
   | { kind: 'undo' }
   | { kind: 'redo' }

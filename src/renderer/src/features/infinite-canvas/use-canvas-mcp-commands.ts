@@ -13,6 +13,7 @@ const stepLabels = {
   open_window: '打开画布窗口',
   close_window: '保留所有标签并关闭画布',
   fit_all: '定位所有元素',
+  arrange_cards: '排列独立生图卡，便于对照',
   set_camera: '调整画布视角',
   new_tab: '新建画布',
   undo: '撤销画布编辑',
@@ -90,6 +91,7 @@ export function useCanvasMcpCommands(
       }
       await window.canvasApi.checkCanvasCommand(request.requestId)
       const pinned =
+        action.kind === 'open_window' ||
         action.kind === 'run_operation' ||
         action.kind === 'ask_ai' ||
         action.kind === 'propose_edit' ||

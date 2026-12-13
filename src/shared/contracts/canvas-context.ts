@@ -69,6 +69,8 @@ export interface CanvasContextDocument {
       edit?: CanvasAiEdit
       differences?: {
         nodeId: number
+        anlasEstimate?: string
+        presetWarnings?: string[]
         fields: { label: string; before?: string; after?: string }[]
       }[]
       proposalId?: string

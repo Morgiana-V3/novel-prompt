@@ -8,7 +8,10 @@ import type {
 } from '../../../shared/contracts/canvas-context'
 import { canvasVisibility } from './canvas-window'
 
-export function createCanvasContextBridge(getWindow: () => BrowserWindow | null) {
+export function createCanvasContextBridge(
+  getWindow: () => BrowserWindow | null,
+  whenReady: (listener: () => void) => () => void,
+) {
   const pending = new Map<
     string,
     { owner: WebContents; finish: (reply: CanvasContextReply) => void }
@@ -41,9 +44,11 @@ export function createCanvasContextBridge(getWindow: () => BrowserWindow | null)
     return new Promise((resolve, reject) => {
       const closed = () => finish({ error: '画布窗口已关闭，请重新读取' })
       const aborted = () => finish({ error: '画布读取已取消' })
-      const timeout = setTimeout(() => finish({ error: '画布窗口未响应，请稍后重新读取' }), 5000)
+      let stopWaiting: (() => void) | undefined
+      let timeout = setTimeout(() => finish({ error: '画布尚未就绪，请稍后重新读取' }), 12000)
       function finish(result: CanvasContextReply) {
         pending.delete(request.requestId)
+        stopWaiting?.()
         owner.removeListener('destroyed', closed)
         signal.removeEventListener('abort', aborted)
         clearTimeout(timeout)
@@ -61,11 +66,20 @@ export function createCanvasContextBridge(getWindow: () => BrowserWindow | null)
       pending.set(request.requestId, { owner, finish })
       owner.once('destroyed', closed)
       signal.addEventListener('abort', aborted, { once: true })
-      try {
-        owner.send('canvas:context-request', request)
-      } catch {
-        closed()
-      }
+      stopWaiting = whenReady(() => {
+        stopWaiting?.()
+        if (win.isDestroyed() || owner.isDestroyed() || getWindow() !== win) {
+          closed()
+          return
+        }
+        clearTimeout(timeout)
+        timeout = setTimeout(() => finish({ error: '画布窗口未响应，请稍后重新读取' }), 5000)
+        try {
+          owner.send('canvas:context-request', request)
+        } catch {
+          closed()
+        }
+      })
     })
   }
 

@@ -364,6 +364,11 @@ export type CanvasWindowApi = Pick<
   replyContext: (requestId: string, reply: CanvasContextReply) => Promise<void>
   closeProject: (tab: string) => Promise<void>
   favoriteImage: (id: string) => Promise<CanvasGalleryAsset>
+  canvasOutputDraft: (
+    workspaceId: string,
+    versionId: string,
+    imageName: string,
+  ) => Promise<InpaintDraft | null>
   reviewCanvasPrompts: (
     edit: CanvasAiEdit,
     originals: (InpaintDraft & { id: number })[],
@@ -426,6 +431,10 @@ export interface IpcContract {
   'canvas:favorite-image': {
     args: Parameters<CanvasWindowApi['favoriteImage']>
     result: Awaited<ReturnType<CanvasWindowApi['favoriteImage']>>
+  }
+  'canvas:output-draft': {
+    args: Parameters<CanvasWindowApi['canvasOutputDraft']>
+    result: InpaintDraft | null
   }
   'canvas:review-prompts': {
     args: Parameters<CanvasWindowApi['reviewCanvasPrompts']>

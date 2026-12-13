@@ -1,5 +1,11 @@
 import type { NaiVersion, UcPreset } from './types'
 
+export const DEFAULT_PROMPT_PRESETS = {
+  qualityTags: true,
+  qualityMode: 'standard',
+  ucPreset: 'heavy',
+} as const
+
 /** NAI 前端「Add Quality Tags」自动追加在主提示词末尾的内容（Full 模型） */
 export const QUALITY_TAGS: Record<NaiVersion, string> = {
   'v4.5': 'location, very aesthetic, masterpiece, no text',

@@ -39,7 +39,7 @@ import {
   writeCanvasDrag,
 } from './canvas-drag'
 import { referenceSourceLookup } from './canvas-reference-bindings'
-import { freePosition } from './layout'
+import { canArrangeCards, comparisonLayout, freePosition } from './layout'
 import {
   CANVAS_PALETTE_TOOLS,
   canvasNodeRemovalLockReason,
@@ -135,6 +135,9 @@ watch(
 )
 
 const aiOpen = defineModel<boolean>('aiOpen', { required: true })
+const emptyCanvas = computed(
+  () => !props.session.images.length && !props.session.operations.length && !galleryOpen.value,
+)
 const dialogNode = ref<CanvasOperation | null>(null)
 const dialogTab = ref<OperationDialogTab>('prompt')
 const wireDrag = ref<PendingWireDrag | null>(null)
@@ -1435,6 +1438,24 @@ function closeAiDrawer() {
   focusViewport()
 }
 
+function revealExecution(node: CanvasOperation) {
+  const view = visibleWorldViewport.value
+  const margin = 12 / zoom.value
+  const topClearance = 72 / zoom.value
+  const fits =
+    zoom.value >= 0.5 &&
+    node.x >= view.x + margin &&
+    node.y >= view.y + topClearance &&
+    node.x + node.width <= view.x + view.width - margin &&
+    node.y + node.height <= view.y + view.height - margin
+  if (!fits) {
+    focusAiNode(node.id, undefined, false)
+    return
+  }
+  selectImage(node)
+  highlightLocated(node.id)
+}
+
 function focusAiNode(id: number, tab?: OperationDialogTab, smooth = true) {
   const operation = props.session.operations.find((node) => node.id === id)
   const box = operation ?? props.session.images.find((image) => image.id === id)
@@ -1518,6 +1539,49 @@ function recenterImages() {
     overviewOpen.value = true
     return '已打开小地图，可直接拖动视口或点击定位。'
   }
+}
+
+const comparisonAvailable = computed(() => canArrangeCards(props.session))
+const comparisonBusy = computed(
+  () =>
+    historyBusy.value ||
+    !!gestureType.value ||
+    !!wireDrag.value ||
+    !!activeWireEditor.value ||
+    props.chat.conversations.some(
+      (thread) => thread.pending || thread.compacting || thread.importingAttachments,
+    ),
+)
+
+function arrangeForComparison() {
+  if (!comparisonAvailable.value) {
+    throw new Error('排列对照需要至少两张独立文生图卡，含素材、底图或参考连线的画布将保持原布局')
+  }
+  if (comparisonBusy.value || !size.width || !size.height) {
+    throw new Error('请等待画布编辑、生成或 AI 对话完成')
+  }
+  const positions = comparisonLayout(
+    props.session.operations,
+    size.width - leftSidebarInset.value,
+    size.height,
+  )
+  const changed = positions.some(({ card, x, y }) => card.x !== x || card.y !== y)
+  if (changed) {
+    history.transaction(() => {
+      for (const { card, x, y } of positions) {
+        card.x = x
+        card.y = y
+      }
+      setSelectionIds([])
+    })
+  }
+  toolbarRef.value?.closeTool()
+  const note = recenterImages()
+  const message = changed
+    ? `已排列 ${positions.length} 张生图卡，Ctrl+Z 可恢复布局`
+    : '已是对照布局'
+  toast(note ? message + '。' + note : message)
+  return message
 }
 
 function toggleOverview() {
@@ -1761,6 +1825,9 @@ async function runCanvasCommand(
     }
     return { message: recenterImages() }
   }
+  if (action.kind === 'arrange_cards') {
+    return { message: arrangeForComparison() }
+  }
   if (action.kind === 'undo' || action.kind === 'redo') {
     if (!travelHistory(action.kind === 'redo')) {
       throw new Error(action.kind === 'redo' ? '当前没有可以重做的编辑' : '当前没有可以撤销的编辑')
@@ -1882,7 +1949,7 @@ async function runCanvasCommand(
     if (!node || runningCards.has(node)) {
       throw new Error('请选择可执行且空闲的节点')
     }
-    focusAiNode(node.id, undefined, false)
+    revealExecution(node)
     await nextTick()
     if (!toolbarRef.value || session.selectedId !== node.id) {
       throw new Error('节点已变化，请重新读取画布')
@@ -3072,6 +3139,20 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         />
         <button
+          v-if="comparisonAvailable"
+          type="button"
+          class="canvas-arrange"
+          title="按种子排列独立生图卡并定位全部，可撤销"
+          :disabled="comparisonBusy"
+          @click="arrangeForComparison"
+        >
+          <Icon
+            name="compareGrid"
+            :size="15"
+          />
+          排列对照
+        </button>
+        <button
           class="canvas-zoom-value"
           type="button"
           aria-label="恢复 100% 缩放"
@@ -3082,18 +3163,40 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <button
+      <div
         v-if="!aiOpen"
-        class="canvas-ai-launcher"
-        type="button"
-        @click="openAiDrawer"
+        :class="{ 'canvas-start': emptyCanvas }"
+        @dragover.prevent
+        @drop.prevent="dropOnCanvas"
       >
-        <Icon
-          name="sparkle"
-          :size="16"
-        />
-        <span>与 AI 对话</span>
-      </button>
+        <template v-if="emptyCanvas">
+          <strong>从一个画面开始</strong>
+          <span>拖入图片，或描述人物、动作和场景</span>
+        </template>
+        <button
+          class="canvas-ai-launcher"
+          type="button"
+          @click="openAiDrawer"
+        >
+          <Icon
+            name="sparkle"
+            :size="16"
+          />
+          <span>与 AI 对话</span>
+        </button>
+        <button
+          v-if="emptyCanvas"
+          class="canvas-ai-launcher"
+          type="button"
+          @click="placeOperation('generate')"
+        >
+          <Icon
+            name="generate"
+            :size="16"
+          />
+          <span>新建生图卡</span>
+        </button>
+      </div>
     </div>
 
     <Transition name="canvas-ai-drawer">

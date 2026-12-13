@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { generationConflictWarnings } from '@shared/prompts/preset-warnings'
+import { parsePrompt } from '@shared/prompts/parser'
+import { changedPromptFields } from '@shared/prompts/output-draft'
+import type { InpaintDraft } from '@shared/prompts/types'
 import Icon from '../../shared/ui/Icon.vue'
 import CanvasThumbnail from './CanvasThumbnail.vue'
 import {
   cardErrors,
+  estimateOperationPrice,
   isGenerateKind,
   operationLabel,
   operationSize,
@@ -99,11 +104,66 @@ const sourceImage = computed(() =>
 const sourceAsset = computed(() => sourceImage.value?.asset)
 const outputs = computed(() => allOperationOutputs(props.session, props.node))
 const inlineOutput = computed(() => activeOperationOutput(props.node, outputs.value))
+const warnings = computed(() => {
+  if (props.node.kind === 'upscale' || props.preview) {
+    return []
+  }
+  return generationConflictWarnings(props.node.request)
+})
+const visibleOutput = computed(() =>
+  props.selected && !props.preview ? inlineOutput.value : undefined,
+)
+const generatedDraft = ref<InpaintDraft | null>(null)
+watch(
+  visibleOutput,
+  async (output, _, onCleanup) => {
+    generatedDraft.value = null
+    if (!output?.versionId || !output.workspaceId) {
+      return
+    }
+    let current = true
+    onCleanup(() => {
+      current = false
+    })
+    // 历史项目可能已被移走。无法核对时不以当前配置推测旧图的提示词。
+    const draft = await window.canvasApi
+      .canvasOutputDraft(output.workspaceId, output.versionId, output.asset.name)
+      .catch(() => null)
+    if (current) {
+      generatedDraft.value = draft
+    }
+  },
+  { immediate: true },
+)
+const changedFields = computed(() =>
+  generatedDraft.value ? changedPromptFields(props.node.request, generatedDraft.value) : [],
+)
 const generate = computed(() => isGenerateKind(props.node.kind))
 const preciseCount = computed(() => props.node.request.params.preciseReferences?.length ?? 0)
 const vibeCount = computed(() => props.node.request.params.vibeReferences?.length ?? 0)
 
 const targetSize = computed(() => operationSize(props.node, sourceAsset.value))
+const promptText = computed(() => {
+  const { base, characters } = props.node.request
+  return base.trim() || characters.find((character) => character.prompt.trim())?.prompt.trim() || ''
+})
+const promptPreview = computed(() => {
+  const text = promptText.value
+  if (!/artist\s*[:：]/iu.test(text)) {
+    return text.slice(0, 180)
+  }
+  // 仅提取卡面摘要，悬停显示原稿。不裁切或重组实际用于生成的画师串。
+  const subject = parsePrompt(text)
+    .filter((token) => token.prefix !== 'artist:' && token.weight > 0)
+    .map((token) => token.core)
+    .join(', ')
+  return (subject || text).slice(0, 180)
+})
+const frameRatio = computed(() => {
+  const { width, height } = props.node.request.params
+  const factor = 34 / Math.max(width, height, 1)
+  return { width: width * factor + 'px', height: height * factor + 'px' }
+})
 const summaryTag = computed(() => {
   const card = props.node
   const original = sourceAsset.value
@@ -227,6 +287,18 @@ function handlePointerDown(event: PointerEvent) {
         >
       </span>
       <span
+        v-if="changedFields.length"
+        class="op-notice"
+        :title="changedFields.join('、') + '与这张成图的生成稿不同。执行前仍显示原结果。'"
+        >图稿有差异</span
+      >
+      <span
+        v-if="warnings.length"
+        class="op-notice is-warning"
+        :title="warnings.join('。')"
+        >用词冲突</span
+      >
+      <span
         v-if="busy"
         class="op-box-busy-dot"
         aria-label="执行中"
@@ -320,22 +392,42 @@ function handlePointerDown(event: PointerEvent) {
         class="op-box-placeholder"
         :class="{ 'empty-generation': generate }"
       >
-        <span
-          class="op-box-placeholder-icon"
-          :class="'tone-' + TOOL_TONES[node.kind]"
-          aria-hidden="true"
-        >
-          <Icon
-            :name="generate ? 'image' : TOOL_ICONS[node.kind]"
-            :size="generate ? 30 : 20"
-            :stroke="generate ? 1.3 : 1.8"
+        <template v-if="generate">
+          <span
+            class="op-frame"
+            :style="frameRatio"
+            aria-hidden="true"
           />
-        </span>
-        <span
-          v-if="!generate"
-          class="op-box-placeholder-hint"
-          >拖入图片连线，或点击上方「底图」</span
-        >
+          <span
+            v-if="promptPreview"
+            class="op-prompt-excerpt"
+            :title="promptText"
+            >{{ promptPreview }}</span
+          >
+          <span
+            v-else
+            class="op-box-placeholder-hint"
+            >双击填写提示词</span
+          >
+          <span
+            v-if="promptPreview && !busy"
+            class="op-cost"
+            >{{ estimateOperationPrice(node) }}</span
+          >
+        </template>
+        <template v-else>
+          <span
+            class="op-box-placeholder-icon"
+            :class="'tone-' + TOOL_TONES[node.kind]"
+            aria-hidden="true"
+          >
+            <Icon
+              :name="TOOL_ICONS[node.kind]"
+              :size="20"
+            />
+          </span>
+          <span class="op-box-placeholder-hint">拖入图片连线，或点击上方「底图」</span>
+        </template>
       </div>
 
       <span
@@ -485,6 +577,21 @@ input.canvas-inline-title {
   visibility: hidden;
 }
 
+.op-notice {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--alias-soft);
+  color: var(--alias);
+  font-weight: 600;
+  cursor: help;
+}
+
+.op-notice.is-warning {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
 input.canvas-inline-title {
   position: absolute;
   inset: 0;
@@ -513,6 +620,7 @@ input.canvas-inline-title {
   position: relative;
   display: flex;
   flex-direction: column;
+  container-type: size;
   width: 100%;
   height: 100%;
   overflow: hidden;
@@ -661,12 +769,57 @@ input.canvas-inline-title {
 }
 
 .op-box-placeholder.empty-generation {
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 18px 38px;
   background: color-mix(in srgb, var(--panel) 55%, var(--bg));
 }
 
-.empty-generation .op-box-placeholder-icon {
-  background: transparent;
-  color: color-mix(in srgb, var(--muted) 65%, var(--line));
+.op-frame {
+  flex: none;
+  border: 1.5px solid color-mix(in srgb, var(--pink) 65%, var(--line));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pink) 8%, transparent);
+}
+
+.op-prompt-excerpt {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.op-cost {
+  color: var(--text2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+@container (height < 182px) {
+  .op-prompt-excerpt {
+    -webkit-line-clamp: 2;
+  }
+}
+
+@container (height < 162px) {
+  .op-frame {
+    display: none;
+  }
+}
+
+@container (height < 120px) or (width < 145px) {
+  .op-cost {
+    display: none;
+  }
+
+  .op-prompt-excerpt {
+    -webkit-line-clamp: 1;
+  }
 }
 
 .op-box-placeholder-hint {

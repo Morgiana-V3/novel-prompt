@@ -21,7 +21,9 @@ import { composeTaskSkills } from '../skills/service'
 import { getSettings } from '../settings/service'
 import { analyzePrompt } from './analyzer'
 import { optimizationGuard } from './optimization-review'
+import { droppedItems } from './prompt-omissions'
 import { interactionIssues } from '../../../shared/prompts/interactions'
+import { draftConflictWarnings } from '../../../shared/prompts/preset-warnings'
 import { ARTIST_GUIDANCE, PEOPLE_GUIDANCE, reviewReverseDraft } from './prompt-integrity'
 import { chat } from './chat'
 import { gatherEvidence, type EvSection } from './evidence'
@@ -102,7 +104,8 @@ function precheck(req: AiOptimizeRequest, sections: EvSection[]): string[] {
         lines.push(
           `- [${section.label}]「${analyzedToken.raw}」是别名，标准写法 ${analyzedToken.aliasOf!.display}`,
         )
-      } else if (analyzedToken.warning) {
+      }
+      if (analyzedToken.warning) {
         lines.push(`- [${section.label}]「${analyzedToken.raw}」：${analyzedToken.warning}`)
       }
     }
@@ -204,13 +207,27 @@ function previousRoundBlock(req: AiOptimizeRequest): string {
     .filter((change) => change.scope !== 'optional')
     .map((change) => `- [${change.basis}] ${change.text}`)
     .join('\n')
+  const states = {
+    none: '上一轮建议目前一项也未采纳。重试同一要求时仍须处理原稿中与要求冲突的内容。未采纳不代表拒绝。',
+    partial:
+      '上一轮只采纳了部分修改。检查当前稿有无因此产生的冲突。没有新要求时不自动补齐其余建议。',
+    all: '上一轮建议已全部采纳。本轮有新的要求，请围绕新目标修改。',
+    unchanged: '上一轮没有可采纳的差异。',
+    edited: '当前稿在上一轮之外另有编辑，保留这些编辑。',
+  }
+  const status =
+    previous.adoption && Object.hasOwn(states, previous.adoption)
+      ? states[previous.adoption]
+      : '上一轮的采纳情况未知。'
   const header = adoptedPreviousRound(req)
-    ? '上一轮优化：当前提示词就是你上一轮的输出，用户已全部采纳，且没有提出新的要求。上一轮已经按 Skill 和规则检查过一遍；除非发现上一轮遗漏的 rule / data 级硬错误，否则必须判定 converged 并原样返回，不要再调整措辞、顺序或换用等价写法。'
-    : '上一轮优化：用户只采纳了部分修改或之后另行编辑过。未采纳的修改代表用户的选择，不要重复提出同样的修改；只处理仍然存在的明确问题和本次的新要求。'
-  return [header, changes ? `上一轮做过的修改：\n${changes}` : '上一轮没有修改。'].join('\n')
+    ? '当前稿与上轮结果一致，且没有新增要求。除非发现上一轮遗漏的 rule / data 级硬错误，否则判定 converged 并原样返回。'
+    : status + ' 以当前稿和本轮明确要求为准，不把旧建议当作用户指令。'
+  return [`上一轮优化：${header}`, changes && `上轮建议（仅供对照）：\n${changes}`]
+    .filter(Boolean)
+    .join('\n')
 }
 
-function collectInvalid(result: AiOptimizeResult, version: NaiVersion): string[] {
+function reviewVocabulary(result: AiOptimizeResult, version: NaiVersion) {
   const texts = [
     result.positive,
     result.negative,
@@ -218,18 +235,26 @@ function collectInvalid(result: AiOptimizeResult, version: NaiVersion): string[]
   ]
   const preserved = new Set(result.protectedArtists)
   const bad = new Set<string>()
+  const warnings = new Set<string>()
   for (const text of texts) {
-    for (const analyzedToken of analyzePrompt(text ?? '', version).tokens) {
+    const { tokens } = analyzePrompt(text ?? '', version)
+    for (const analyzedToken of tokens) {
       if (
         !preserved.has(analyzedToken.raw) &&
         !(preserved.size && analyzedToken.artistRole === 'shared') &&
         (analyzedToken.status === 'unknown' || analyzedToken.status === 'alias')
       ) {
         bad.add(analyzedToken.raw)
+        if (!analyzedToken.artistRole && analyzedToken.warning) {
+          warnings.add(`「${analyzedToken.raw}」${analyzedToken.warning}`)
+        }
       }
     }
   }
-  return [...bad]
+  return {
+    invalid: [...bad],
+    warnings: [...warnings].slice(0, 4),
+  }
 }
 
 /** 模型上限、位置格式、互动前缀与修改依据的程序校验。 */
@@ -310,74 +335,6 @@ function fidelityIssues(req: AiOptimizeRequest, result: AiOptimizeResult): strin
   return before
     .filter((text) => !after.has(text))
     .map((text) => `画面文字「${text}」不见了或被改写`)
-}
-
-/* ---------- 保真核对：原有内容被删掉却没有说明 ---------- */
-
-type Tok = ReturnType<typeof analyzePrompt>['tokens'][number]
-const norm = (text: string) => text.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
-/** 同一概念的比较键：tag 用标准名（别名、权重变化不算删除），其余用规整后的原文 */
-const keyOf = (analyzedToken: Tok) => {
-  const tag = analyzedToken.tag ?? analyzedToken.aliasOf
-  return tag
-    ? `${analyzedToken.prefix ?? ''}${tag.name}`
-    : norm(`${analyzedToken.prefix ?? ''}${analyzedToken.core}`)
-}
-const tokensOf = (texts: (string | undefined)[], version: NaiVersion) =>
-  texts.flatMap((text) => (text?.trim() ? analyzePrompt(text, version).tokens : []))
-
-/**
- * 找出原提示词里有、结果里没有、changes 也没提到的内容。
- * 正向（主提示词 + 角色）合在一起比较：内容在主提示词和角色之间移动不算删除；负面同理。
- */
-function droppedItems(req: AiOptimizeRequest, result: AiOptimizeResult): string[] {
-  if (req.mode !== 'optimize') {
-    return []
-  }
-  const modelVersion = req.version
-  const chars = req.characters ?? []
-  const groups: [Tok[], Tok[]][] = [
-    [
-      tokensOf([req.prompt, ...chars.map((character) => character.prompt)], modelVersion),
-      tokensOf(
-        [result.positive, ...result.characters.map((character) => character.prompt)],
-        modelVersion,
-      ),
-    ],
-    [
-      tokensOf([req.negative, ...chars.map((character) => character.negative)], modelVersion),
-      tokensOf(
-        [result.negative, ...result.characters.map((character) => character.negative)],
-        modelVersion,
-      ),
-    ],
-  ]
-  const said = norm(result.changes.map((change) => `${change.text} ${change.evidence}`).join('\n'))
-  const mentioned = (analyzedToken: Tok) => {
-    const core = norm(analyzedToken.core)
-    const head = core.split(' ').slice(0, 3).join(' ')
-    const tag = analyzedToken.tag ?? analyzedToken.aliasOf
-    return (
-      said.includes(core) ||
-      (core.split(' ').length > 3 && said.includes(head)) ||
-      (!!tag && said.includes(norm(tag.display)))
-    )
-  }
-  const out = new Map<string, string>()
-  for (const [before, after] of groups) {
-    const kept = new Set(after.map(keyOf))
-    for (const analyzedToken of before) {
-      // 画面文字由 fidelityIssues 逐段核对（允许移动、拆分）
-      if (analyzedToken.kind === 'text') {
-        continue
-      }
-      const text = keyOf(analyzedToken)
-      if (!kept.has(text) && !out.has(text) && !mentioned(analyzedToken)) {
-        out.set(text, analyzedToken.raw)
-      }
-    }
-  }
-  return [...out.values()]
 }
 
 const BASES: Basis[] = ['rule', 'data', 'doc', 'taste']
@@ -634,7 +591,8 @@ export async function optimizePrompt(
       throw paidChatError(error instanceof Error ? error.message : '反推稿检查失败')
     }
   }
-  result.invalid = collectInvalid(result, req.version)
+  const vocabulary = reviewVocabulary(result, req.version)
+  result.invalid = vocabulary.invalid
   result.dropped = req.mode === 'optimize' ? droppedItems(req, result) : null
   result.fidelity = fidelityIssues(req, result)
   result.warnings = [
@@ -642,6 +600,14 @@ export async function optimizePrompt(
       ...blocked,
       ...(guard?.remainingWarnings(result) ?? []),
       ...structureIssues(req, result),
+      ...vocabulary.warnings,
+      ...(!reference
+        ? draftConflictWarnings(
+            { base: result.positive, negative: result.negative, characters: result.characters },
+            req.version,
+            req.promptPresets,
+          )
+        : []),
     ]),
   ]
   result.evidence = evidence()

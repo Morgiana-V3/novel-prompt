@@ -20,8 +20,13 @@ export function readPageAccess(id: string): PageAccess {
   return clone(readIndexes.get(readPageSnapshot(id))!.access)
 }
 
-/** 只取指定图片所属批次的观测变化。不能借用最近一次任务或当前工作台余额。 */
-export function outputExecution(workspaceId: string, versionId: string, imageName: string) {
+/** 只取与指定图片、版本和批次吻合的记录。可选原稿取自生成快照，不读取当前编辑稿。 */
+export function outputExecution(
+  workspaceId: string,
+  versionId: string,
+  imageName: string,
+  includeDraft = false,
+) {
   const workspace = readPageSnapshot(workspaceId)
   const version = workspace.versions.find((item) => item.id === versionId)
   if (!version?.image || version.image.name !== imageName || version.image.missing) {
@@ -39,9 +44,19 @@ export function outputExecution(workspaceId: string, versionId: string, imageNam
     const { status, anlasDelta, usageDelta } = event.billing
     const saved = version.generated
     const editor = saved?.editor?.params
+    const draft = includeDraft && event.kind !== 'upscale' ? saved?.editor?.draft : undefined
     const img2img = saved?.execution.kind === 'img2img' ? saved.execution : undefined
     const enhance = saved?.tool?.kind === 'enhance' ? saved.tool : undefined
     return {
+      draft: draft && {
+        base: draft.base,
+        negative: draft.negative,
+        characters: draft.characters.map(({ prompt, negative, position }) => ({
+          prompt,
+          negative,
+          position,
+        })),
+      },
       strength: saved?.inpaint?.strength ?? img2img?.strength ?? enhance?.strength,
       noise: img2img?.noise ?? enhance?.noise,
       editor:

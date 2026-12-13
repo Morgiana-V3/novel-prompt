@@ -25,6 +25,22 @@ export interface AdoptionChange {
   description?: TextChangeDescription
 }
 
+/** 预览以首个实际差异为中心，长句尾部的颜色、数量或位置修改也能直接核对。 */
+export function changePreview(text: string, other = '') {
+  const limit = 120
+  if (text.length <= limit) {
+    return text
+  }
+  let shared = 0
+  const bound = Math.min(text.length, other.length)
+  while (shared < bound && text[shared] === other[shared]) {
+    shared++
+  }
+  const start = Math.max(0, Math.min(shared - 40, text.length - limit))
+  const body = text.slice(start, start + limit).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
+  return (start ? '…' : '') + body + (start + limit < text.length ? '…' : '')
+}
+
 const clone = (draft: InpaintDraft): InpaintDraft => ({
   base: draft.base,
   negative: draft.negative,

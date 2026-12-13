@@ -81,7 +81,13 @@ export const MAX_TABS = 10
 
 interface PersistedTabs {
   activeId: string
-  tabs: { id: string; title: string; modelVersion?: NaiVersion; content: TabContent | null }[]
+  tabs: {
+    id: string
+    title: string
+    modelVersion?: NaiVersion
+    content: TabContent | null
+    aiInstruction?: string
+  }[]
 }
 
 /* ---------- 各分页的标签内状态 ---------- */
@@ -116,6 +122,34 @@ export function tabRef<T>(
       slot().value = value
     },
   })
+}
+
+// 只将未完成的文字随原标签保存。一次性授权、从头生成开关、已返回的建议都留在本次会话。
+const REQUEST = 'ai.request'
+const SUBMITTED = 'ai.sentInstruction'
+export const creationAiRequest = tabRef(REQUEST, () => '')
+export const submittedAiRequest = tabRef(SUBMITTED, () => '')
+
+function pendingInstruction(view?: ViewState) {
+  const text = view?.get(REQUEST)?.value
+  return typeof text === 'string' && text.trim() && text !== view?.get(SUBMITTED)?.value
+    ? text
+    : undefined
+}
+
+function restoredSession(active: boolean, text?: string) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return null
+  }
+  const session = active ? null : blankSession()
+  const view = session?.view ?? activeView.value
+  if (session) {
+    view.set(REQUEST, ref(text))
+  } else {
+    creationAiRequest.value = text
+  }
+  view.set('ai.requestExpanded', ref(true))
+  return session
 }
 
 /* ---------- 切换期间不能离开的任务 ---------- */
@@ -240,7 +274,7 @@ function loadTabs(): { activeId: string; list: TabEntry[] } {
             tab.id === saved.activeId
               ? null
               : { ...blankContent(), ...tab.content, modelVersion: tab.content?.modelVersion },
-          session: null,
+          session: restoredSession(tab.id === saved.activeId, tab.aiInstruction),
         })),
       }
     }
@@ -265,13 +299,31 @@ export const creationTabs = reactive({
   list: initial.list,
 })
 
+function instructionOf(tab: TabEntry) {
+  return pendingInstruction(tab.id === creationTabs.activeId ? activeView.value : tab.session?.view)
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+watch([creationAiRequest, submittedAiRequest], () => {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(saveTabs, 350)
+})
+window.addEventListener('pagehide', () => {
+  if (saveTimer !== undefined) {
+    saveTabs()
+  }
+})
+
 function saveTabs(): void {
+  clearTimeout(saveTimer)
+  saveTimer = undefined
   const data: PersistedTabs = {
     activeId: creationTabs.activeId,
     tabs: creationTabs.list.map((tab) => ({
       id: tab.id,
       title: tab.title,
       modelVersion: tab.modelVersion,
+      aiInstruction: instructionOf(tab),
       content: tab.id === creationTabs.activeId ? null : tab.content,
     })),
   }
@@ -438,7 +490,7 @@ export function createTab(title = ''): boolean {
  */
 export function openTabForLoad(title = ''): boolean {
   const live: TabContent = { ...blankContent(), ...capture().content }
-  if (hasContent(live)) {
+  if (hasContent(live) || pendingInstruction(activeView.value)) {
     return createTab(title)
   }
   const reason = blocker()
@@ -472,7 +524,10 @@ export function closeTab(id: string): void {
   }
   const [removed] = creationTabs.list.splice(index, 1)
   saveTabs()
-  if (removed.content && hasContent(removed.content)) {
+  if (
+    (removed.content && hasContent(removed.content)) ||
+    pendingInstruction(removed.session?.view)
+  ) {
     toast(`已关闭「${tabTitle(removed)}」`, {
       label: '撤销',
       run: () => {
@@ -541,16 +596,18 @@ export function tabSummaries(): { id: string; title: string; active: boolean; em
     title: tabTitle(tab),
     active: tab.id === creationTabs.activeId,
     // 当前标签的内容在全局状态里，直接读取，避免每次快照都复制整份历史
-    empty: !hasContent(
-      tab.content ?? {
-        ...blankContent(),
-        preciseReferences: referenceDraft.images,
-        vibeReferences: referenceDraft.vibes,
-        img2img: referenceDraft.img2img,
-        prompt: promptState.prompt,
-        negative: promptState.negative,
-        characters: promptState.characters,
-      },
-    ),
+    empty:
+      !instructionOf(tab) &&
+      !hasContent(
+        tab.content ?? {
+          ...blankContent(),
+          preciseReferences: referenceDraft.images,
+          vibeReferences: referenceDraft.vibes,
+          img2img: referenceDraft.img2img,
+          prompt: promptState.prompt,
+          negative: promptState.negative,
+          characters: promptState.characters,
+        },
+      ),
   }))
 }

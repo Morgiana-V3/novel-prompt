@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, reactive, shallowReadonly, watch } from 'vue'
 import type { NaiAccountReading, NaiSubscription } from '@shared/generation/types'
+import { estimateGeneration, type GenerationPriceInput } from '@shared/generation/pricing'
 import { settingsState } from '../settings/state'
 import { cleanErr } from '../../shared/lib/format'
 import { reportError } from '../../shared/lib/notifications'
@@ -10,6 +11,14 @@ export const subscriptionState = reactive({
   error: '',
   updatedAt: 0,
 })
+
+/** 仅使用现有账户读数。没有可靠读数时，沿用定价模块的区间估算，不为每张卡重复查询。 */
+export function estimateForAccount(request: GenerationPriceInput) {
+  return estimateGeneration(
+    request,
+    subscriptionState.error ? undefined : subscriptionState.subscription,
+  )
+}
 
 let lastQuery = 0
 function acceptReading({ queryId, observedAt, ...subscription }: NaiAccountReading) {

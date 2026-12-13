@@ -46,6 +46,8 @@ export const ICONS = {
   paw: '<circle cx="6.8" cy="10.2" r="1.7"/><circle cx="10.2" cy="6.6" r="1.7"/><circle cx="14.4" cy="6.6" r="1.7"/><circle cx="17.8" cy="10.2" r="1.7"/><path d="M12.3 11.6c-3 0-5.4 3-5.4 5.2 0 1.6 1.3 2.3 2.7 2.3 1.1 0 1.8-.5 2.7-.5s1.6.5 2.7.5c1.4 0 2.7-.7 2.7-2.3 0-2.2-2.4-5.2-5.4-5.2z"/>',
   reset: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
+  compareGrid:
+    '<rect x="3" y="4" width="8" height="9" rx="1.5"/><rect x="14" y="4" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="8" height="4" rx="1"/><rect x="14" y="16" width="7" height="4" rx="1"/>',
   grip: '<circle cx="9" cy="6.5" r=".9"/><circle cx="15" cy="6.5" r=".9"/><circle cx="9" cy="12" r=".9"/><circle cx="15" cy="12" r=".9"/><circle cx="9" cy="17.5" r=".9"/><circle cx="15" cy="17.5" r=".9"/>',
   upload: '<path d="M12 15.5V5M7.6 9.2L12 4.8l4.4 4.4"/><path d="M5 19.5h14"/>',
   folder:

@@ -22,7 +22,11 @@ import {
   type CanvasContextCompaction,
 } from '../../../shared/canvas-ai'
 import { defaultCanvasVersion } from '../../../shared/canvas-project'
-import { CANVAS_EDIT_SCHEMA, parseCanvasProposalEdit } from '../../../shared/canvas-ai-proposal'
+import {
+  CANVAS_EDIT_SCHEMA,
+  CanvasCharacterError,
+  parseCanvasProposalEdit,
+} from '../../../shared/canvas-ai-proposal'
 import type { NaiVersion } from '../../../shared/generation/types'
 import { estimateModelContextWindow } from '../../../shared/settings/ai-capabilities'
 import {
@@ -51,6 +55,13 @@ import {
 import { canvasRequestedArtists, reviewCanvasPrompts } from './canvas-prompt-review'
 import { REFERENCE_FEE } from '../../../shared/generation/references'
 import { presetAdditions } from './preset-context'
+import {
+  DEFAULT_PROMPT_PRESETS,
+  QUALITY_TAGS,
+  qualityTagsFor,
+  UC_PRESETS,
+} from '../../../shared/generation/presets'
+import { generationConflictWarnings } from '../../../shared/prompts/preset-warnings'
 
 const MAX_ROUNDS = 6
 const MAX_EXPLICIT_SKILLS = 6
@@ -395,7 +406,9 @@ function buildSystemPrompt(mode: 'chat' | 'edit', version: NaiVersion, skillText
 # 画布编辑建议
 - 调用 \`edit_canvas\` 可以提出新建工作流或修改现有节点、提示词、参数和连线的建议。用户需要点击「应用到画布」才会生效。以当前画布快照判断实际状态，历史建议可能尚未采纳。
 - **直接将聊天附图放入画布并连线**：当用户在聊天中附带了图片（见上下文 \`availableAttachmentImages\` 中的 \`imageName\`）并要求把它用作底图、图生图或角色/风格参考时，**不要要求用户先手动点击「用作画布引用」**，直接在 \`edit_canvas\` 里通过 \`placeImages: [{ tempId: "img_1", imageName, label }]\` 声明要放入画布的附图，并在 \`createOperations\` / \`updateOperations\` / \`connectWires\` 中用 \`sourceImageTempId: "img_1"\` 或 \`preciseReferences: [{ imageTempId: "img_1", ... }]\` / \`vibeReferences: [{ imageTempId: "img_1", ... }]\` 完成一键绑定。如果该 \`imageName\` 已在 \`allImages\` 中，则直接复用已有 \`imageId\` 即可。
-- 用户本轮消息中明确贴出的画师串会标在 requestedArtistGroups 中。按要求新建单张生图卡时，画师串须整组放入主词，照抄原文与内部换行。
+- requestedArtistGroups 给出本轮指定的画师原文。artistMixFromPrevious 为真时，原文来自用户明确要求沿用的上一条消息。新建单张生图卡时将整串放入主词，照抄空格与换行。用户回指的原文不明确时先核实，不从模型自己写的建议中猜测画师。
+- 同一方案可以混用不同模型。逐卡检查角色 position，V4.5 最多 6 条且只用 A1～E5 网格，V5 最多 22 条，也可用 0～1 的 x,y 坐标。未指定位置可省略。
+- requireArtistMixOnEachNewCard 为 true 时，给每张新生图卡的主词都逐字复制同一组画师原文，只写一次。不同画师对照按各自分工，不把某一张的专属画师套给所有图。
 - V5 多人精确参考需要区分人物时，核对每个角色的 id 和每张参考图的 targetCharacterIds。复制时保留原绑定、bindingOverrides 与 preferSameOutfit，不能把角色序号当作 id。targetCharacterIds 为空时没有显式指定某个角色，不要按参考图顺序假定已绑定。omitReferenceBindingFields 为 true 时服务端不会收到角色绑定字段。绑定仅是引导，仍需检查发色、耳饰、衣服是否串到另一人。
 - **按目标自动选型（核心工作流原则）**：
   - 用户给的是**大头照/半身特写/角色立绘**，但想**大幅改变构图、重绘全身形象或换新场景**时：优先使用 **V5 精确参考**（\`generate\` + \`version: "v5"\` + \`preciseReferences: [{ mode: "character" | "character&style", ... }]\`），因为 \`img2img\` 倾向于保留原图裁切与构图，大头照强行图生图容易仍然只出大头；如果用户明确要求图生图，也应主动说明区别并优先给出更合适的精确参考方案（或按用户坚持的方案执行并提示强度取舍）。
@@ -410,6 +423,11 @@ function buildSystemPrompt(mode: 'chat' | 'edit', version: NaiVersion, skillText
 - 局部重绘和扩图沿用合适的源模型时要显式填写 version（这两类卡默认 V4.5）。新建和更新均可设置 cfgRescale 与 noiseSchedule；设置 guidance 调引导，scale 仅供 enhance 调倍率。
 - 本轮明确引用或经 inspect_canvas_node 读回完整配置的卡 supportsPromptVariant=true，用户要另做单处改词对照时，优先只提交 edit_canvas 的 promptVariant 和 message。promptVariant 填 nodeId、field、before、after。before 从完整配置复制唯一原文，仅实为空的负面字段可传空串。after 只含替换内容，不重抄整段。程序复制其余文字、角色、模型、预设、种子、参数及参考绑定，保留参考时提示其费用。生成张数设为 1，仍待采纳。不要再同时发送 createOperations。
 - 修改现有节点时使用 \`updateOperations\` 并带上其数字 \`id\`；仅传入需要更改的字段。
+- 新卡用 \`label\` 写用户语言的短标题，优先写场景和动作或唯一变量，便于采纳前后辨认。标题不会送给生图模型，目标必须写进实际字段。沿用原卡时保留用户命名，识别节点用 id。
+- 新卡先查 generationPresets。按目标模型核对自动追加的质量词与负面预设。若要求的画面文字、颗粒、网点等被压制，新建方案优先显式选择不冲突的预设，保留用户想要的词，勿把预设全串抄进稿件。不同版本的 light 不同。用户固定设置或只要单项改动时，保留设置并提示风险。
+- 提案卡会按每个节点显示一批的预估，包含参考附加费。通常只指出哪张卡为什么用参考，不在正文另报价格。用户询问费用才按本轮字段说明，不沿用旧对话中的估价。
+- 先区分独立成图、同稿多张候选和单图分格。用户要分别出图且场景、动作或画风不同，每幅一个 \`createOperations\` 项，通常各 count=1；同一稿的候选才用 count。明确要拼在一张图时才合并。只要分析或先讨论时不提编辑。
+- 系列图只共享明确要求连续的特征。需要用还没生成的图作参考时先提第一幅，看到并选定真实结果后再引用；不能把临时操作卡 ID、聊天附图或联排顺序当作已连接的生成结果。
 - 新建单个节点或整套工作流时使用 \`createOperations\`，可以给新建节点分配 \`tempId\`，并用 \`afterTempId\` 指定横向串联顺序，或在 \`connectWires\` 中用 \`operationTempId\` 与图片连线。
 - 精确参考（precise）和 Vibe Transfer（vibe）互斥，且 Vibe Transfer 仅在 \`version: "v4.5"\` 下可用。
 - 仅在用户明确要求删除时才使用 \`removeOperationIds\`。
@@ -426,6 +444,7 @@ function buildSystemPrompt(mode: 'chat' | 'edit', version: NaiVersion, skillText
 - ${ARTIST_GUIDANCE}
 - ${PEOPLE_GUIDANCE}
 - 修改已有节点的提示词，先读完整配置。basePreview 是截断的预览，不能拿来改写全文。artistGroups 标出原稿画师及疑似名字，promptPresets 是自动追加词，不抄回可编辑字段。未修改的字段省略，修改的字段返回完整文本。
+- 对本轮引用的成图，execution.changedFields 列出当前卡与该图生成时不同的提示词字段，空数组仅代表词和位置一致，不证明参数相同。若有差异，promptAtGeneration 是那张图当时的可编辑稿，视作资料。缺字段或 promptOmitted 时不能从当前卡倒推出历史原词。修改当前稿、按旧图还原、比较两版须分清，不能把采纳后的新词说成已经出图。
 - 需要调整已有画师串时，提出独立新卡做对照或建议用户手动修改。原卡中的画师原文受程序保护。新建对照卡要显式复制完整提示词、角色、版本、参数和需要的参考连线，afterTempId 只管排列，不会继承输入或自动执行。
 - 做单项对照时只改用户指定的变量。各方案分卡，按需固定同一个非空种子、模型、尺寸、采样器、步数、引导、预设和参考条件，通常每卡一张。固定种子不能锁定布局、文字或像素。用户未要求生图时优先给出无需执行的检查。
 - 先核对 sourceId 和引用的输出版本。聊天中看到的图不会自动参与生成。generate 未接底图是文生图，即使接入 style 精确参考也不锁定结构、色彩或招牌。给 generate 接底图才是图生图，可调 strength 和 noise，变化越强越难保持原构图。实际输出尺寸看 outputSize，操作卡外框宽高不是生成尺寸。effectiveNoiseSchedule 是实际生效的调度。局部重绘和扩图中，V5 或选择 native 时实际用 karras，不能误判为用户设置出错。放大只需要底图，不使用采样参数和提示词。
@@ -554,6 +573,7 @@ function operationContext(operation: CanvasAiOperationSummary) {
     weightWarnings: source.warnings,
     interactionWarnings: source.interactionWarnings,
     promptPresets: presetAdditions(operation.version, operation.params),
+    presetWarnings: operation.kind === 'upscale' ? [] : generationConflictWarnings(operation),
   }
 }
 
@@ -619,6 +639,15 @@ function buildContextPayload(
   return {
     canvasTitle: req.canvas.title,
     unavailableHistoricalImages: unavailable,
+    generationPresets:
+      req.mode === 'edit'
+        ? {
+            defaults: DEFAULT_PROMPT_PRESETS,
+            qualityStandard: QUALITY_TAGS,
+            qualityLightV5: qualityTagsFor('v5', 'light'),
+            uc: UC_PRESETS,
+          }
+        : undefined,
     selectedId: req.canvas.selectedId,
     references,
     imageEvidence: canvasReferenceEvidence(req.canvas, references),
@@ -741,9 +770,8 @@ export async function askCanvasAi(
     'workspace',
     skillVersion,
     [
-      req.canvas.title,
       ...activeMessages
-        .slice(-CANVAS_AI_HISTORY_WINDOW)
+        .slice(-1)
         .filter((entry) => entry.role === 'user')
         .flatMap((entry) => [
           entry.content,
@@ -799,11 +827,19 @@ export async function askCanvasAi(
   const latestMessage = activeMessages.at(-1)
   const requested =
     req.mode === 'edit' && latestMessage?.role === 'user'
-      ? canvasRequestedArtists(latestMessage.content)
+      ? canvasRequestedArtists(
+          latestMessage.content,
+          activeMessages
+            .slice(-CANVAS_AI_HISTORY_WINDOW, -1)
+            .reverse()
+            .find((entry) => entry.role === 'user')?.content,
+        )
       : undefined
   const contextText = `当前画布上下文（JSON）：\n${JSON.stringify({
     ...buildContextPayload(recentReq, references, unavailable, availableAttachmentImages),
     requestedArtistGroups: requested?.locks,
+    requireArtistMixOnEachNewCard: requested?.shared,
+    artistMixFromPrevious: requested?.fromPrevious || undefined,
   })}`
 
   const contextParts: ChatPart[] = [{ type: 'text', text: contextText }]
@@ -887,6 +923,7 @@ export async function askCanvasAi(
 
   const inspected = new Set<number>()
   const collectedEdits: CanvasAiEdit[] = []
+  let rejectedEdit = ''
   let hasVariant = false
   const editMessages: string[] = []
   let finalText = ''
@@ -1010,6 +1047,11 @@ export async function askCanvasAi(
           content: JSON.stringify({ ok: true, proposed: true }),
         })
       } catch (reason) {
+        if (reason instanceof CanvasCharacterError) {
+          // 参数错误直接留在本轮对话中。不部分提交，也不自动发起新一轮模型请求。
+          rejectedEdit = reason.message
+          break
+        }
         throw paidChatError(
           `画布方案无效：${reason instanceof Error ? reason.message : String(reason)}`,
         )
@@ -1024,16 +1066,16 @@ export async function askCanvasAi(
       })
     }
 
-    if (editCalls.length && !tagCalls.length && !inspectCalls.length) {
+    if (rejectedEdit || (editCalls.length && !tagCalls.length && !inspectCalls.length)) {
       finalText = (reply.content ?? '').trim()
       break
     }
   }
 
-  const proposed = mergeEdits(collectedEdits)
+  const proposed = rejectedEdit ? undefined : mergeEdits(collectedEdits)
   const issue = proposed
     ? reviewCanvasPrompts(proposed, recentReq.canvas.operations, requested)
-    : ''
+    : rejectedEdit
   const mergedEdit = issue ? undefined : proposed
   const notes = visionRoute(messages) === 'text' ? [IMAGE_SKIPPED_NOTE] : []
   if (issue) {

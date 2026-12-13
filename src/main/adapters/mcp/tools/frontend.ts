@@ -455,7 +455,7 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       'ui_review_creation_ai',
       '采用智能优化建议',
       'creation-ai-review',
-      '展示并采用或撤销当前标签的智能优化建议。decision=accept|undo；省略 change_ids 处理全部修改，提供时仅处理列出的修改项。完整结果和修改项 id 来自 get_app_state.desktop.creationAi。保留冲突的手动编辑，不调用 AI、不生图。',
+      '展示并采用或撤销当前标签的智能优化建议。decision=accept|undo。省略 change_ids 处理全部修改。请按 get_app_state.desktop.creationAi.changes 的 bucket、group、label、beforePreview、afterPreview 核对并选择当前 id。部分采纳后检查 partialWarnings 和 protectedArtistGroups。保留冲突的手动编辑，不调用 AI、不生图。',
       {
         decision: { type: 'string', enum: ['accept', 'undo'] },
         change_ids: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' } },

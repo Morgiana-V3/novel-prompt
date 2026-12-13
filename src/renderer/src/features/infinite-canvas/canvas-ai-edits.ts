@@ -24,6 +24,7 @@ import {
 } from './canvas-ai-edit-guard'
 import { referenceSourceLookup } from './canvas-reference-bindings'
 import { freePosition } from './layout'
+import { generationConflictWarnings } from '@shared/prompts/preset-warnings'
 export {
   captureCanvasAiEditGuard,
   scopeCanvasAiEditGuard,
@@ -395,6 +396,8 @@ export function applyCanvasAiEdit(
   const changes = new Map<number, OperationChange>()
   const placedImageResults: {
     target: CanvasAiAppliedTarget
+    anlasEstimate?: string
+    presetWarnings?: string[]
     fields: { label: string; before?: string; after?: string }[]
   }[] = []
   const focusBoxes: CanvasBox[] = []
@@ -548,6 +551,9 @@ export function applyCanvasAiEdit(
         spec.preciseReferences?.[0]?.imageTempId,
       ) ?? resolveImage(spec.vibeReferences?.[0]?.imageId, spec.vibeReferences?.[0]?.imageTempId)
     const node = newOperation(spec.kind, session.nextImageId++, sourceImage)
+    if (spec.label) {
+      node.label = spec.label.trim()
+    }
     applyFields(node, spec)
     if (sourceImage) {
       connectImageToOperation(node, sourceImage, 'source')
@@ -721,9 +727,27 @@ export function applyCanvasAiEdit(
         }
         target.summary = fields.map(({ label }) => label).join('、') + '已更改'
       } else if (after) {
-        target.summary = [after.模型, after.画幅, '底图 ' + after.底图].filter(Boolean).join(' · ')
+        target.summary = [
+          after.模型,
+          after.画幅?.replace(' × ', '×'),
+          after.数量 && after.数量 !== '1' ? after.数量 + ' 张' : '',
+          after.底图 !== '无' ? '底图 ' + after.底图 : '',
+          after.精确参考 && after.精确参考 !== '无' ? '精确参考' : '',
+          after.Vibe && after.Vibe !== '无' ? 'Vibe' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
       }
-      return [{ target, fields }]
+      const sourceId = change.node.sourceId
+      const source = sourceId === null ? undefined : imagesById.get(sourceId)?.asset
+      const anlasEstimate = after ? estimateOperationPrice(change.node, source) : undefined
+      const warnings =
+        after && change.node.kind !== 'upscale'
+          ? generationConflictWarnings(change.node.request)
+          : []
+      return [
+        { target, fields, anlasEstimate, presetWarnings: warnings.length ? warnings : undefined },
+      ]
     }),
   ]
   return {

@@ -1,8 +1,8 @@
 import { effectiveNoiseSchedule } from '@shared/generation/types'
-import { latestPageExecution } from '@shared/workspace/events'
+import { latestPageExecution, type PageEventBilling } from '@shared/workspace/events'
 import { renderCanvasMask } from './canvas-mask-preview'
 import { reactive } from 'vue'
-import { estimateGeneration, estimateLabel, estimateUpscale } from '@shared/generation/pricing'
+import { estimateLabel, estimateUpscale } from '@shared/generation/pricing'
 import {
   hasOutfitPreference,
   V5_INPAINT_REFERENCE_NOTICE,
@@ -18,7 +18,7 @@ import {
 import { cleanErr } from '../../shared/lib/format'
 import { toast } from '../../shared/lib/notifications'
 import { toolBlockedReason } from '../workspace/image-tool-rules'
-import { DEFAULT_GEN } from '../generation/public'
+import { DEFAULT_GEN, estimateForAccount } from '../generation/public'
 import { DEFAULT_PARAMS } from '../prompts/public/draft'
 import {
   CANVAS_TOOLS,
@@ -313,6 +313,23 @@ export function operationSize(node: CanvasOperation, source?: CanvasAsset) {
     : { width: source.width, height: source.height }
 }
 
+function executionBalanceLabel(billing: PageEventBilling | undefined) {
+  if (billing?.status === 'not-run') {
+    return '未发起生成'
+  }
+  if (billing?.status !== 'known' || billing.anlasDelta === undefined) {
+    return '费用未知，请先核对工作台和余额'
+  }
+  const { anlasDelta, usageDelta } = billing
+  const balance =
+    anlasDelta === 0 ? '余额未变' : `余额 ${anlasDelta > 0 ? '+' : ''}${anlasDelta} Anlas`
+  if (!usageDelta) {
+    return balance
+  }
+  const direction = usageDelta > 0 ? '增加' : '减少'
+  return `${balance} · 免费额度${direction} ${Math.abs(usageDelta)} 个百分点`
+}
+
 export function estimateOperationPrice(node: CanvasOperation, source?: CanvasAsset): string {
   const params = node.request.params
   const size = operationSize(node, source)
@@ -331,7 +348,7 @@ export function estimateOperationPrice(node: CanvasOperation, source?: CanvasAss
     ? { strength: node.kind === 'outpaint' ? 1 : node.strength }
     : undefined
   return estimateLabel(
-    estimateGeneration({
+    estimateForAccount({
       params: { ...params, ...size },
       version: node.request.version,
       img2img,
@@ -598,8 +615,17 @@ export async function executeCard(
       node.outputMode = 'inline'
       fitInlineOutput(node, output)
     }
-    node.lastRun.message = workspace.messages.at(-1)?.text ?? '执行完成'
-    return { workspaceId: workspace.id, latestExecution: latestPageExecution(workspace.messages) }
+    const latestExecution = latestPageExecution(workspace.messages)
+    const event = latestExecution?.event
+    const balance = executionBalanceLabel(event?.billing)
+    const message = workspace.messages.at(-1)?.text ?? '执行完成'
+    node.lastRun.message = `${message} ${balance}`
+    if (event?.status === 'complete' && !event.stopped) {
+      toast(`${operationTitle(node)} · 已生成 ${event.versionIds.length} 张 · ${balance}`)
+    } else {
+      toast(node.lastRun.message)
+    }
+    return { workspaceId: workspace.id, latestExecution }
   } catch (error) {
     if (node.lastRun?.message === '正在执行') {
       node.lastRun.message = '执行未完成，请核对工作台记录：' + cleanErr(error)

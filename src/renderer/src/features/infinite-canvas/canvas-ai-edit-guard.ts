@@ -1,7 +1,7 @@
 import { checkReferenceTargets, hasOutfitPreference } from '@shared/generation/references'
 import { referenceSourceLookup } from './canvas-reference-bindings'
 import { canvasEditTargets } from '@shared/canvas-ai'
-import { parseCanvasProposalEdit } from '@shared/canvas-ai-proposal'
+import { assertCanvasCharacters, parseCanvasProposalEdit } from '@shared/canvas-ai-proposal'
 import type { CanvasAiEdit, CanvasAiReferenceMode } from '@shared/canvas-ai'
 import type { NaiVersion } from '@shared/generation/types'
 import { isGenerateKind, runningCards } from './operations'
@@ -105,6 +105,8 @@ export function assertCanvasProposalTargets(session: CanvasSession, edit: Canvas
     }
     const node = operations.get(update.id)!
     const model = targetModels.get(node.id)!
+    // 更新可省略版本或只改版本。以所有补丁组合后的真实目标复核，避免采纳后才报错。
+    assertCanvasCharacters(model, `操作卡 #${node.id}`)
     for (const ref of node.request.params.preciseReferences ?? []) {
       const source = referenceSource(node, 'precise', ref.imageName)
       const matches = (wire: { role: string; operationId?: number; imageId?: number }) =>

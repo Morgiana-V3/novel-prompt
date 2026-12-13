@@ -146,6 +146,8 @@ export interface DesktopState {
   creationAi?: {
     source: 'internal' | 'external'
     instruction: string
+    /** 当前展示的结果所对应的要求。重试取消或失败后仍指向上一次成功的建议。 */
+    resultInstruction?: string
     fresh: boolean
     allowArtistChanges: boolean
     running: boolean
@@ -155,7 +157,20 @@ export interface DesktopState {
     adopted: boolean
     stale: boolean
     presetsChanged: boolean
-    changes: { id: string; selected: boolean }[]
+    partialWarnings: string[]
+    protectedArtistGroups: { field: string; section: number; original: string }[]
+    changes: {
+      id: string
+      selected: boolean
+      bucket: 'base' | 'negative' | 'characters'
+      group: string
+      label: string
+      kind: 'text' | 'add' | 'remove' | 'structure'
+      field?: 'prompt' | 'negative' | 'position'
+      index?: number
+      beforePreview: string
+      afterPreview: string
+    }[]
   }
   /** 当前创作标签的提示词；其他标签只给概览 */
   draft: InpaintDraft

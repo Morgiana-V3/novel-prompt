@@ -807,6 +807,15 @@ input.canvas-inline-title {
   color: var(--pink-deep);
 }
 
+.canvas-zoom .canvas-arrange {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .canvas-zoom .canvas-zoom-value {
   min-width: 40px;
   padding: 0 5px;
@@ -858,6 +867,50 @@ input.canvas-inline-title {
     border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out),
     transform var(--dur-slow) var(--bounce);
+}
+
+.canvas-start {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 10px;
+  color: var(--text2);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  translate: -50% -50%;
+}
+
+.canvas-start > :is(strong, span) {
+  grid-column: 1 / -1;
+  text-shadow: 0 0 4px var(--canvas-surface-bg);
+}
+
+.canvas-start > strong {
+  font-size: 20px;
+  color: var(--text);
+}
+
+.canvas-start .canvas-ai-launcher {
+  position: static;
+  justify-content: center;
+  margin-top: 10px;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.canvas-start .canvas-ai-launcher:first-of-type {
+  border-color: var(--pink-line);
+  color: var(--pink-deep);
+  background: var(--pink-soft);
+}
+
+.canvas-start .canvas-ai-launcher:first-of-type:hover {
+  background: color-mix(in srgb, var(--pink-soft) 72%, var(--pink-line));
 }
 
 .canvas-ai-launcher .icon {

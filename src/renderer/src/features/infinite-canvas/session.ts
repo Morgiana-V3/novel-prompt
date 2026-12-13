@@ -6,7 +6,7 @@ import type {
   CanvasPoint,
   CanvasSession,
 } from '@shared/canvas-project'
-import { freePosition } from './layout'
+import { freePosition, inlineOutputHeight } from './layout'
 
 export * from '@shared/canvas-project'
 
@@ -44,7 +44,7 @@ export function activeOperationOutput(node: CanvasOperation, outputs = node.outp
 export function fitInlineOutput(node: CanvasOperation, output?: CanvasOperationOutput) {
   const asset = output?.asset
   if (asset?.width && asset.height) {
-    node.height = Math.max(80, Math.round((node.width * asset.height) / asset.width))
+    node.height = inlineOutputHeight(node.width, { width: asset.width, height: asset.height })
   }
 }
 

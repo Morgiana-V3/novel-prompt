@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises'
 import { createCanvasCommands } from '../desktop/canvas-commands'
 import { withOperationContext } from '../../infrastructure/operation-policy'
 import { createPage } from '../../modules/workspace/service'
+import { outputExecution } from '../../modules/workspace/queries'
 import { createWorkspaceActions } from '../../modules/workspace/task-actions'
 import { reviewCanvasPrompts } from '../../modules/prompts/canvas-prompt-review'
 import { createPromptsActions } from '../../modules/prompts/task-actions'
@@ -41,7 +42,7 @@ export function registerCanvasProjectIpc(context: IpcContext) {
     }
     return win
   }
-  const canvasContext = createCanvasContextBridge(context.getCanvasWindow)
+  const canvasContext = createCanvasContextBridge(context.getCanvasWindow, context.whenCanvasReady)
   handle('canvas:context-reply', (event, requestId, reply) => {
     const win = sender(event)
     if (event.senderFrame === win.webContents.mainFrame) {
@@ -94,6 +95,10 @@ export function registerCanvasProjectIpc(context: IpcContext) {
       { origin: 'agent', signal: ctx.canvasCommand.signal, requesterId: event.sender.id },
       () => createWorkspaceActions(ctx)['pages:image-tool'](id, revision, tool),
     )
+  })
+  handle('canvas:output-draft', (event, workspaceId, versionId, imageName) => {
+    commandOwner(event)
+    return outputExecution(workspaceId, versionId, imageName, true)?.draft ?? null
   })
   handle('canvas:review-prompts', (event, edit, originals) => {
     commandOwner(event)

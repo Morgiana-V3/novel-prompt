@@ -6,8 +6,15 @@ const { join } = require('node:path')
 const { gunzipSync } = require('node:zlib')
 const { normalizeTag } = require('../../src/main/modules/tags/store.ts')
 const { effectiveNoiseSchedule } = require('../../src/shared/generation/types.ts')
-const { parsePrompt } = require('../../src/shared/prompts/parser.ts')
+const { parsePrompt, possibleSentenceBreak } = require('../../src/shared/prompts/parser.ts')
 const { promptStructure } = require('../../src/shared/prompts/structure.ts')
+const { needsMangaText } = require('../../src/main/modules/skills/manga-focus.ts')
+const { explainedSentenceEdit } = require('../../src/main/modules/prompts/prompt-omissions.ts')
+const {
+  draftConflictWarnings,
+  presetWarnings,
+} = require('../../src/shared/prompts/preset-warnings.ts')
+const { changedPromptFields } = require('../../src/shared/prompts/output-draft.ts')
 const { formatPromptSpacing } = require('../../src/shared/prompts/format.ts')
 const {
   describedArtistMix,
@@ -15,7 +22,10 @@ const {
   reviewArtistGroups,
 } = require('../../src/shared/prompts/artist-protection.ts')
 const { recordedArtistMix, withArtistMix } = require('../../src/shared/reverse/artist-source.ts')
-const { adoptionPlan } = require('../../src/renderer/src/features/prompts/partial-adoption.ts')
+const {
+  adoptionPlan,
+  changePreview,
+} = require('../../src/renderer/src/features/prompts/partial-adoption.ts')
 const {
   reviewInpaintEdits,
   assertProposalWeights,
@@ -51,6 +61,120 @@ const pair = '0.7::artist:wool bl::, 0.8::artist:saeki shun::'
 const mix =
   '1.2::artist:bindonkan ::, 0.95::artist:shigatsu shizuki ::, 0.9::artist:anderson m0311 ::'
 const draft = (base, negative = '', characters = []) => ({ base, negative, characters })
+const flower =
+  'She has long dark brown hair that falls past her shoulders with a red flower ornament pinned high on one side of her head.'
+const white = flower.replace('red flower', 'white flower')
+const longLead = 'A long sentence with an unchanged first half. '.repeat(4)
+assert.match(changePreview(longLead + white, longLead + flower), /white flower/)
+assert.match(changePreview(longLead + flower, longLead + white), /red flower/)
+assert.equal(changePreview('a'.repeat(119) + '🎨 blue'), 'a'.repeat(119) + '…')
+assert.equal(changePreview('artist:rain'), 'artist:rain')
+const explanation = '将 a red flower ornament 改为 a white flower ornament。'
+assert.equal(explainedSentenceEdit(flower, white, explanation), true)
+assert.equal(explainedSentenceEdit(flower, white, 'red → white'), true)
+assert.equal(explainedSentenceEdit(flower, white, 'a red bow → a white bow'), false)
+assert.equal(explainedSentenceEdit(flower, white, '保留她的花'), false)
+assert.equal(explainedSentenceEdit(flower, white.replace('brown ', ''), explanation), false)
+assert.equal(explainedSentenceEdit(flower, white.replace('pinned high ', ''), explanation), false)
+assert.equal(explainedSentenceEdit(flower, '', explanation), false)
+assert.equal(explainedSentenceEdit(flower, flower.replace('red ', ''), explanation), false)
+const splitSentence = (text) => possibleSentenceBreak(text, parsePrompt(text), 0)
+assert.equal(splitSentence('Thick, opaque strokes spread across the surface.'), true)
+assert.equal(
+  splitSentence(
+    'Thick, opaque strokes of paint overlap in visible ridges, with broad brush marks shaping the light and shadow.',
+  ),
+  true,
+)
+assert.equal(splitSentence('Thick and opaque strokes of paint overlap in visible ridges.'), false)
+for (const sample of [
+  'Thick, opaque strokes of paint, blue sky, with broad brush marks shaping the light and shadow.',
+  'Thick, opaque strokes of paint,\nwith broad brush marks shaping the light and shadow.',
+  'Thick, sky, cloud',
+  'Thick, A girl holds a brush.',
+  'Thick,\nopaque strokes spread across the surface.',
+  'artist:Thick, opaque strokes spread across the surface.',
+  '1.1::Thick, opaque strokes spread across the surface. ::',
+  'Thick, Text: opaque strokes spread across the surface.',
+  'Thick | opaque strokes spread across the surface.',
+]) {
+  assert.equal(splitSentence(sample), false)
+}
+assert.match(
+  draftConflictWarnings(draft('1.1::painterly ::', 'blurry, painterly'), 'v5')[0],
+  /painterly/,
+)
+assert.deepEqual(
+  draftConflictWarnings(
+    draft('artist:sky, 0::rain ::, painterly', 'sky, rain, -1::painterly ::'),
+    'v5',
+  ),
+  [],
+)
+assert.deepEqual(
+  draftConflictWarnings(
+    draft('2girls', '', [
+      { prompt: 'girl, red hair', negative: 'black hair' },
+      { prompt: 'girl, black hair', negative: 'red hair' },
+    ]),
+    'v5',
+  ),
+  [],
+)
+assert.equal(
+  draftConflictWarnings(
+    draft('1girl', 'brown_hair', [{ prompt: 'girl, brown hair, ribbon', negative: 'ribbon' }]),
+    'v5',
+  ).length,
+  2,
+)
+for (const text of [
+  '苏打水气泡，网点印刷，不要画成漫画',
+  'monochrome, control panel',
+  '黑白电影',
+  'negative: screentone, manga',
+  '{"negative_prompt":"manga"}',
+  'without speech bubbles',
+]) {
+  assert.equal(needsMangaText(text), false, text)
+}
+for (const text of [
+  '黑白漫画',
+  '上下两格，无字',
+  '一页四格故事',
+  'speech_bubble',
+  'two-panel comic strip',
+  'screentone',
+  '单幅，不要分镜，漫画风',
+]) {
+  assert.equal(needsMangaText(text), true, text)
+}
+const presetIssues = (
+  base,
+  ucPreset = 'heavy',
+  qualityTags = true,
+  version = 'v5',
+  characters = [],
+) => presetWarnings({ base, params: { ucPreset, qualityTags }, version, characters })
+assert.match(presetIssues('1.1::film_grain ::, halftone')[0], /film grain、halftone/)
+assert.deepEqual(presetIssues('artist:halftone, 0::film grain ::, -1::screentone ::'), [])
+assert.deepEqual(presetIssues('ai-generated, halftone', 'light'), [])
+assert.match(presetIssues('portrait', 'light', true, 'v5', [{ prompt: 'sepia' }])[0], /sepia/)
+assert.match(presetIssues('multiple views', 'light', false, 'v4.5')[0], /multiple views/)
+assert.match(presetIssues('sign, Text: STOP', 'none')[0], /no text/)
+assert.deepEqual(presetIssues('sign, Text: STOP', 'none', false), [])
+const oldDraft = draft('sky', '', [{ id: 'old', prompt: 'girl', position: 'A2' }])
+assert.deepEqual(
+  changedPromptFields(
+    draft('sky', '', [{ id: 'new', prompt: 'girl', negative: '', position: 'A2' }]),
+    oldDraft,
+  ),
+  [],
+)
+assert.deepEqual(
+  changedPromptFields(draft('rain', 'sky', [{ prompt: 'girl', position: 'B2' }]), oldDraft),
+  ['主提示词', '负面提示词', '角色'],
+)
 const review = (base) => reviewArtistGroups(draft(base), categoryOf)
 
 for (const name of ['wool bl', 'shigatsu_shizuki', 'anderson m0311', 'waochi.', 'majin go!']) {
@@ -464,7 +588,102 @@ const pasted = pair.replace(', ', ',\n  ')
 const requested = canvasRequestedArtists('按原样保留。画师串：' + pasted)
 assert.equal(requested.locks[0].original, pasted)
 const newCard = (base) => ({ kind: 'generate', base })
+const positioned = (version, position) => ({
+  ...newCard('1girl'),
+  version,
+  characters: [{ prompt: 'girl', position }],
+})
+assert.doesNotThrow(() =>
+  parseCanvasProposalEdit({
+    createOperations: [positioned('v5', '0.37,0.53'), positioned('v4.5', 'B3')],
+  }),
+)
+assert.throws(
+  () =>
+    parseCanvasProposalEdit({
+      createOperations: [positioned('v5', '0.37,0.53'), positioned('v4.5', '0.37,0.53')],
+    }),
+  /新卡 2.*角色 1.*V4\.5.*A1～E5/,
+)
+assert.throws(
+  () =>
+    parseCanvasProposalEdit({
+      updateOperations: [{ id: 9, characters: [{ prompt: 'boy', position: '天上' }] }],
+    }),
+  /操作卡 #9.*角色 1/,
+)
 const checkNew = (base) => reviewCanvasPrompts({ createOperations: [newCard(base)] }, [], requested)
+const sharedMix = canvasRequestedArtists('每张都原样保留以下画师串：' + pasted)
+const withSecondMix = (base) =>
+  reviewCanvasPrompts({ createOperations: [newCard(pasted), newCard(base)] }, [], sharedMix)
+assert.equal(sharedMix.shared, true)
+const lastRequest = '每张都原样保留以下画师串：' + pasted
+const quote = canvasRequestedArtists('改回我刚刚贴的画师串，每张都原样保留。', lastRequest)
+assert.equal(quote.fromPrevious, true)
+assert.equal(quote.shared, true)
+assert.equal(quote.locks[0].original, pasted)
+assert.match(
+  reviewCanvasPrompts({ createOperations: [newCard(pasted), newCard(pair)] }, [], quote),
+  /新卡 2.*上条/,
+)
+assert.equal(canvasRequestedArtists('新建一张水墨。', lastRequest), undefined)
+assert.equal(canvasRequestedArtists('不要沿用上一条画师串。', lastRequest), undefined)
+const protectedBoth = canvasRequestedArtists(
+  '两张都用刚才贴的画师串，不要改名字、顺序和权重。不要生成。',
+  lastRequest,
+)
+assert.equal(protectedBoth?.fromPrevious, true)
+assert.equal(protectedBoth?.shared, true)
+assert.equal(protectedBoth?.locks[0].original, pasted)
+assert.match(
+  reviewCanvasPrompts({ createOperations: [newCard(pasted), newCard(pair)] }, [], protectedBoth),
+  /新卡 2.*上条/,
+)
+assert.equal(
+  canvasRequestedArtists('两幅都用以下画师串，别改权重。\n画师串：' + pasted).shared,
+  true,
+)
+assert.equal(canvasRequestedArtists('两张都不要用刚刚的画师串。', lastRequest), undefined)
+assert.equal(canvasRequestedArtists('保留上一条画师串，但是换掉名字。', lastRequest), undefined)
+assert.equal(canvasRequestedArtists('两张都用刚才贴的画师串，第二张除外。', lastRequest), undefined)
+const twoScenes = '一张在火车上，另一张在海边。\n画师串：' + pasted
+for (const message of [
+  '两张都用刚才贴的画师串，不要改名字、顺序和权重。按上面设计分别建两张 V5 独立生图卡，各出一张普通尺寸，横版 1216×832，竖版 832×1216。给我能对照的具体方案。不要额外收费或加参考图。',
+  '不要新增参考图，两张都用上一条的画师串，不要修改人物。',
+  '改回我刚刚贴的画师串，每张都原样保留。两幅构图不同。',
+]) {
+  const group = canvasRequestedArtists(message, twoScenes)
+  assert.equal(group?.fromPrevious, true)
+  assert.equal(group?.shared, true)
+  assert.equal(group?.locks[0]?.original, pasted)
+}
+for (const refusal of [
+  '两张都不使用上一条画师串。保留旧构图。',
+  '不要加参考图。不要沿用上一条画师串，保留原来的人物。',
+  '两张都用上一条的画师串，另一张用不同画师。',
+  '第一张保留上一条的画师串，另一张不用。',
+  '上一条贴的画师串，不沿用。保留原样的背景。',
+]) {
+  assert.equal(canvasRequestedArtists(refusal, twoScenes), undefined)
+}
+assert.equal(
+  canvasRequestedArtists('原样保留上条画师串。', '画师串：' + mix + '\n画师串：' + pair),
+  undefined,
+)
+assert.equal(
+  canvasRequestedArtists('上一条画师串先不管。画师串：' + mix, lastRequest).locks[0].original,
+  mix,
+)
+assert.equal(withSecondMix('1girl, ' + pasted + ', sky'), '')
+assert.match(withSecondMix('1girl, sky'), /新卡 2.*画师/)
+assert.match(withSecondMix(pair), /新卡 2.*画师/)
+assert.match(withSecondMix(pasted.replace('0.7', '1.2')), /新卡 2.*画师/)
+assert.equal(canvasRequestedArtists('两张不要共用画师串。画师串：' + pasted).shared, false)
+assert.equal(canvasRequestedArtists('两张共用画师串：' + pasted + '\n第二张除外').shared, false)
+assert.equal(
+  canvasRequestedArtists('每张都保留画师串：' + pasted + '\n画师串：' + mix).shared,
+  false,
+)
 assert.equal(checkNew('2girls, ' + pasted + ', rain'), '')
 for (const changed of ['2girls', pair, pasted.replace('0.7', '1.2'), pasted + ', ' + pasted]) {
   assert.match(checkNew(changed), /画师/)

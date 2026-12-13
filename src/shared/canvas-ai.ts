@@ -193,6 +193,7 @@ export interface CanvasAiPlaceImage {
 
 export interface CanvasAiCreateOperation {
   tempId?: string
+  label?: string
   kind: Exclude<CanvasTool, 'img2img'>
   sourceImageId?: number
   sourceImageTempId?: string

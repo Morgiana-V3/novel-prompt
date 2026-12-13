@@ -146,6 +146,46 @@ export function parsePrompt(input: string): PromptToken[] {
   return tokens
 }
 
+/**
+ * 给词库未收录的短语提供排查线索。不合并分隔符，不改 tag 身份、权重、位置或原文。
+ * 只处理首字母大写的短语后紧接小写英文长句的情况，不能跨行、分组或文字块。
+ */
+export function possibleSentenceBreak(
+  input: string,
+  tokens: readonly PromptToken[],
+  index: number,
+) {
+  const first = tokens[index]
+  if (
+    !first ||
+    first.kind !== 'tag' ||
+    first.prefix ||
+    first.weight !== 1 ||
+    !/^[A-Z][a-z-]+(?: [a-z-]+){0,2}$/u.test(first.raw)
+  ) {
+    return false
+  }
+  // 长句里可能有多处逗号。最多向后看三段，不跨过短 tag，也不吞掉后面的独立句子。
+  for (let i = index + 1; i <= index + 3; i++) {
+    const next = tokens[i]
+    if (
+      !next ||
+      next.kind !== 'tag' ||
+      next.prefix ||
+      next.section !== first.section ||
+      next.weight !== 1 ||
+      !/^[ \t]*,[ \t]*$/u.test(input.slice(tokens[i - 1].end, next.start)) ||
+      !/^[a-z][a-z'-]*(?:[ \t]+[a-zA-Z'-]+){3,}[.!?]?$/u.test(next.raw)
+    ) {
+      return false
+    }
+    if (/[.!?]$/u.test(next.raw)) {
+      return true
+    }
+  }
+  return false
+}
+
 function findLast(stack: { kind: string }[], kind: string): number {
   for (let i = stack.length - 1; i >= 0; i--) {
     if (stack[i].kind === kind) {

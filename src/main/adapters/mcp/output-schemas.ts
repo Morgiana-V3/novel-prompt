@@ -93,7 +93,31 @@ const desktop = shape({
   tab: str,
   draft,
   creationTabs: array(shape({ id: str, title: str, active: bool, empty: bool })),
-  creationAi: objectSchema,
+  creationAi: shape(
+    {
+      resultInstruction: str,
+      partialWarnings: strings,
+      protectedArtistGroups: array(shape({ field: str, section: int, original: str })),
+      changes: array(
+        shape(
+          {
+            id: str,
+            selected: bool,
+            bucket: { type: 'string', enum: ['base', 'negative', 'characters'] },
+            group: str,
+            label: str,
+            kind: { type: 'string', enum: ['text', 'add', 'remove', 'structure'] },
+            field: str,
+            index: int,
+            beforePreview: str,
+            afterPreview: str,
+          },
+          ['id', 'selected', 'bucket', 'group', 'label', 'kind', 'beforePreview', 'afterPreview'],
+        ),
+      ),
+    },
+    ['partialWarnings', 'protectedArtistGroups', 'changes'],
+  ),
   creationConfig: shape({ params: objectSchema, img2img: nullable(img2imgConfig) }),
   model: str,
   image: nullable(image),
@@ -377,10 +401,15 @@ const namedSchemas: Record<string, Schema> = {
                   references: array(shape({ id: int, outputId: str, sourceId: int }, ['id'])),
                   edit: objectSchema,
                   differences: array(
-                    shape({
-                      nodeId: int,
-                      fields: array(shape({ label: str, before: str, after: str }, ['label'])),
-                    }),
+                    shape(
+                      {
+                        nodeId: int,
+                        fields: array(shape({ label: str, before: str, after: str }, ['label'])),
+                        anlasEstimate: str,
+                        presetWarnings: array(str),
+                      },
+                      ['nodeId', 'fields'],
+                    ),
                   ),
                   proposalIssue: str,
                   targetIds: array(int),

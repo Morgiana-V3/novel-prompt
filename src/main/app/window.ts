@@ -33,12 +33,28 @@ export function createWindowManager(onClosed: () => void) {
   let tagsLoad: Promise<void> | null = null
   let tagsPinned = true
   let canvasReady = false
+  const canvasReadyListeners = new Set<() => void>()
   let pendingClose: string | undefined
   let closeApproved = false
   let resolveCanvasQuit: ((closed: boolean) => void) | undefined
 
   function canvasCloseReady() {
     canvasReady = true
+    for (const listener of [...canvasReadyListeners]) {
+      listener()
+    }
+  }
+
+  // 画布注册 IPC 监听并恢复完项目后才通知就绪。冷启动时窗口对象会先出现。
+  function whenCanvasReady(listener: () => void) {
+    if (canvasReady) {
+      listener()
+    } else {
+      canvasReadyListeners.add(listener)
+    }
+    return () => {
+      canvasReadyListeners.delete(listener)
+    }
   }
 
   function finishCanvasClose(requestId: string, approved: boolean) {
@@ -430,6 +446,7 @@ export function createWindowManager(onClosed: () => void) {
     openTagsWindow,
     setTagsWindowPinned,
     canvasCloseReady,
+    whenCanvasReady,
     finishCanvasClose,
     closeCanvasForQuit,
     deferQuitForCanvas,

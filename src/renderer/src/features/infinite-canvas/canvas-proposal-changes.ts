@@ -8,6 +8,37 @@ export interface ProposalDifference {
   after?: string
 }
 
+/** 只在能完整展示一处替换时提取短对照。完整字段仍保存在明细中。 */
+export function briefReplacement(fields: ProposalDifference[]) {
+  if (fields.length !== 1) {
+    return ''
+  }
+  const { before, after, label } = fields[0]
+  if (!before || !after || !['角色', '主提示词', '负面提示词'].includes(label)) {
+    return ''
+  }
+  const previous = before.split(/[,\n]/u)
+  const next = after.split(/[,\n]/u)
+  if (previous.length !== next.length) {
+    return ''
+  }
+  const index = previous.findIndex((part, offset) => part !== next[offset])
+  if (index < 0 || previous.some((part, offset) => offset !== index && part !== next[offset])) {
+    return ''
+  }
+  const original = previous[index].trim()
+  const replacement = next[index].trim()
+  if (
+    !original ||
+    !replacement ||
+    original === replacement ||
+    original.length + replacement.length > 64
+  ) {
+    return ''
+  }
+  return `${original} → ${replacement}`
+}
+
 export function describeOperation(node: CanvasOperation, source?: CanvasAsset, created = false) {
   const { request } = node
   const params = request.params
@@ -67,6 +98,7 @@ export function describeOperation(node: CanvasOperation, source?: CanvasAsset, c
   }
   const usesNoise = (generates && node.sourceId !== null) || node.kind === 'enhance'
   return {
+    名称: node.label?.trim() || undefined,
     类型: operationLabel(node.kind),
     模型: display(request.version.toUpperCase(), samples),
     底图: node.sourceId === null ? '无' : '#' + node.sourceId,

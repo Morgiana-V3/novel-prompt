@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { reportError } from '../../shared/lib/notifications'
 import { promptState } from './state'
+import { draftConflictWarnings } from '@shared/prompts/preset-warnings'
+import { reviewArtistGroups } from '@shared/prompts/artist-protection'
 import { settingsState } from '../settings/state'
 import { usePagePresentation } from '../../shared/lib/page-presentation'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AiCharacter, AiOptimizeResult, AiPreviousRound } from '@shared/prompts/types'
 import { copy, toast } from '../../shared/lib/notifications'
-import { sectionText, workKey, current } from './actions'
+import { sectionText, current } from './actions'
 import { cleanErr } from '../../shared/lib/format'
 import { vAutosize, resizeWithin } from '../../shared/lib/autosize'
 import { type ReviewGroup, type ReviewField } from './prompt-review'
@@ -19,10 +21,16 @@ import AiScopedReview from './components/AiScopedReview.vue'
 import AiReviewOverview from './components/AiReviewOverview.vue'
 import AiModelPicker from '../settings/AiModelPicker.vue'
 import { usePartialAdoption } from './use-partial-adoption'
+import { changePreview } from './partial-adoption'
 import { imageState } from '../generation/public'
 import { activeTask, cancelTask } from '../../shared/state/tasks'
 import { usePageShortcuts } from '../../shared/lib/shortcuts'
-import { lockTabs, tabRef } from '../creation/public/session'
+import {
+  creationAiRequest as request,
+  lockTabs,
+  submittedAiRequest as sentInstruction,
+  tabRef,
+} from '../creation/public/session'
 import { creationTabs } from '../creation/public/navigation'
 import type { DesktopState, FrontendContext, FrontendRequest } from '@shared/contracts/desktop'
 
@@ -35,7 +43,6 @@ const { navigate, isActive } = usePagePresentation()
  * - 已有提示词但想推倒重来：勾选「按描述重新生成」，不带当前提示词（semantic）
  * 以前的两个模式本质是同一流程，「描述转提示词」也会带上当前提示词，和「优化 + 额外要求」几乎重合。
  */
-const request = tabRef('ai.request', () => '')
 const fresh = tabRef('ai.fresh', () => false)
 const allowArtistChanges = tabRef('ai.allowArtistChanges', () => false)
 const requestExpanded = tabRef('ai.requestExpanded', () => false)
@@ -60,6 +67,16 @@ const runLabel = computed(() => (mode.value === 'optimize' ? '优化提示词' :
 const running = ref(false)
 const steps = tabRef<string[]>('ai.steps', () => [])
 const result = tabRef<AiOptimizeResult | null>('ai.result', () => null)
+const artistGroups = computed(() => {
+  const proposal = result.value
+  if (!proposal?.protectedArtists?.length) {
+    return []
+  }
+  return reviewArtistGroups(
+    { base: proposal.positive, negative: proposal.negative, characters: proposal.characters },
+    proposal.protectedArtists,
+  ).locks
+})
 const resultSource = tabRef<'internal' | 'external'>('ai.resultSource', () => 'internal')
 const error = tabRef('ai.error', () => '')
 const reviewNotes = computed(() => [
@@ -77,24 +94,47 @@ const sent = tabRef<{ base: string; negative: string; characters: AiCharacter[] 
   'ai.sent',
   () => null,
 )
-/** 结果已经采用到当前提示词 */
-const adopted = tabRef('ai.adopted', () => false)
 const partial = usePartialAdoption('ai')
 const isAdopted = computed(() => partial.all.value)
-const sentKey = tabRef('ai.sentKey', () => '')
-/** 上一轮发出的修改要求；与上一轮输出一起交给 AI 判断是否已收敛 */
-const sentInstruction = tabRef('ai.sentInstruction', () => '')
+const partialWarnings = computed(() => {
+  const version = settingsState.settings?.naiVersion
+  if (!version || !partial.selected.value.size || isAdopted.value) {
+    return []
+  }
+  return draftConflictWarnings(
+    {
+      base: promptState.prompt,
+      negative: promptState.negative,
+      characters: promptState.characters,
+    },
+    version,
+    promptState.params,
+  )
+})
 /** 已达标：AI 判定且程序确认无需修改 */
 const converged = computed(() => result.value?.verdict === 'converged')
 /** 「按描述重新生成」不带当前提示词，也不带上一轮 */
 const scratchless = () => !(fresh.value && hasPrompt.value)
 /** 上一轮的输出与修改依据：只有优化模式且有结果时才带上 */
 function previousRound(): AiPreviousRound | undefined {
-  if (!result.value || !sent.value || mode.value !== 'optimize') {
+  if (!result.value || !sent.value || mode.value !== 'optimize' || presetsChanged.value) {
     return undefined
+  }
+  const adoption = (): AiPreviousRound['adoption'] => {
+    if (partial.stale.value) {
+      return 'edited'
+    }
+    if (!partial.changes.value.length) {
+      return 'unchanged'
+    }
+    if (isAdopted.value) {
+      return 'all'
+    }
+    return partial.selected.value.size ? 'partial' : 'none'
   }
   return JSON.parse(
     JSON.stringify({
+      adoption: adoption(),
       positive: result.value.positive,
       negative: result.value.negative,
       characters: result.value.characters,
@@ -228,14 +268,10 @@ async function runOptimization(front?: FrontendRequest) {
     return
   }
   const adoptionBase = current('智能优化前')
-  partial.reset()
+  const previous = scratchless() ? previousRound() : undefined
   running.value = true
   error.value = ''
   steps.value = []
-  const previous = scratchless() ? previousRound() : undefined
-  result.value = null
-  resultSource.value = 'internal'
-  adopted.value = false
   // 「按描述重新生成」时不带当前提示词，避免 AI 把旧内容当作要保留的部分
   const scratch = fresh.value && hasPrompt.value
   const fromDescription = mode.value === 'semantic'
@@ -253,19 +289,17 @@ async function runOptimization(front?: FrontendRequest) {
       }))
   const base = scratch ? '' : promptState.prompt
   const negative = scratch ? '' : promptState.negative
-  sent.value = { base, negative, characters }
-  sentKey.value = workKey()
-  sentInstruction.value = request.value
-  sentPresetKey.value = presetKey()
+  const instruction = request.value
+  const presets = presetKey()
   try {
-    result.value = await window.api.optimize(
+    const next = await window.api.optimize(
       {
         mode: mode.value,
         allowArtistChanges: editArtists,
         prompt: base,
         negative,
         characters,
-        instruction: request.value,
+        instruction,
         ...(previous ? { previous } : {}),
         version: settingsState.settings.naiVersion,
         promptPresets: {
@@ -276,16 +310,22 @@ async function runOptimization(front?: FrontendRequest) {
       },
       front?.actionId,
     )
+    // 新一轮成功后再替换审阅记录。中途取消或服务报错不丢失上一版及其撤销点。
     partial.reset(
       adoptionBase,
       {
-        base: result.value.positive,
-        negative: result.value.negative,
-        characters: result.value.characters,
+        base: next.positive,
+        negative: next.negative,
+        characters: next.characters,
       },
-      result.value.protectedArtists,
+      next.protectedArtists,
       fromDescription,
     )
+    sent.value = { base, negative, characters }
+    sentPresetKey.value = presets
+    sentInstruction.value = instruction
+    result.value = next
+    resultSource.value = 'internal'
   } catch (error2) {
     error.value = cleanErr(error2)
   } finally {
@@ -318,6 +358,12 @@ function undoAdopt() {
 }
 
 const cheerTitle = computed(() => {
+  if (partialWarnings.value.length) {
+    return '已部分采纳，请核对当前稿'
+  }
+  if (partial.selected.value.size && !isAdopted.value) {
+    return `已采纳 ${partial.selected.value.size} / ${partial.changes.value.length} 项`
+  }
   if (isAdopted.value) {
     return '已采用到当前提示词'
   }
@@ -328,9 +374,15 @@ const cheerTitle = computed(() => {
     return '本轮无需修改'
   }
   if (result.value?.invalid.length) {
-    return '已完成大部分整理，仍有几个词条待确认'
+    return `有 ${result.value.invalid.length} 个词条待确认`
   }
-  return resultSource.value === 'external' ? '外部 Agent 的建议' : '优化好啦！'
+  if (result.value?.dropped?.length || result.value?.fidelity?.length) {
+    return '请核对原文变化'
+  }
+  if (error.value || request.value !== sentInstruction.value) {
+    return '上次的优化建议'
+  }
+  return resultSource.value === 'external' ? '外部 Agent 的建议' : '优化建议已就绪'
 })
 const fullText = (optimization: AiOptimizeResult) =>
   sectionText({
@@ -350,6 +402,7 @@ function desktopState(): NonNullable<DesktopState['creationAi']> {
     JSON.stringify({
       source: resultSource.value,
       instruction: request.value,
+      resultInstruction: result.value ? sentInstruction.value : undefined,
       fresh: fresh.value,
       allowArtistChanges: allowArtistChanges.value,
       running: running.value,
@@ -359,9 +412,19 @@ function desktopState(): NonNullable<DesktopState['creationAi']> {
       adopted: isAdopted.value,
       stale: stale.value,
       presetsChanged: presetsChanged.value,
+      partialWarnings: partialWarnings.value,
+      protectedArtistGroups: artistGroups.value,
       changes: partial.changes.value.map((change) => ({
         id: change.id,
         selected: partial.selected.value.has(change.id),
+        bucket: change.bucket,
+        group: change.group,
+        label: change.label,
+        kind: change.kind,
+        field: change.field,
+        index: change.index,
+        beforePreview: changePreview(change.before, change.after),
+        afterPreview: changePreview(change.after, change.before),
       })),
     }),
   )
@@ -431,19 +494,24 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
       (key) => JSON.stringify(snapshot[key]) === JSON.stringify(proposal.draft[key]),
     )
     sent.value = snapshot
-    sentKey.value = workKey()
     sentInstruction.value = request.value
     sentPresetKey.value = presetKey()
     resultSource.value = 'external'
     error.value = ''
     steps.value = []
-    adopted.value = false
     result.value = {
       positive: proposal.draft.base,
       negative: proposal.draft.negative,
       characters: proposal.draft.characters,
       notes: proposal.summary,
       protectedArtists: input.protectedArtists,
+      warnings: settingsState.settings
+        ? draftConflictWarnings(
+            proposal.draft,
+            settingsState.settings.naiVersion,
+            promptState.params,
+          )
+        : [],
       changes: proposal.changes,
       invalid: [],
       dropped: null,
@@ -520,27 +588,30 @@ defineExpose({ desktopState, frontendAction })
               :placeholder="mode === 'optimize' ? '输入修改要求（可选）' : '描述你想生成的画面'"
             ></textarea>
           </div>
-          <label
-            v-if="mode === 'optimize'"
-            class="fresh-toggle"
-          >
-            <input
-              v-model="allowArtistChanges"
-              type="checkbox"
-              :disabled="running"
-            />
-            <span>允许本次调整画师名、顺序和权重</span>
-          </label>
-          <label
+          <div
             v-if="hasPrompt"
-            class="fresh-toggle"
+            class="request-options"
           >
-            <input
-              v-model="fresh"
-              type="checkbox"
-            />
-            <span>按描述重新生成，不保留当前提示词</span>
-          </label>
+            <label
+              v-if="mode === 'optimize'"
+              class="fresh-toggle"
+            >
+              <input
+                v-model="allowArtistChanges"
+                type="checkbox"
+                :disabled="running"
+              />
+              <span>本次允许调整画师名、顺序和权重</span>
+            </label>
+            <label class="fresh-toggle">
+              <input
+                v-model="fresh"
+                type="checkbox"
+                :disabled="running"
+              />
+              <span>仅按描述生成，忽略当前提示词</span>
+            </label>
+          </div>
         </details>
       </div>
 
@@ -576,7 +647,7 @@ defineExpose({ desktopState, frontendAction })
 
     <section class="pane right scroll">
       <div
-        v-if="error"
+        v-if="error && error !== '已取消'"
         class="error-box"
         role="alert"
       >
@@ -585,8 +656,15 @@ defineExpose({ desktopState, frontendAction })
           :size="16"
         />{{ error }}
       </div>
+      <p
+        v-if="error === '已取消' && !result"
+        class="evidence-note"
+        role="status"
+      >
+        已取消本次优化
+      </p>
       <div
-        v-if="running && !result"
+        v-if="running"
         class="empty"
       >
         <Mascot
@@ -607,7 +685,9 @@ defineExpose({ desktopState, frontendAction })
           motion="loop"
           :size="280"
         />
-        <p>出了点问题，请查看上方的报错信息</p>
+        <p>
+          {{ error === '已取消' ? '当前稿已保留，可以修改要求后重试' : '请查看上方的错误信息' }}
+        </p>
       </div>
       <div
         v-else-if="!result"
@@ -621,6 +701,19 @@ defineExpose({ desktopState, frontendAction })
         <p>等待{{ mode === 'semantic' ? '生成' : '优化' }}提示词</p>
       </div>
       <template v-else>
+        <p
+          v-if="error || request !== sentInstruction"
+          class="evidence-note previous-result"
+          role="status"
+        >
+          {{ error === '已取消' ? '本次已取消，仍可审阅上次的建议' : '下方保留上次的建议' }}
+          <span
+            v-if="sentInstruction"
+            :title="sentInstruction"
+          >
+            · {{ changePreview(sentInstruction) }}</span
+          >
+        </p>
         <p
           v-if="presetsChanged"
           class="evidence-note warn preset-change-note"
@@ -663,17 +756,52 @@ defineExpose({ desktopState, frontendAction })
             </button>
           </div>
         </div>
+        <div
+          v-if="partialWarnings.length"
+          class="verdict-card"
+          role="status"
+        >
+          <Icon
+            name="warn"
+            :size="15"
+          />
+          <div>
+            <b>当前稿有用词冲突</b>
+            <p
+              v-for="warning in partialWarnings"
+              :key="warning"
+            >
+              {{ warning }}
+            </p>
+            <p class="muted">请一起核对正向、负面和预设，再决定是否继续采纳。</p>
+          </div>
+        </div>
         <p
           v-if="resultSource === 'external'"
           class="muted"
         >
           来源为外部 Agent。本次已在本地核对权重，未调用内置 AI。
         </p>
+        <details
+          v-if="artistGroups.length"
+          :open="artistGroups.length === 1 && artistGroups[0].original.length <= 180"
+          class="small artist-summary"
+        >
+          <summary>已保留 {{ artistGroups.length }} 组画师原文和权重</summary>
+          <div
+            v-for="(lock, i) in artistGroups"
+            :key="i"
+            class="artist-lock"
+          >
+            <span class="muted">{{ lock.field }} · 第 {{ lock.section }} 段</span>
+            <code>{{ lock.original }}</code>
+          </div>
+        </details>
         <p
-          v-if="result.protectedArtists?.length"
+          v-else-if="result.protectedArtists?.length"
           class="muted small artist-summary"
         >
-          保留原有画师及疑似画师的写法和权重组 · {{ result.protectedArtists.join('、') }}
+          请核对画师原文 · {{ result.protectedArtists.join('、') }}
         </p>
 
         <div
@@ -758,9 +886,12 @@ defineExpose({ desktopState, frontendAction })
                   name="warn"
                   :size="14"
               /></span>
-              <h3>还没通过校验的 tag</h3>
+              <h3>本地词库待确认</h3>
             </div>
             <div class="notes">{{ result.invalid.join(', ') }}</div>
+            <p class="muted small">
+              这里列出未收录的词或别名。请结合上下文判断，专名和英文描述可以保留。
+            </p>
           </div>
 
           <div
@@ -790,9 +921,10 @@ defineExpose({ desktopState, frontendAction })
                   name="warn"
                   :size="14"
               /></span>
-              <h3>原有内容被删掉了，AI 没有说明理由</h3>
+              <h3>以下原文有变化，未找到对应说明</h3>
             </div>
             <div class="notes">{{ result.dropped?.join(', ') }}</div>
+            <p class="muted small">请对照修改前后，核对这些细节是否遗漏或改写。</p>
           </div>
 
           <EvidenceNote
@@ -858,6 +990,26 @@ defineExpose({ desktopState, frontendAction })
   overflow-wrap: anywhere;
 }
 
+.previous-result {
+  overflow-wrap: anywhere;
+}
+
+.artist-summary summary {
+  color: var(--ok);
+  cursor: pointer;
+}
+
+.artist-lock {
+  margin-top: 8px;
+}
+
+.artist-lock code {
+  display: block;
+  margin-top: 4px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
 .compact-review-heading {
   padding: 0;
   border: 0;
@@ -880,6 +1032,16 @@ defineExpose({ desktopState, frontendAction })
 
 .compact-request .request-field {
   gap: 0;
+}
+
+.request-options {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+}
+
+.request-options input {
+  flex: none;
 }
 
 .request-summary {

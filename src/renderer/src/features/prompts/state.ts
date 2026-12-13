@@ -1,4 +1,5 @@
 import type { UcPreset } from '@shared/generation/types'
+import { DEFAULT_PROMPT_PRESETS } from '@shared/generation/presets'
 import type { AiCharacter, AiPreviewResult } from '@shared/prompts/types'
 import { reactive } from 'vue'
 
@@ -46,9 +47,7 @@ export const MAX_HISTORY = 30
 export const DEFAULT_PARAMS: Readonly<WorkParams> = {
   width: 832,
   height: 1216,
-  qualityTags: true,
-  qualityMode: 'standard',
-  ucPreset: 'heavy',
+  ...DEFAULT_PROMPT_PRESETS,
 }
 
 export interface Persisted {

@@ -40,6 +40,7 @@ const actionDomains = {
     set_ai_drawer: ['open', 'message_id'],
   },
   素材与编辑: {
+    arrange_cards: [],
     place_image: ['image_name'],
     extract_output: ['node_id', 'output_id'],
     add_mask_strokes: ['node_id', 'source_id', 'strokes'],
@@ -109,6 +110,7 @@ async function actionFrom(
     case 'undo':
     case 'redo':
     case 'fit_all':
+    case 'arrange_cards':
     case 'close_window':
     case 'open_window':
       return { kind }
@@ -273,7 +275,7 @@ export function canvasCommandTool(
   return {
     name: 'ui_infinite_canvas',
     title: '前台 · 操作画布',
-    description: `${signatures}。? 为可选参数。窗口收起时先用 open_window 并复查 visibility。每次先生成 operation_id；除 open_window 外须传活动 tab_id、expected_revision。close_window 将所有标签与草稿写入本机恢复记录后关闭画布。add_mask_strokes 只追加笔画，执行前用 get_infinite_canvas_context(node_id, include_mask_preview:true) 核对黑白选区。propose_prompt_variant 用 variant 指定源卡和唯一原文片段，复制原卡全部其他提示词和参数。它与 propose_edit 仅提议，apply_proposal 仅采纳；compact_ai 传当前 chat.threadId 和 chat.message.id，仅在用户确需整理至少 6 条未压缩消息时使用。ask_ai、compact_ai 与 run_operation 各自授权并传 confirm:true。结果未知查询 get_operation。`,
+    description: `${signatures}。? 为可选参数。窗口收起时先用 open_window 并复查 visibility。每次先生成 operation_id；除 open_window 外须传活动 tab_id、expected_revision。close_window 将所有标签与草稿写入本机恢复记录后关闭画布。fit_all 只定位。arrange_cards 排列至少两张独立文生图卡，会移动卡片，可 undo；含素材或参考的画布不适用。add_mask_strokes 只追加笔画，执行前用 get_infinite_canvas_context(node_id, include_mask_preview:true) 核对黑白选区。propose_prompt_variant 用 variant 指定源卡和唯一原文片段，复制原卡全部其他提示词和参数。它与 propose_edit 仅提议，apply_proposal 仅采纳；compact_ai 传当前 chat.threadId 和 chat.message.id，仅在用户确需整理至少 6 条未压缩消息时使用。ask_ai、compact_ai 与 run_operation 各自授权并传 confirm:true。结果未知查询 get_operation。`,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',

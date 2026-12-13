@@ -3,6 +3,7 @@ import { readImageRecipe } from '../images/library'
 import { outputExecution } from '../workspace/queries'
 import { recordedSampling } from './png-import'
 import { reviewPromptSource } from './prompt-integrity'
+import { changedPromptFields } from '../../../shared/prompts/output-draft'
 
 function savedPrompt(imageName: string) {
   try {
@@ -38,6 +39,7 @@ export function canvasReferenceEvidence(
   canvas: CanvasAiSnapshot,
   references: CanvasAiNodeReference[],
 ) {
+  let draftBudget = 16000
   return references.map((reference) => {
     const operation = canvas.operations.find((node) => node.id === reference.id)
     const picture =
@@ -51,7 +53,26 @@ export function canvasReferenceEvidence(
     let execution
     if (picture.workspaceId && picture.versionId) {
       try {
-        execution = outputExecution(picture.workspaceId, picture.versionId, name)
+        const includeDraft = !!operation && reference.outputId !== undefined
+        const record = outputExecution(picture.workspaceId, picture.versionId, name, includeDraft)
+        if (record) {
+          const { draft, ...observation } = record
+          execution = observation
+          if (draft && operation) {
+            const changedFields = changedPromptFields(operation, draft)
+            const size = changedFields.length ? JSON.stringify(draft).length : 0
+            const include = size > 0 && size <= draftBudget
+            execution = {
+              ...observation,
+              changedFields,
+              promptAtGeneration: include ? draft : undefined,
+              promptOmitted: size > draftBudget || undefined,
+            }
+            if (include) {
+              draftBudget -= size
+            }
+          }
+        }
       } catch {
         // 版本所在的项目可能已移动或移除。读取历史失败不影响查看仍可读的图片。
       }

@@ -86,6 +86,9 @@ export function assertMcpCatalog(tools) {
     .anyOf[0].properties
   assert.ok(capture.tabId && capture.revision)
   const create = canvas.edit.properties.createOperations.items.properties
+  assert.equal(create.label.maxLength, 60)
+  assert.equal(message.differences.items.properties.anlasEstimate.type, 'string')
+  assert.equal(message.differences.items.properties.presetWarnings.items.type, 'string')
   assert.deepEqual(
     create.preciseReferences.items.properties.bindingOverrides,
     generate.precise_references.items.properties.bindingOverrides,

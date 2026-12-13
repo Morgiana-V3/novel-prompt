@@ -29,9 +29,10 @@ export function usePartialAdoption(scope: string) {
     protectedArtists?: string[],
     fromDescription = false,
   ) {
-    selected.value = new Set()
-    plan.value =
+    const next =
       before && after ? adoptionPlan(before, after, protectedArtists, fromDescription) : null
+    selected.value = new Set()
+    plan.value = next
   }
   function apply(next: Set<string>) {
     if (!plan.value) {

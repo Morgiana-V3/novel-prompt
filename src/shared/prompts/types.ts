@@ -75,6 +75,8 @@ export interface AiOptimizeRequest {
 export type AiVerdict = 'converged' | 'changes'
 
 export interface AiPreviousRound {
+  /** 上一轮在当前标签的实际审阅状态。仅供解释意图，不能代替底稿和指纹校验。 */
+  adoption?: 'none' | 'partial' | 'all' | 'unchanged' | 'edited'
   /** 程序签发的已检查稿指纹；模型生成的内容不可信任为此字段。 */
   reviewKey?: string
   positive: string

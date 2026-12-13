@@ -29,6 +29,7 @@ import {
 import { initializeUserSkills } from './initialization'
 import { migrateLegacy } from './migrations'
 import { composeSkillDocuments } from './composition'
+import { needsMangaText } from './manga-focus'
 export {
   BUILTIN_PROMPT,
   BUILTIN_PREVIEW,
@@ -354,18 +355,7 @@ export function composeTaskSkills(
   explicitSkillIds: string[] = [],
 ) {
   const { merged, explicitSkills } = requestedSkills(feature, version, explicitSkillIds)
-  const manga =
-    /漫画|分镜|条漫|漫格|网点|对白框|气泡|マンガ|まんが|\b(?:manga|comic|comics|monochrome|greyscale|grayscale|screentone|panels?|yonkoma)\b|speech[ _]bubble|comic[ _]strip|4koma/i
-  // 聊天里经常粘贴完整配方，负面里的 screentone 等排除词不能触发漫画示例。
-  const useFullText = focus.some((text) => {
-    const intent = text
-      .replace(/"(?:negative|negative_prompt|undesired_content|uc)"\s*:\s*"(?:\\.|[^"\\])*"/gi, '')
-      .replace(
-        /^[ \t]*(?:negative(?: prompt)?|undesired content|uc|负面(?:提示词)?|反向提示词)[ \t]*[:：].*$/gim,
-        '',
-      )
-    return manga.test(intent.replaceAll('_', ' '))
-  })
+  const useFullText = focus.some(needsMangaText)
   const entries = useFullText
     ? merged
     : merged.map((skill) =>

@@ -20,6 +20,7 @@ import {
 import {
   cardErrors,
   connectImageToOperation,
+  estimateOperationPrice,
   executeCard,
   isGenerateKind,
   operationLabel,
@@ -675,7 +676,7 @@ defineExpose({
           v-if="outputs.length"
           class="ctx-btn"
           type="button"
-          title="历史生成版本"
+          :title="operation.lastRun?.message || '历史生成版本'"
           :aria-expanded="activePopover === 'history'"
           :class="{ active: activePopover === 'history' }"
           @click="activePopover === 'history' ? closeTool() : openHistory()"
@@ -773,6 +774,7 @@ defineExpose({
         <button
           class="btn small accent ctx-run"
           type="button"
+          :title="estimateOperationPrice(operation, sourceAsset)"
           :disabled="busy"
           @click="runOperation()"
         >
@@ -858,6 +860,9 @@ defineExpose({
               class="history-summary"
             >
               共 {{ outputs.length }} 版
+              <span v-if="operation.lastRun?.message && !busy">
+                · 最近一批 {{ operation.lastRun.message }}
+              </span>
             </p>
             <div
               v-if="activePopover === 'history'"
@@ -1558,6 +1563,7 @@ defineExpose({
 
 .history-summary {
   margin: 4px 12px;
+  overflow-wrap: anywhere;
   color: var(--text2);
   font-size: 12px;
 }

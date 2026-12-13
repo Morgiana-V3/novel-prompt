@@ -54,7 +54,12 @@ const fields = {
         id: CHARACTER_ID_SCHEMA,
         prompt: text,
         negative: text,
-        position: { type: 'string', maxLength: 100 },
+        position: {
+          type: 'string',
+          maxLength: 100,
+          description:
+            '按该卡的模型填写。V4.5 只用 A1～E5 网格，例如 B3。V5 也可用 0～1 的 x,y 坐标，例如 0.35,0.5。不指定时可省略。',
+        },
       },
       ['prompt'],
     ),
@@ -96,6 +101,12 @@ const create = object(
   {
     ...fields,
     tempId,
+    label: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 60,
+      description: '新卡的单行短标题，点明实际场景、动作或对照项，避免用序号代替内容。',
+    },
     afterTempId: tempId,
     sourceImageId: id,
     sourceImageTempId: tempId,
@@ -158,30 +169,50 @@ export const CANVAS_EDIT_SCHEMA = object({
   removeOperationIds: list(id, MAX_EDIT_ITEMS, 1),
 } satisfies Record<keyof CanvasAiEdit, Schema>)
 
-function checkParameters(spec: CanvasAiUpdateOperation | CanvasAiCreateOperation) {
+export class CanvasCharacterError extends Error {}
+
+export function assertCanvasCharacters(
+  { version, characters }: Pick<CanvasAiUpdateOperation, 'version' | 'characters'>,
+  label: string,
+) {
+  if (!characters) {
+    return
+  }
+  if (version && characters.length > MAX_CHARACTERS[version]) {
+    throw new CanvasCharacterError(
+      `${label} 的 ${version.toUpperCase()} 最多支持 ${MAX_CHARACTERS[version]} 条角色提示词。`,
+    )
+  }
+  for (const [index, character] of characters.entries()) {
+    const position = character.position?.trim()
+    if (!position || isGridPosition(position)) {
+      continue
+    }
+    const name = `${label} 的角色 ${index + 1}`
+    if (version === 'v4.5') {
+      throw new CanvasCharacterError(
+        `${name} 位置无效。V4.5 只接受 A1～E5 网格，例如 B3。请保留其他字段，仅更正位置。`,
+      )
+    }
+    if (!parsePosition(position)) {
+      throw new CanvasCharacterError(
+        `${name} 位置无效。请填 A1～E5 网格，V5 也可填 0～1 坐标，例如 0.35,0.5。`,
+      )
+    }
+  }
+}
+
+function checkParameters(spec: CanvasAiUpdateOperation | CanvasAiCreateOperation, label: string) {
   const margins = Object.values(spec.margins ?? {})
   if (
     [spec.width, spec.height, ...margins].some((value) => value !== undefined && value % 64 !== 0)
   ) {
-    throw new Error('画幅和扩图边距须为 64 的倍数')
+    throw new Error(label + ' 的画幅和扩图边距须为 64 的倍数')
   }
   if (spec.width && spec.height && spec.width * spec.height > 4 * 1024 * 1024) {
-    throw new Error('画幅总像素超出限制')
+    throw new Error(label + ' 的画幅总像素超出限制')
   }
-  if (spec.characters) {
-    if (spec.version && spec.characters.length > MAX_CHARACTERS[spec.version]) {
-      throw new Error('角色数量超出所选模型的上限')
-    }
-    for (const character of spec.characters) {
-      if (
-        character.position?.trim() &&
-        (!parsePosition(character.position) ||
-          (spec.version === 'v4.5' && !isGridPosition(character.position)))
-      ) {
-        throw new Error('角色位置格式无效')
-      }
-    }
-  }
+  assertCanvasCharacters(spec, label)
 }
 
 export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
@@ -213,7 +244,13 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
     }
   }
   const tempIds = new Set<string>()
-  for (const spec of edit.createOperations ?? []) {
+  for (const [index, spec] of (edit.createOperations ?? []).entries()) {
+    if (
+      spec.label !== undefined &&
+      (!spec.label.trim() || /[\r\n\u2028\u2029]/u.test(spec.label))
+    ) {
+      throw new Error('新建操作卡的标题需要一行可见文字')
+    }
     if (spec.sourceImageId !== undefined && spec.sourceImageTempId !== undefined) {
       throw new Error('新建操作卡不能同时指定 sourceImageId 和 sourceImageTempId')
     }
@@ -221,7 +258,7 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
       throw new Error(`底图临时引用 ${spec.sourceImageTempId} 未在 placeImages 中声明`)
     }
     const version = spec.version ?? defaultCanvasVersion(spec.kind)
-    checkParameters({ ...spec, version })
+    checkParameters({ ...spec, version }, `新卡 ${index + 1}`)
     for (const ref of spec.preciseReferences ?? []) {
       assertImageSource(ref.imageId, ref.imageTempId)
       if (
@@ -281,7 +318,7 @@ export function parseCanvasProposalEdit(raw: unknown): CanvasAiEdit {
     if (update.sourceImageTempId !== undefined && !imageTempIds.has(update.sourceImageTempId)) {
       throw new Error(`底图临时引用 ${update.sourceImageTempId} 未在 placeImages 中声明`)
     }
-    checkParameters(update)
+    checkParameters(update, `操作卡 #${update.id}`)
   }
   for (const wire of edit.connectWires ?? []) {
     assertImageSource(wire.imageId, wire.imageTempId)

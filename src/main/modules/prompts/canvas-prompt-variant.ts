@@ -97,9 +97,12 @@ export function promptVariantEdit(
   // Electron 的结构化克隆会保留值为 undefined 的可选参数，外部 MCP 的 JSON 则会省略它们。
   const preciseReferences = source.preciseReferences.map(({ imageName: _name, ...entry }) => entry)
   const vibeReferences = source.vibeReferences.map(({ imageName: _name, ...entry }) => entry)
+  const sourceName = source.label?.trim().replace(/[\r\n\u2028\u2029]+/gu, ' ')
+  const sourceLabel = sourceName ? ' ' + Array.from(sourceName).slice(0, 10).join('') : ''
   const spec = {
     ...source.params,
     kind: 'generate',
+    label: `#${source.id}${sourceLabel} · ${changeLabel(change)}对照`,
     version: source.version,
     count: 1,
     ...next,

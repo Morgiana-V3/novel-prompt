@@ -202,6 +202,7 @@ export function startApplication(): void {
       },
       setTagsWindowPinned: windowManager.setTagsWindowPinned,
       canvasCloseReady: windowManager.canvasCloseReady,
+      whenCanvasReady: windowManager.whenCanvasReady,
       finishCanvasClose: windowManager.finishCanvasClose,
       send,
       notifyAppChanged,

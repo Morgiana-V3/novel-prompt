@@ -70,6 +70,8 @@ const canvasApi: CanvasWindowApi = {
     invoke('canvas:project-save', tab, title, session, saveAs),
   favoriteImage: (id) => invoke('canvas:favorite-image', id),
   reviewCanvasPrompts: (edit, originals) => invoke('canvas:review-prompts', edit, originals),
+  canvasOutputDraft: (workspaceId, versionId, imageName) =>
+    invoke('canvas:output-draft', workspaceId, versionId, imageName),
   askCanvasAi: (req, ticket) =>
     ticket !== undefined ? invoke('canvas:agent-ask', ticket, req) : invoke('ai:canvas-ask', req),
   compactCanvasAi: (req, ticket) =>

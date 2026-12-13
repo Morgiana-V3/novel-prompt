@@ -26,6 +26,7 @@ const failed = computed(() => loadFailed.value || props.preview?.state === 'fail
   <span
     v-else
     class="canvas-thumbnail-placeholder"
+    :data-preview-loading="preview?.state === 'loading' ? '' : undefined"
   >
     <Icon
       :name="failed ? 'warn' : 'image'"

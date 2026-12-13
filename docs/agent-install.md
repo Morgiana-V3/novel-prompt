@@ -164,7 +164,7 @@ npm install; npm run build
 | `ui_review_workspace`         | 展示建议后采纳、拒绝或撤销；也可从历史版本继续                               |
 | `ui_generate_workspace`       | 显示执行方式，局部重绘时显示遮罩，结果进入画布与历史                         |
 | `get_infinite_canvas_context` | 读取活动标签、revision、节点、草稿、提案差异和结果历史。`open` 仅说明存在窗口，`visibility` 取值与 `get_app_state.infiniteCanvasVisibility` 相同，可为 `closed`、`hidden`、`minimized` 或 `visible` |
-| `ui_infinite_canvas` | 操作独立画布。`open_window` 显示窗口，`set_ai_drawer(open:true,message_id)` 定位当前会话消息，`set_camera(camera)` 使用记录的视角。采纳和执行各自独立 |
+| `ui_infinite_canvas` | 操作独立画布。`open_window` 显示窗口，`set_ai_drawer(open:true,message_id)` 定位当前会话消息，`set_camera(camera)` 使用记录的视角。`fit_all` 仅定位全部。`arrange_cards` 改动独立文生图卡布局，可撤销。采纳和执行各自独立 |
 | `ui_capture_infinite_canvas` | 仅在 visibility 为 visible 时读取画布新绘制帧及对应标签、revision 和选择 |
 | `ui_capture_app`              | 返回当前应用窗口的真实截图及当时状态，用于查看实际显示效果                   |
 
@@ -249,6 +249,8 @@ npm install; npm run build
 先用 read_image 查看真实参考图，再 ui_load_reverse_image 载入空反推页。ui_compose_reverse_prompt 先等待所选本地模型的标签与身份候选，再调用当前接管会话或配置的识图接口；本地模型不可用时仍可继续 AI 反推。未接管时图片会发往配置的 AI 服务，产生接口用量；此动作不生图。
 
 反推不加载内置或用户创作 Skill。外部 Agent 可根据实际画面与标签查询结果，通过 ui_propose_reverse_prompt 提交全局、负面建议、角色及位置草稿，说明依据和不确定性，再显式 ui_adopt_reverse_prompt。反推页的完整结果只读，ui_transfer_reverse_prompt 将完整配置及可选画师串带入生图创作，保留已有标签；编辑和生成使用既有入口。需要 expected_token 的动作必须使用最新桌面状态。带入可选 `artist_source` 为 `recorded`（原图记录）、`recommended`（风格推测）或 `none`（不附加）。省略时跟随界面，可选 `title` 供测试标签标记。带入后可用 `ui_configure_creation_ai` 填写要求，`ui_run_creation_ai` 运行，再用 `ui_review_creation_ai` 采纳或撤销。
+
+分项采纳前先读 `desktop.creationAi.changes`。例如只改全局负面时，按 `bucket=negative` 找到条目，结合 `group`、`label`、`beforePreview`、`afterPreview` 核对目标。摘要可能截断，全文见 `sent` 和 `result`。只传符合意图的本轮 `id`，不能根据模型说明顺序推算。没匹配项时不要省略 `change_ids` 去调用，否则会处理全部。采纳后对照 `desktop.draft` 与 `protectedArtistGroups`，部分采纳还需查看 `partialWarnings`。
 
 reverse_image 只做本地标签识别，不能替代完整提示词反推，也不恢复原始负面词、种子或作者。
 
