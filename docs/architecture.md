@@ -151,6 +151,8 @@ Electron 主进程是唯一应用宿主，窗口和 MCP 客户端共享服务、
 | `skills:delete`                                                                                                                               | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
 | `skills:duplicate`                                                                                                                            | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
 | `skills:get`                                                                                                                                  | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
+| `skills:compare`                                                                                                                              | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
+| `skills:merge`                                                                                                                                | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
 | `skills:import`                                                                                                                               | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
 | `skills:import-directory`、`skills:export`                                                                                                    | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
 | `skills:list`                                                                                                                                 | `src/main/adapters/ipc/skills.ts`                                                                                                                  |
@@ -213,7 +215,7 @@ DesktopCommand.type 包含 snapshot、capture-prepare、capture-end、navigate�
 
 按源码静态工具定义记录。最终目录由 buildTools、desktopTools、frontendTools 和会话管理工具合成；分组、权限、输入输出模式分别以 tool-groups、contract、output-schemas 和各工具定义为准。注册或迁移时核对完整目录与实际会话初始化结果。
 
-未显式指定 NOVELPROMPT_MCP_GROUPS 或握手 toolGroups 时，首次目录为 core（指南、状态、任务、工具开关及操作查询）和 tags（查词、提示词检查、片段），共 14 个工具。显式 all 返回下表全部 92 个工具；显式分组列表总是附带 core。configure_tools(groups) 替换本连接可见分组，groups:[] 仅保留 core，变更后收到 notifications/tools/list_changed 须重读 tools/list。workspace 提供后台工作台，frontend 提供前台及画布，images 提供图库、收藏、反推及重绘，skills 提供规则，ai 提供内置 AI 分析。设置页生成的全量配置显式传 all。
+未显式指定 NOVELPROMPT_MCP_GROUPS 或握手 toolGroups 时，首次目录为 core（指南、状态、任务、工具开关及操作查询）和 tags（查词、提示词检查、片段），共 14 个工具。显式 all 返回下表全部 98 个工具；显式分组列表总是附带 core。configure_tools(groups) 替换本连接可见分组，groups:[] 仅保留 core，变更后收到 notifications/tools/list_changed 须重读 tools/list。workspace 提供后台工作台，frontend 提供前台及画布，images 提供图库、收藏、反推及重绘，skills 提供规则，ai 提供应用 AI 分析和当前连接的模型接管。设置页生成的全量配置显式传 all。「画布与 AI 接管」预设传 frontend,images,skills,tags,ai。工具发现与执行授权分开，选择预设不自动接管模型或开启权限。
 
 MCP 文件导入接受本机绝对路径。PNG、JPEG、WebP 按各入口的格式检查扩展名与签名，每个文件最多 40 MiB；Markdown 导入限 2 MiB。读取对照真实路径、常规文件与打开后的文件身份并限长。图库以名称、收藏以编号定位；read_image 的 preview_path 只接受 inpaint-previews 下生成的 UUID 目录内的 mask.png 或 preview.png。
 
@@ -285,6 +287,7 @@ MCP 文件导入接受本机绝对路径。PNG、JPEG、WebP 按各入口的格�
 | `ui_add_workspace_region`                                                                                                                  | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_cancel_workspace_request`                                                                                                              | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_capture_app`                                                                                                                           | `src/main/adapters/mcp/tools/desktop.ts`            |
+| `ui_compare_skill`                                                                                                                         | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_configure_creation_ai`、`ui_run_creation_ai`、`ui_propose_creation_edit`、`ui_review_creation_ai`                                       | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_load_reverse_image`、`ui_compose_reverse_prompt`、`ui_propose_reverse_prompt`、`ui_adopt_reverse_prompt`、`ui_transfer_reverse_prompt` | `src/main/adapters/mcp/tools/frontend.ts`           |
 | `ui_create_workspace`                                                                                                                      | `src/main/adapters/mcp/tools/frontend.ts`           |
@@ -428,6 +431,10 @@ Skill 目录包由 modules/skills/package-files.ts 校验和整体写入；入�
 
 前台智能优化由 `ui_configure_creation_ai` 填写要求，`ui_run_creation_ai` 共享 AiView 的运行入口，`ui_review_creation_ai` 显式采纳或撤销。每步需读取最新 `expected_token`。前台操作票据与任务按是否带参考图绑定到 `reverse-compose` 或 `creation-ai-run`，不能跨入口复用。接管期间同一连接并发收发模型请求。未接管时运行会使用配置的 AI 服务。
 
+手动片段锁与画师授权独立。`fragmentLocks` 存在当前创作稿及各标签的既有快照中。它不进入生图参数、提示词正文、历史文本和图片元数据。`shared/prompts/fragment-locks.ts` 按原文、边界、次数、相对顺序与角色槽位校验。主进程在取证前校验原稿，将锁传入 AI 并纳入复查指纹。内置建议冲突时还原对应主词、负面词或整组角色，保留安全字段。外部建议、Agent 当前稿写入、采纳和撤销在写入前重新检查当前约束。手动改动造成的失配保留给用户处理。
+
+`skills:compare` 将个人文档与内置目录或安装模板按 Markdown 行对齐。用户专属资源和图片保持原样。对照版本覆盖两端正文、参考资源和个人原始文件头。`skills:merge` 按版本与选中编号重新读取并计算文件差异，拒绝并发变化和未知编号。保存沿用原子文件或目录包替换，避免重写个人元数据，且不修改排序或开关。设置页与 `ui_compare_skill` 共享对照、预览和保存动作。前台会话只暴露行号、标题和选择状态，不推送整份文件。
+
 再次优化前，`previous.adoption` 根据同一份审阅记录区分尚未采纳、已部分采纳、已全部采纳、无差异和另有编辑，不能据此跳过内容检查。预设变化和从描述重新生成时不沿用上轮建议。重试仅在新建议成功返回后替换审阅计划。取消或失败时 `desktop.creationAi.error` 记录本次中断，`result`、`sent`、`resultInstruction` 和已选项仍属于上一次成功结果。当前要求 `instruction` 可以不同。调用方应先检查运行状态和错误，再决定是否继续审阅原建议。
 
 `desktop.creationAi.changes[]` 取自实际的分项采纳计划。每项有本轮 `id`、`selected`、`kind`、`bucket`、`group`、`label` 及从差异附近截取最多 120 个 UTF-16 单元、截断处加省略号的 `beforePreview`、`afterPreview`，角色操作按需提供 `field` 和零基 `index`。全文对照使用 `sent` 和 `result`。建议中受保护的组可读 `protectedArtistGroups[]` 的 `field`、从 1 起算的 `section` 与 `original`。仅部分采纳时的 `partialWarnings` 按实际当前稿计算。词库遇到疑似被逗号拆开的句首时给出核对说明，保留原始分词和未知词状态。
@@ -464,7 +471,11 @@ V5 角色参考的 `bindingOverrides.targets[]` 按同一参考已关联的 `cha
 
 `ui_creation_config` 复用创作页的预览、底图设置、收藏和载入动作，通过 `expected_token` 保护当前标签和用户编辑。`creation_config_action=preview` 配合 `image_name` 只选择图库预览，等待后复核页面、创作标签、原图和生成状态。结果见 `desktop.image`，不载入图片配方，不设置图生图底图，不启动生成。`get_app_state.desktop.creationConfig` 提供当前参数和图生图设置，`get_favorite.img2img` 提供收藏中的图生图设置。
 
-`navigate_app(tab=settings, settings_section=ai)` 复用设置页已有的模型接口定位入口。此导航不更改主模型、设置表单或权限，不执行接口测试。其他页面不接受 `settings_section`。
+`navigate_app(tab=settings)` 可以通过 `settings_section` 定位到词库（`tags`）、NovelAI（`nai`）、模型接口（`ai`）、Skill（`skills`）、Agent（`agent`）、使用统计（`statistics`）、通用（`other`）或操作说明（`guide`）。枚举由共享契约 `SETTINGS_SECTIONS` 提供。导航复用设置页的分区入口，不修改表单或权限，不执行接口测试。其他页面不接受这个参数。
+
+仅 `tab=settings, settings_section=guide` 接受可选 `guide_topic`，与操作说明共用 `GUIDE_TOPICS` 的九个值。设置页复用原来的导航和已选主题，`desktop.settingsPage.section` 回读当前分区。`guideTopic` 仅在操作说明可见时返回，离开设置页后省略整个 `settingsPage`。`check:quick` 对照真实 `tools/list` 与 `configure_tools()`，检查架构清单、[使用手册的工具及分组](usage-guide.md#工具)、[画布动作](agent-install.md#画布动作)和导航输入输出。
+
+`ui_load_reverse_image` 接受图库的 `image_name` 或本机绝对路径 `path`，一次只能指定一项，并要求最新的 `expected_token`。本机文件经受限读取、文件头校验和静态图片解码检查后，主进程只将文件名、类型和原始字节传给当前窗口，保留 PNG 元数据和 JPEG 方向。渲染端在可见步骤前后检查空页和编辑状态，再复用手动选图动作。窗口内只保留当前一张参考图，组件卸载时回收预览 URL。载入本身不会写入图库、发起 AI 请求或生成图片，关闭窗口或完整刷新后不会从磁盘自动恢复。
 
 `ui_inpaint_creation_image` 通过图库文件名打开创作页现有局部重绘编辑器，使用以原图左上角为原点的像素矩形建立遮罩。`prompt` 只覆盖本次重绘的主提示词，角色和负面沿用编辑器。执行复用 `nai:inpaint`，用前台一次性票据关联 Agent 任务、进度和取消，通过现有生成权限和付费授权处理。已保存结果返回紧凑回执，记录来源、成品、独立的 Anlas 与 V5 免费额度观测和停止原因，由现有操作编号日志持久化。后续可用 `get_operation` 核对。
 

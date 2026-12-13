@@ -58,12 +58,15 @@ export function validateResourcePath(path: string): void {
   }
 }
 
-export function validateResources(resources: SkillResource[]): void {
+export function validateResources(resources: SkillResource[], entry = ''): void {
   if (!Array.isArray(resources) || resources.length > MAX_FILES) {
     throw new Error('每份 Skill 最多包含 100 个参考文件')
   }
   const paths = new Set<string>()
-  let bytes = 0
+  let bytes = Buffer.byteLength(entry, 'utf8')
+  if (bytes > MAX_BYTES) {
+    throw new Error('Skill 总大小不能超过 20 MB')
+  }
   for (const resource of resources) {
     validateResourcePath(resource.path)
     const key = resource.path.toLowerCase()
@@ -83,7 +86,7 @@ export function validateResources(resources: SkillResource[]): void {
     }
     bytes += Buffer.byteLength(resource.content, resource.kind === 'image' ? 'base64' : 'utf8')
     if (bytes > MAX_BYTES) {
-      throw new Error('Skill 参考文件总大小不能超过 20 MB')
+      throw new Error('Skill 总大小不能超过 20 MB')
     }
   }
 }
@@ -150,7 +153,7 @@ export function readPackage(root: string): {
 
 /** Stage a complete package before replacing it; failed saves retain the old package. */
 export function writePackage(root: string, entry: string, resources: SkillResource[]): void {
-  validateResources(resources)
+  validateResources(resources, entry)
   const stage = `${root}.stage-${randomUUID()}`
   const backup = `${root}.backup-${randomUUID()}`
   mkdirSync(stage, { recursive: true })

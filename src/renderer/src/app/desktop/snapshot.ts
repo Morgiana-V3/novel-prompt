@@ -32,6 +32,9 @@ export function createDesktopSnapshot(host: DesktopHost, frontend: Ref<DesktopSt
       creationPanel: creationPanel.value,
       creationConfig: generateView.value?.desktopConfig(),
       creationAi: aiView.value?.desktopState(),
+      settingsPage:
+        shellState.tab === 'settings' ? host.settingsView.value?.navigationState() : undefined,
+      skillComparison: host.settingsView.value?.skillComparisonState(),
       reverse: host.reverseView.value?.desktopState(),
       draft: {
         base: promptState.prompt,

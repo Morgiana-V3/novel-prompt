@@ -92,7 +92,10 @@ watch(
       class="creation-editor scroll"
     >
       <WorkspaceBar />
-      <PromptEditor show-presets />
+      <PromptEditor
+        show-presets
+        show-locks
+      />
     </section>
     <SplitHandle
       v-show="active"
@@ -357,6 +360,36 @@ watch(
 
 .creation-active :deep(.empty .mascot) {
   max-height: 96px;
+}
+
+.creation-active :deep(.creation-awaiting .empty) {
+  gap: 10px;
+  padding: 32px 16px;
+  text-wrap: balance;
+}
+
+.creation-active :deep(.creation-awaiting .empty strong) {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* 仅用分栏时的剩余高度居中。展开修改要求时让位，长内容仍由外层面板滚动。 */
+@media (width >= 1060px) {
+  .creation-active :deep(.view.creation-awaiting) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+  }
+
+  .creation-active :deep(.creation-awaiting > .pane.left) {
+    flex: none;
+  }
+
+  .creation-active :deep(.creation-awaiting > .pane.right),
+  .creation-active :deep(.creation-awaiting .empty) {
+    flex: 1 0 auto;
+  }
 }
 
 @media (width <= 1050px) {

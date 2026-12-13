@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { AiOptimizeResult, InpaintDraft } from '@shared/prompts/types'
+import type { AiOptimizeResult } from '@shared/prompts/types'
 import type { NaiGenRequest } from '@shared/generation/types'
 import type { FrontendRequest, FrontendContext } from '@shared/contracts/desktop'
 import { MAX_CHARACTERS, isGridPosition, parsePosition } from '@shared/generation/presets'
 import { withArtistMix } from '@shared/reverse/artist-source'
 import { useReverseArtists } from './use-reverse-artists'
+import { useReverseDocument } from './use-reverse-document'
 import ReversePromptResult from './ReversePromptResult.vue'
 import ReverseTagBoard from './ReverseTagBoard.vue'
 import { importGenerationRequest } from '../prompts/public/import-export'
@@ -28,7 +29,9 @@ const props = withDefaults(
   }>(),
   { file: undefined, tags: () => [], characterTags: () => [] },
 )
-const draft = ref<InpaintDraft>({ base: '', negative: '', characters: [] })
+const { draft, proposal, notes, diagnostics, error, choice, conflict } = useReverseDocument(
+  () => props.file,
+)
 const version = computed(() => settingsState.settings?.naiVersion ?? 'v5')
 const dimensions = ref<{ width: number; height: number } | null>(null)
 const params = computed(() => ({
@@ -40,13 +43,9 @@ const params = computed(() => ({
   seed: null,
   count: 1,
 }))
-const { recorded, artist, source, select, protectDraft, warning, conflict, inspecting, ready } =
-  useReverseArtists(props)
+const { recorded, artist, source, select, protectDraft, warning, inspecting, ready } =
+  useReverseArtists(props, choice, conflict)
 const artistSource = computed({ get: () => source.value, set: select })
-const proposal = ref<AiOptimizeResult | null>(null)
-const notes = ref('')
-const diagnostics = ref<string[]>([])
-const error = ref('')
 const composing = ref(false)
 const cancelRequested = ref(false)
 const running = computed(() => composing.value)
@@ -155,12 +154,7 @@ const problems = computed(() => {
 watch(
   () => props.file,
   async (file) => {
-    draft.value = { base: '', negative: '', characters: [] }
-    proposal.value = null
-    notes.value = ''
-    diagnostics.value = []
     dimensions.value = null
-    error.value = ''
     if (!file) {
       return
     }
@@ -176,7 +170,9 @@ watch(
         height: Math.floor(Math.sqrt((1024 * 1024) / ratio) / 64) * 64,
       }
     } catch (cause) {
-      error.value = `读取图片尺寸失败：${cleanErr(cause)}`
+      if (props.file === file) {
+        error.value = `读取图片尺寸失败：${cleanErr(cause)}`
+      }
     }
   },
   { immediate: true },
@@ -439,27 +435,44 @@ defineExpose({
       v-if="!proposal && hasDraft && (artistStyle || recorded || warning)"
       class="artist-transfer"
     >
-      <label class="artist-choice">
-        复制或带入时
-        <select
-          v-model="artistSource"
-          :disabled="locked || !!conflict"
+      <div class="artist-choice">
+        <span>复制或带入时</span>
+        <div
+          class="seg"
+          role="group"
+          aria-label="复制或带入时的画师来源"
         >
-          <option value="none">不附加画师</option>
-          <option
+          <button
+            type="button"
+            :class="{ on: artistSource === 'none' }"
+            :aria-pressed="artistSource === 'none'"
+            :disabled="locked || !!conflict"
+            @click="artistSource = 'none'"
+          >
+            不附加画师
+          </button>
+          <button
             v-if="recorded"
-            value="recorded"
+            type="button"
+            :class="{ on: artistSource === 'recorded' }"
+            :aria-pressed="artistSource === 'recorded'"
+            :disabled="locked || !!conflict"
+            @click="artistSource = 'recorded'"
           >
             保留原图画师串
-          </option>
-          <option
+          </button>
+          <button
             v-if="artistStyle"
-            value="recommended"
+            type="button"
+            :class="{ on: artistSource === 'recommended' }"
+            :aria-pressed="artistSource === 'recommended'"
+            :disabled="locked || !!conflict"
+            @click="artistSource = 'recommended'"
           >
             使用识别推荐
-          </option>
-        </select>
-      </label>
+          </button>
+        </div>
+      </div>
       <code v-if="artist">{{ artist }}</code>
       <span
         v-if="warning"
@@ -577,17 +590,34 @@ defineExpose({
 }
 
 .artist-transfer code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--panel);
   color: var(--text2);
   font-size: 12px;
+  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .artist-choice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 6px 10px;
+  color: var(--text2);
   font-size: 12px;
+}
+
+.artist-choice .seg {
+  max-width: 100%;
+}
+
+.artist-choice .seg button {
+  padding-inline: 9px;
+  font-size: 12px;
+  text-wrap: balance;
 }
 
 .hint,

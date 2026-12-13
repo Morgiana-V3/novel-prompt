@@ -1,5 +1,7 @@
 import { MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from '../../../shared/canvas-project'
+import { LOCK_FIELDS } from '../../../shared/prompts/fragment-locks'
 import { CANVAS_VISIBILITY } from '../../../shared/contracts/canvas-context'
+import { GUIDE_TOPICS, SETTINGS_SECTIONS } from '../../../shared/contracts/desktop'
 import { RESULT_SCHEMA } from './contract'
 import type { Schema } from './schema'
 import { pageExecutionObservationSchema, pageMessageEventSchema } from './workspace-event-schema'
@@ -92,10 +94,55 @@ const desktop = shape({
   token: str,
   tab: str,
   draft,
+  settingsPage: shape(
+    {
+      section: { type: 'string', enum: [...SETTINGS_SECTIONS] },
+      guideTopic: { type: 'string', enum: [...GUIDE_TOPICS] },
+    },
+    ['section'],
+  ),
   creationTabs: array(shape({ id: str, title: str, active: bool, empty: bool })),
+  skillComparison: shape({
+    personalId: str,
+    builtinId: str,
+    revision: str,
+    selectedIds: strings,
+    preview: bool,
+    previewHunkId: nullable(str),
+    busy: bool,
+    agentOwned: bool,
+    sources: array(shape({ id: str, name: str })),
+    hunks: array(
+      shape({
+        id: str,
+        path: str,
+        section: str,
+        personalLine: int,
+        builtinLine: int,
+        personalCount: int,
+        builtinCount: int,
+      }),
+    ),
+  }),
   creationAi: shape(
     {
       resultInstruction: str,
+      fragmentLocks: array(
+        shape(
+          {
+            field: { type: 'string', enum: [...LOCK_FIELDS] },
+            character: int,
+            text: str,
+            occurrence: int,
+            count: int,
+            left: str,
+            right: str,
+            characterId: str,
+          },
+          ['field', 'text', 'count', 'occurrence', 'left', 'right'],
+        ),
+      ),
+      fragmentIssues: array(shape({ index: int, label: str, reason: str })),
       partialWarnings: strings,
       protectedArtistGroups: array(shape({ field: str, section: int, original: str })),
       changes: array(
@@ -139,9 +186,15 @@ const desktop = shape({
 // frontend is optional before the first visible action; creationTabs is absent on older hosts.
 desktop.required = desktop.required.filter(
   (text: string) =>
-    !['frontend', 'creationTabs', 'creationAi', 'creationConfig', 'workspaceCreation'].includes(
-      text,
-    ),
+    ![
+      'frontend',
+      'creationTabs',
+      'creationAi',
+      'creationConfig',
+      'workspaceCreation',
+      'skillComparison',
+      'settingsPage',
+    ].includes(text),
 )
 const workspace = shape(
   {

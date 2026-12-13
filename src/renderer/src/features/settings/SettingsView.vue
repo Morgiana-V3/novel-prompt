@@ -8,10 +8,11 @@ import {
 import StorageSettings from './StorageSettings.vue'
 import OperationGuide from './OperationGuide.vue'
 import { operationTopics } from './operation-guides'
+import type { DesktopState } from '@shared/contracts/desktop'
 import StatisticsSettings from './StatisticsSettings.vue'
 import { AI_PRESETS, type AiPreset } from '@shared/settings/ai-presets'
 import { aiProfileLabel, resolveAiProfiles } from '@shared/settings/ai-profiles'
-import { modelReasoningCapability } from '@shared/settings/ai-capabilities'
+import { chatProtocol, modelReasoningCapability } from '@shared/settings/ai-capabilities'
 import AiModelPicker from './AiModelPicker.vue'
 import UpdateSettings from './UpdateSettings.vue'
 import NotifySettings from './NotifySettings.vue'
@@ -65,10 +66,12 @@ const anchors: Record<string, SettingsSection> = {
   deepseek: 'ai',
   ai: 'ai',
   'skill-manager': 'skills',
+  skills: 'skills',
   tags: 'tags',
   'tag-download': 'tags',
   agent: 'agent',
   storage: 'other',
+  other: 'other',
   updates: 'other',
   statistics: 'statistics',
   guide: 'guide',
@@ -409,7 +412,31 @@ function prepareUpdate(): void {
     throw new Error('设置有尚未保存的修改，请先保存设置再重启更新')
   }
 }
-defineExpose({ prepareUpdate })
+async function frontendSkillCompare(
+  ...args: Parameters<InstanceType<typeof SkillManager>['frontendCompare']>
+) {
+  if (filled && settingsState.settings && anyDirty.value) {
+    throw new Error('设置有尚未保存的修改，请先完成编辑')
+  }
+  selectService('skills')
+  await nextTick()
+  if (!skillManager.value) {
+    throw new Error('Skill 管理尚未就绪')
+  }
+  await skillManager.value.frontendCompare(...args)
+}
+function navigationState(): DesktopState['settingsPage'] {
+  return {
+    section: category.value === 'services' ? service.value : category.value,
+    guideTopic: category.value === 'guide' ? guideTopic.value.id : undefined,
+  }
+}
+defineExpose({
+  navigationState,
+  prepareUpdate,
+  skillComparisonState: () => skillManager.value?.comparisonState(),
+  frontendSkillCompare,
+})
 const efforts: { v: ReasoningEffort; label: string }[] = [
   { v: 'off', label: '关闭' },
   { v: 'low', label: '低' },
@@ -479,6 +506,12 @@ watch(
   () => [shellState.tab, settingsState.settingsAnchor] as const,
   async ([tab, anchor]) => {
     if (tab !== 'settings' || !anchor) {
+      return
+    }
+    const topicIndex = operationTopics.findIndex((topic) => 'guide-panel-' + topic.id === anchor)
+    if (topicIndex >= 0) {
+      selectGuide(topicIndex)
+      settingsState.settingsAnchor = ''
       return
     }
     selectSection(anchors[anchor] ?? 'tags')
@@ -1243,6 +1276,14 @@ async function translate() {
                   role="alert"
                   >{{ modelListError }}</small
                 >
+                <small
+                  v-if="form.model.trim()"
+                  class="help"
+                >
+                  当前模型使用 /{{
+                    chatProtocol(form.model)
+                  }}。测试接口只验证文字请求，使用工具或识图前请确认服务支持。
+                </small>
               </div>
               <div
                 v-if="reasoningCap.supported"

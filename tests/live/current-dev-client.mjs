@@ -71,7 +71,7 @@ export function auditDirectory() {
 }
 
 /** Connect directly to the existing development host. Never spawn or stop an application. */
-export async function connectCurrentDev() {
+export async function connectCurrentDev({ toolGroups } = { toolGroups: 'all' }) {
   const profile = resolveRuntimeProfile({ packaged: false, override: '' })
   const key = createHash('sha256')
     .update([root.toLowerCase(), homedir(), profile].join('|'))
@@ -139,7 +139,7 @@ export async function connectCurrentDev() {
     }
   })
   socket.once('connect', () =>
-    socket.write(JSON.stringify({ token: descriptor.token, toolGroups: 'all' }) + '\n'),
+    socket.write(JSON.stringify({ token: descriptor.token, toolGroups }) + '\n'),
   )
   try {
     await handshake

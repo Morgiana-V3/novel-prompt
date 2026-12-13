@@ -23,6 +23,7 @@ export let saveTimer: ReturnType<typeof setTimeout> | undefined
 export function flushWorkspace(): void {
   clearTimeout(saveTimer)
   const data: Persisted = {
+    fragmentLocks: promptState.fragmentLocks,
     prompt: promptState.prompt,
     negative: promptState.negative,
     characters: promptState.characters,
@@ -35,6 +36,7 @@ export function flushWorkspace(): void {
 export function startPromptPersistence() {
   watch(
     () => [
+      promptState.fragmentLocks,
       promptState.prompt,
       promptState.negative,
       promptState.characters,

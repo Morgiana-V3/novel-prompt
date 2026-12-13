@@ -424,6 +424,12 @@ export async function optimizePrompt(
   }
   const sections = buildSections(req)
   const guard = reference ? undefined : optimizationGuard(req)
+  if (req.fragmentLocks?.length) {
+    if (reference) {
+      throw new Error('图片反推不接受创作标签的片段锁')
+    }
+    onStep('已核对 ' + req.fragmentLocks.length + ' 个锁定片段，返回后将逐字复查')
+  }
   if (guard?.protectedArtists.length) {
     onStep('已识别并保护画师串和共用权重，本轮仅调整其他内容')
   }

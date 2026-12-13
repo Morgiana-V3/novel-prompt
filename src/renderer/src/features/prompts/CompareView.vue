@@ -486,9 +486,9 @@ function formatPrompt() {
         data-group="unknown"
       >
         <div class="group-head">
-          <span class="group-badge bad"
+          <span class="group-badge unlisted"
             ><Icon
-              name="x"
+              name="book"
               :size="14"
               :stroke="2.2"
           /></span>
@@ -497,14 +497,16 @@ function formatPrompt() {
           <button
             v-if="bulkUnknown.length"
             class="btn ghost small ml-auto"
+            title="移除本组未收录的普通词，保留识别到的画师及其共用权重组。可用 Ctrl+Z 撤销"
             @click="removeAllUnknown"
           >
             <Icon
               name="trash"
               :size="14"
-            />{{ bulkUnknown.length === groups.unknown.length ? '全部移除' : '移除普通词' }}
+            />移除 {{ bulkUnknown.length }} 个普通词
           </button>
         </div>
+        <p class="unlisted-hint">模型仍可能理解这些词。近似词按拼写推荐，替换前请核对含义。</p>
         <TransitionGroup
           tag="div"
           name="list"
@@ -529,7 +531,7 @@ function formatPrompt() {
             >
               <span
                 class="tag-raw"
-                :class="{ wavy: !group.artistRole }"
+                :title="group.raw"
                 >{{ group.raw }}</span
               >
               <span
@@ -539,7 +541,8 @@ function formatPrompt() {
               >
               <button
                 class="icon-btn sm ml-auto"
-                title="移除"
+                :title="group.artistRole ? '单独移除这段画师相关内容' : '移除此词'"
+                :aria-label="`移除 ${group.raw}`"
                 @click.stop="removeToken(group)"
               >
                 <Icon
@@ -558,7 +561,7 @@ function formatPrompt() {
               v-else-if="group.suggestions?.length"
               class="suggest"
             >
-              <span class="muted small">是不是想找：</span>
+              <span class="muted small">近似词</span>
               <button
                 v-for="tag in group.suggestions"
                 :key="tag.name"
@@ -572,12 +575,6 @@ function formatPrompt() {
                   >{{ tag.zh }}</span
                 >
               </button>
-            </div>
-            <div
-              v-else
-              class="muted small"
-            >
-              没有相近的 tag，可以试试智能优化
             </div>
           </div>
         </TransitionGroup>
@@ -627,12 +624,18 @@ function formatPrompt() {
             @keydown.space.self.prevent="locate(group, $event)"
             @click="locate(group, $event)"
           >
-            <span class="tag-raw">{{ group.raw }}</span>
-            <span
-              v-if="group.artistRole"
-              class="muted small"
-              >画师串 · 批量保留</span
-            >
+            <div class="alias-source">
+              <span
+                class="tag-raw"
+                :title="group.raw"
+                >{{ group.raw }}</span
+              >
+              <span
+                v-if="group.artistRole"
+                class="muted small"
+                >画师串 · 批量保留</span
+              >
+            </div>
             <span class="arrow"
               ><Icon
                 name="arrow"

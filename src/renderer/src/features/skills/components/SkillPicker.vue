@@ -6,6 +6,7 @@ import { shellState } from '../../../shared/state/shell'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { SkillConfigItem } from '@shared/skills/types'
 import { loadSkills, saveSkillConfig } from '../state'
+import { useEffectiveSkills } from '../use-effective-skills'
 import Icon from '../../../shared/ui/Icon.vue'
 import HelpTip from '../../../shared/ui/HelpTip.vue'
 
@@ -22,18 +23,7 @@ const SCOPE: Record<string, string> = {
 }
 const MODEL: Record<string, string> = { 'v4.5': 'V4.5', v5: 'V5' }
 
-const version = computed(() => settingsState.settings?.naiVersion ?? 'v4.5')
-const list = computed(() => skillsState.skills)
-const enabled = computed(() => list.value.filter((skill) => skill.enabled))
-const fits = (skill: SkillConfigItem) => skill.model === 'all' || skill.model === version.value
-const covers = (
-  skill: SkillConfigItem,
-  feature: 'optimize' | 'preview' | 'inpaint' | 'workspace',
-) => feature === 'workspace' || skill.scope === 'all' || skill.scope === feature
-
-/** 每个功能实际生效的 Skill（按优先级） */
-const effective = (feature: 'optimize' | 'preview' | 'inpaint' | 'workspace') =>
-  enabled.value.filter((skill) => covers(skill, feature) && fits(skill))
+const { version, list, enabled, fits, effective } = useEffectiveSkills()
 const eff = computed(() => ({
   optimize: effective('optimize'),
   preview: effective('preview'),
@@ -291,6 +281,7 @@ onMounted(() => {
                     <span
                       v-if="s.builtin"
                       class="sp-tag builtin"
+                      title="内置规则随应用更新，升级会保留启用状态和优先级"
                       >内置</span
                     >
                     <span class="sp-tag">{{ SCOPE[s.scope] }}</span>

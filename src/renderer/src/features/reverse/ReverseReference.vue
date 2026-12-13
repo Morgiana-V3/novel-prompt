@@ -171,8 +171,8 @@ defineExpose({ bytes, clear })
     role="button"
     :tabindex="disabled ? -1 : 0"
     :aria-disabled="disabled"
-    aria-label="选择或更换参考图片"
-    title="PNG / JPEG / WebP · ≤ 40 MB"
+    :aria-label="url ? '更换参考图' : '选择参考图'"
+    aria-description="支持 PNG、JPEG 和 WebP 静态图片，最大 40 MB"
     @dragenter.prevent="dragEnter"
     @dragover.prevent="dragOver"
     @dragleave.prevent="dragLeave"
@@ -195,11 +195,14 @@ defineExpose({ bytes, clear })
     <span
       v-else
       class="reverse-upload"
-      ><Icon
+    >
+      <Icon
         name="upload"
         :size="28"
-      /><span>选择参考图</span></span
-    >
+      />
+      <strong>选择或拖入参考图</strong>
+      <small>PNG、JPEG、WebP · 最大 40 MB</small>
+    </span>
     <div
       v-if="dragging"
       class="reverse-drop-feedback"
@@ -245,6 +248,14 @@ defineExpose({ bytes, clear })
   pointer-events: none;
 }
 
+.reverse-drop:not(.has-image, [aria-disabled='true']):hover::after {
+  border-color: var(--pink-deep);
+}
+
+.reverse-drop[aria-disabled='true'] {
+  cursor: default;
+}
+
 img {
   position: absolute;
   inset: 16px;
@@ -272,8 +283,14 @@ img {
   display: flex;
   align-items: center;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
+  text-align: center;
   font-size: 13px;
+}
+
+.reverse-upload small {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .reverse-drop-feedback {

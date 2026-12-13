@@ -365,3 +365,4 @@ export function composeTaskSkills(
 }
 
 export { userSkillDir } from './paths'
+export { compareSkill, mergeSkill } from './merge'

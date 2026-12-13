@@ -2,6 +2,7 @@ import type { UcPreset } from '@shared/generation/types'
 import { DEFAULT_PROMPT_PRESETS } from '@shared/generation/presets'
 import type { AiCharacter, AiPreviewResult } from '@shared/prompts/types'
 import { reactive } from 'vue'
+import { isFragmentLock, type FragmentLock } from '@shared/prompts/fragment-locks'
 
 /** 输入框里的角色提示词（字段都是字符串，便于 v-model） */
 export interface CharDraft extends AiCharacter {
@@ -51,6 +52,7 @@ export const DEFAULT_PARAMS: Readonly<WorkParams> = {
 }
 
 export interface Persisted {
+  fragmentLocks?: FragmentLock[]
   prompt?: string
   negative?: string
   characters?: CharDraft[]
@@ -67,8 +69,12 @@ export function load(): Persisted {
 }
 
 export const saved = load()
+export function restoredLocks(locks?: FragmentLock[]) {
+  return Array.isArray(locks) ? locks.filter(isFragmentLock) : []
+}
 
 export const promptState = reactive({
+  fragmentLocks: restoredLocks(saved.fragmentLocks),
   /* ---- 当前提示词：所有页面共用，自动保存 ---- */
   prompt: saved.prompt ?? '',
 

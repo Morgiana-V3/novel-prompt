@@ -1,6 +1,10 @@
 import { nextTick, onBeforeUnmount, watch } from 'vue'
+import { requireFragments } from '@shared/prompts/fragment-locks'
+import { promptState } from '../../features/prompts/public/draft'
 import {
   APP_TABS,
+  GUIDE_TOPICS,
+  SETTINGS_SECTIONS,
   type DesktopCommand,
   type DesktopState,
   type FrontendRequest,
@@ -47,6 +51,14 @@ export function useDesktopSession(host: DesktopHost) {
   async function desktopCommand(command: DesktopCommand) {
     try {
       const argumentsRecord = command.args
+      if (
+        host.settingsView.value?.skillComparisonState() &&
+        (command.type === 'navigate' ||
+          command.type === 'apply-prompt' ||
+          (command.type === 'frontend' && argumentsRecord.action !== 'skill-compare'))
+      ) {
+        throw new Error('请先保存或取消当前 Skill 对照，再切换页面')
+      }
       if (command.type !== 'snapshot') {
         await desktopReady
       }
@@ -93,13 +105,25 @@ export function useDesktopSession(host: DesktopHost) {
           }
           switchTab(String(tabId))
         }
-        if (argumentsRecord.tab === 'settings' && argumentsRecord.settings_section === 'ai') {
-          settingsState.settingsAnchor = 'ai'
+        if (argumentsRecord.tab === 'settings' && argumentsRecord.settings_section !== undefined) {
+          const section = SETTINGS_SECTIONS.find((id) => id === argumentsRecord.settings_section)
+          if (!section) {
+            throw new Error('设置分区不存在')
+          }
+          const topic = argumentsRecord.guide_topic
+          if (
+            topic !== undefined &&
+            (section !== 'guide' || !GUIDE_TOPICS.includes(topic as never))
+          ) {
+            throw new Error('操作说明主题不存在')
+          }
+          settingsState.settingsAnchor = topic ? 'guide-panel-' + topic : section
         }
         shellState.tab = argumentsRecord.tab as Tab
       } else if (command.type === 'apply-prompt') {
         generateView.value?.prepareUpdate()
-        if (argumentsRecord.expected_token !== desktopSnapshot().token) {
+        const snapshot = desktopSnapshot()
+        if (argumentsRecord.expected_token !== snapshot.token) {
           throw new Error('界面内容已变化，请重新读取 get_app_state 后再提交，未覆盖用户输入')
         }
         // target=new_tab：按「载入配置」规则承接（当前标签为空则直接用，否则新开）；
@@ -116,7 +140,12 @@ export function useDesktopSession(host: DesktopHost) {
             throw new Error('无法新开标签：已达 10 个上限，请先让用户关闭不用的标签')
           }
         }
-        applyWorkspace(argumentsRecord.draft as DesktopState['draft'], 'Agent 修改前')
+        const next = argumentsRecord.draft as DesktopState['draft']
+        if (target === 'current') {
+          requireFragments(promptState.fragmentLocks, snapshot.draft)
+          requireFragments(promptState.fragmentLocks, next, snapshot.draft)
+        }
+        applyWorkspace(next, 'Agent 修改前')
         flushWorkspace()
         toast(
           target === 'current'

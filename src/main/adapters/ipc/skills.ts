@@ -1,10 +1,13 @@
 import { dialog, shell } from 'electron'
 import type { SkillEntry, SkillInput } from '../../../shared/skills/types'
+import type { SkillMergeRequest } from '../../../shared/skills/merge'
 import { userSkillDir } from '../../modules/skills/service'
 import {
   previewSkillDirectory,
   exportSkillDirectory,
   coreText,
+  compareSkill,
+  mergeSkill,
   createSkill,
   deleteSkill,
   duplicateSkill,
@@ -31,6 +34,11 @@ export function registerSkillsIpc(context: IpcContext): void {
   handle('skills:get', (_e, id: string) => {
     return getSkill(id)
   })
+
+  handle('skills:compare', (_event, personalId: string, builtinId?: string) =>
+    compareSkill(personalId, builtinId),
+  )
+  handle('skills:merge', (_event, request: SkillMergeRequest) => publishSkills(mergeSkill(request)))
 
   handle('skills:core', () => {
     return coreText()

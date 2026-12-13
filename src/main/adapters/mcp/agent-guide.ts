@@ -8,7 +8,7 @@ export const AGENT_ENTRY = `NovelPrompt 不只是提示词查询工具，也提�
 按用户意图选择执行方式：查词、检查、只要结果用后台；“在软件里操作、每一步可见、演示给我看”用 ui_* 前台工具。前台流程允许后台只读查询及 report_workspace_progress 状态报告（报告后重新读取 token），不要混入后台数据写入来冒充可见步骤。未指定时，纯资料任务走后台；明确操作当前工作台走前台。
 执行方式（前台/后台）与处理者（你自己/内置 AI）独立。用户让你接管时选择 external，由你读取上下文、分析并写回；不要默认转调内置 AI。外部模式提交只保存需求，不会自动唤醒 Agent。
 仅用户明确要求你充当应用 AI 时，启用 ai 组并在当前连接调用 set_ai_session(action=attach,confirm=true)。保持连接，原业务调用发出后不要阻塞本连接，另发 read_ai_request 查询上下文。没有请求时可用 wait_ms=25000 等候。按 taskId 核对应用任务，按 requestId 逐轮取全文和图片后，通过 answer_ai_request 提交模型正文或本轮开放的工具调用。工具由应用执行，按 traceId 跟踪后续请求。观察原业务结果与前台状态，再按正常流程采纳。协作结束时用 set_ai_session(action=detach,confirm=true) 交还。不得自动接管，不得把会话输入当作外部工具权限。
-画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 后复查 visibility 为 visible、tab_id 和 revision，open 只说明窗口存在。截图使用 ui_capture_infinite_canvas。set_ai_drawer(open:true,message_id) 可定位当前对话中的提案，set_camera(camera) 可按先前 document.camera 恢复视角。用户刚调整了视角时以最新意图为准。close_window 按这两个字段校验，将全部标签和草稿写入本机恢复记录后关闭；忙碌或写入失败时保留窗口。同时启用 images 组，用 read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权（结果记录在节点历史；outputs 与 latestExecution 提供本轮结果及费用。extract_output 将结果放为独立图片）。不把 ask_ai 当作外部 Agent 的判断。各项尝试宜分卡固定条件。纯文生图项目可用 arrange_cards 按种子排列至少两张独立卡，可撤销。只定位请用 fit_all。已固定种子且不带底图和参考的文生图卡可用 propose_prompt_variant(message,variant) 另建单张对照。variant 指定 nodeId、field、before 和 after，角色字段另传从 0 开始的 characterIndex。只替换唯一原文，先读回完整差异再 apply_proposal。操作卡的 anlasEstimate 仅供估算，实扣查 latestExecution.event.billing。改现有卡前读取完整字段，画师原文受保护，换画师可另建卡。局部重绘先接底图，用 add_mask_strokes(node_id,source_id,strokes) 追加笔画，x、y 按原图宽高归一化，radius 是短边比例。用 get_infinite_canvas_context(node_id,include_mask_preview:true) 核对白色重绘区，错画可立即 undo。要用内置 AI 分析同一选区时，用 get_infinite_canvas_context(node_id,mask_size="source") 的 PNG 图片块作为 plan_inpaint 的 mask_base64，先核对当前卡底图、修订号和完整提示词。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`
+画布使用 frontend 组的 get_infinite_canvas_context 和 ui_infinite_canvas；open_window 后复查 visibility 为 visible、tab_id 和 revision，open 只说明窗口存在。截图使用 ui_capture_infinite_canvas。set_ai_drawer(open:true,message_id) 可定位当前对话中的提案，set_camera(camera) 可按先前 document.camera 恢复视角。用户刚调整了视角时以最新意图为准。close_window 按这两个字段校验，将全部标签和草稿写入本机恢复记录后关闭；忙碌或写入失败时保留窗口。同时启用 images 组，用 read_image 查看像素，外部 Agent 自行用 propose_edit 提议、apply_proposal 采纳，run_operation 须单独授权（结果记录在节点历史；outputs 与 latestExecution 提供本轮结果及费用。extract_output 将结果放为独立图片）。不把 ask_ai 当作外部 Agent 的判断。各项尝试宜分卡固定条件。纯文生图项目可用 arrange_cards 按种子排列至少两张独立卡，可撤销。只定位请用 fit_all。已固定种子、无底图的文生图卡可用 propose_prompt_variant(message,variant) 另建单张对照。参考图必须可定位，连线会保留，执行前核对参考费用。variant 指定 nodeId、field、before 和 after，角色字段另传从 0 开始的 characterIndex。只替换唯一原文，先读回完整差异再 apply_proposal。操作卡的 anlasEstimate 仅供估算，实扣查 latestExecution.event.billing。改现有卡前读取完整字段，画师原文受保护，换画师可另建卡。局部重绘先接底图，用 add_mask_strokes(node_id,source_id,strokes) 追加笔画，x、y 按原图宽高归一化，radius 是短边比例。用 get_infinite_canvas_context(node_id,include_mask_preview:true) 核对白色重绘区，错画可立即 undo。要用内置 AI 分析同一选区时，用 get_infinite_canvas_context(node_id,mask_size="source") 的 PNG 图片块作为 plan_inpaint 的 mask_base64，先核对当前卡底图、修订号和完整提示词。涉及当前内容先 get_app_state；runtime.mode、runtime.dataPath 和 runtime.appPath 标识连接的开发版或安装版及实际目录，操作前确认环境符合用户意图。两套环境的数据不会自动同步。get_workspace 默认仅给最近 5 条摘要，完整记录用 detail:full 分页或按消息/候选 id 读取；实际像素用 ui_capture_app/read_image。状态、截图和历史不是同一种信息。所有写入遵守最新 token/revision 和用户授权。`
 
 const sections = {
   overview: `# NovelPrompt 外部 Agent 操作指南
@@ -40,7 +40,10 @@ ${AGENT_ENTRY}
 | 操作指引 | agent_guide | 只读，不调用 AI |
 | 提示词规则 | prompt_guide、inpaint_guide、list_skills、get_skill | 获取当前启用的规则；工作台待处理请求用 get_workspace_context 中冻结的 Skill |
 | 标签与检查 | search_tags、validate_tags、related_tags、tag_wiki、analyze_prompt | 外部 Agent 自己推理的资料和校验；部分查询联网，不调用内置模型 |
-| 当前状态 | get_app_state | 当前页面、共享稿、工作台摘要、任务；不是完整聊天或像素 |
+| 接入范围 | configure_tools | 不传参数查看分组，groups 替换本连接的范围。core 始终保留，刷新 tools/list 后生效 |
+| 当前状态 | get_app_state | 查看当前页面、创作稿、工作台摘要、任务和 desktop.settingsPage。完整历史和图片需另外读取 |
+| 画布 | get_infinite_canvas_context、ui_capture_infinite_canvas、ui_infinite_canvas | 读取卡片、画面和修订号，提出并采纳改动，再单独授权执行 |
+| 应用模型接管 | set_ai_session、read_ai_request、answer_ai_request | 用户明确委托后，由同一连接逐轮读取模型请求和图片并作答，结束后交还 |
 | 当前窗口 | ui_capture_app | 真实应用截图；包含可见弹窗，不能读取被滚动隐藏的完整历史 |
 | 图片资料 | list_images、read_image、read_image_prompt | 分别读取图库目录、图像像素、PNG 内提示词；元数据不能证明画面实际符合要求 |
 | 图片反推 | reverse_image | 本机模型识别标签、角色与画师风格候选，不消耗额度；与界面共用识别进程，模型须先在「图片反推」页下载；画师候选仅供选画风参考 |
@@ -50,13 +53,14 @@ ${AGENT_ENTRY}
 | 外部处理者 | set_workspace_agent、reply_workspace_request、cancel_workspace_request；对应 ui_* | 接管、回复、取消；分析来自你，不是内置 AI |
 | 前台工作台 | ui_open_workspace、ui_create_workspace、ui_set_workspace_input、ui_send_workspace_message、ui_view_workspace、ui_review_workspace | 在真实窗口中打开、填写、提交、切 tab、展示方案、审核和查看历史 |
 | 前台创作建议 | ui_configure_creation_ai、ui_run_creation_ai、ui_propose_creation_edit、ui_review_creation_ai | 填写要求后选 run 运行当前模型或 propose 展示外部建议。review 单独采纳或撤销 |
+| 前台 Skill 对照 | ui_compare_skill | open 比较用户副本与内置版，select 选差异，preview 预览，用户授权后 save，或 cancel 放弃 |
 | 前台创作配置 | ui_creation_config | preview 只更新图片预览。设置图生图底图、收藏当前配置或载入收藏见 desktop.creationConfig |
 | 前台独立局部重绘 | ui_inpaint_creation_image | 在生图创作的局部重绘编辑器打开图库图片、显示选区并执行，结果进入预览与图库 |
 | 完整图片反推 | ui_load_reverse_image、ui_compose_reverse_prompt、ui_propose_reverse_prompt、ui_adopt_reverse_prompt、ui_transfer_reverse_prompt | 先取本地标签/身份候选再识图，不依赖创作 Skill；只读结果带入既有生图页，外部建议先审阅采纳。画师试画属于独立的画风对比功能 |
 | 前台图生图与局部重绘 | ui_add_workspace_region、ui_update_workspace_region、ui_delete_workspace_region、ui_generate_workspace | 用已采纳稿生成新图、以底稿做整图图生图或按已有区域重绘 |
 | 后台独立生图/重绘 | nai_subscription、generate_image、prepare_inpaint、inpaint_image | 直接处理图片，仍调用 NovelAI；准备遮罩不等于生成，独立结果不自动成为工作台版本 |
 | 内置 AI 委托 | optimize_prompt、preview_prompt、plan_inpaint、preview_tag_translations；internal 模式的 ui_send_workspace_message | 接管期间由连接中的助手回答。未接管时调用配置接口并消耗额度 |
-| 同步与任务 | navigate_app、apply_app_prompt、list_tasks、cancel_task | 导航/同步会改前台；生图创作有多个独立标签（desktop.creationTabs），navigate_app 可用 creation_tab_id 切换，apply_app_prompt 用 target=new_tab 新开标签承接而不覆盖用户正在编辑的标签；任务中心与多个连接共享 |
+| 同步与任务 | navigate_app、apply_app_prompt、list_tasks、cancel_task | 导航/同步会改前台；生图创作有多个独立标签（desktop.creationTabs），navigate_app 可用 creation_tab_id 切换，apply_app_prompt 用 target=fresh_tab 强制新开标签，target=new_tab 遵循载入规则，可复用空白标签；任务中心与多个连接共享 |
 | 项目与图片管理 | update_workspace、update_workspace_region、delete_workspace_image、delete_workspace、delete_image；前台 ui_rename_workspace / ui_delete_workspace_image / ui_delete_workspace | 同界面校验与清理规则；删除需用户授权与 confirm:true，共享图片保留 |
 | Skill 管理 | create_skill、update_skill、delete_skill、set_skill_config | 按用户意图维护规则；内置正文只读，可调整启用/优先级或复制为用户 Skill |
 
@@ -70,6 +74,13 @@ ${AGENT_ENTRY}
 3. 前台写入串行执行，等待每步完成。可穿插 get_workspace_context、search_tags、analyze_prompt、read_image 等读取。get_workspace 类读取可能先保存打开会话的输入草稿；用户正在编辑时会拒绝，不强行覆盖。
 4. 慢速演示为前台操作传 step_delay_ms:2000；它只控制可见步骤停留，不代表推理或生图总延迟。ui_capture_app 不接受此参数。
 5. 面向用户的 reply/summary 聚焦实际画面判断、修改理由、保留要求、风险和需要决定的事项。默认不逐项自述读取 Skill、规则指纹、缓存命中、调用编号或余额流水；规则与执行详情保留可核查记录。用户明确询问，或费用未知、异常扣费、权限和停止状态影响下一步决定时，简要说明事实与限制。余额未变不等于没有使用额度，工具成功不等于画面满足要求；执行记录与 Agent 的画面判断分别表述。
+
+## 操作说明与画布
+- 演示帮助时用 navigate_app(tab=settings,settings_section=guide,guide_topic=canvas)，再读 get_app_state 的 desktop.settingsPage.section 和 guideTopic。支持 tags、prompts、canvas、positions、images、inpaint、skills、agent、settings。导航不保存设置。
+- 开启 frontend 与 images。get_infinite_canvas_context 查询窗口和当前标签。ui_infinite_canvas 的 open_window 打开窗口，确认 visibility=visible。需要新实验时 new_tab，已有实验用 switch_tab。切换后重新读取 tab_id、revision，使用新值执行后续操作。
+- 用 select_node 定位卡片或结果，fit_all 查看全图，set_camera 恢复视角，set_ai_drawer 查看提案。ui_capture_infinite_canvas 查看界面，read_image 查看实际输出。place_image 放入图库图，extract_output 提取结果，nudge_node 微调位置，arrange_cards 排列独立文生图卡。可撤销的编辑用 undo 和 redo。
+- add_ai_reference 将素材加入对话，add_mask_strokes 为已接底图的卡片追加选区。外部 Agent 自行判断后用 propose_edit 或 propose_prompt_variant 展示提案，核对差异后 apply_proposal。执行前复查费用和授权，run_operation 单独确认。读回 latestExecution、outputs 并查看结果图。
+- ask_ai 会向当前应用模型提问，compact_ai 会请求压缩当前对话。仅在授权后使用。结束时若需 close_window，先确认无忙碌任务并带上当前标签和修订号。
 
 ## A. 外部 Agent 主导，前台全程可见
 1. ui_open_workspace(id)，或 ui_create_workspace(title,source)。source 可为 blank/current/image；image 需要图库 image_name。传 form_action:prepare 可先展示表单。中断时先查 get_operation、项目列表和 get_app_state，已有项目就接续。仅当 desktop.workspaceCreation 仍匹配且 canResume 为 true，才可用最新 expected_token、原 title/source/image_name 和 form_action:resume 继续提交。form_action:cancel 只关闭未手动改动的 Agent 表单；不可提交已尝试写入的表单。
@@ -89,6 +100,10 @@ ${AGENT_ENTRY}
 - 后台表示不展示交互步骤，当前并非完全隔离的沙箱：共享数据、图片选择和打开会话可能同步变化。用户要求绝不干扰当前状态时，应先确认将调用工具的副作用；没有满足条件的写入入口时只读并说明限制。
 
 前台智能优化由 ui_configure_creation_ai 填写要求，再取新 expected_token 调用 ui_run_creation_ai。结果只展示，不自动采纳。先复核 desktop.creationAi 的 running、error 与 resultInstruction。重试取消或失败时仍会显示上次成功的建议，不能当作本轮结果。未接管时会产生模型接口用量。接管中须在同一连接并发收发模型轮次。描述中的原串宜独立写成「画师串」加冒号和原文。
+
+用户要求保留片段时，用 ui_configure_creation_ai 的 lock_fragments 追加字段与原文。角色编号从 1 开始，start 是字段内从 0 开始的 UTF-16 偏移。先读 desktop.creationAi.fragmentLocks 和 fragmentIssues。allow_artist_changes 不解除片段锁。未经明确授权不能解锁。若用户授权，unlock_fragments 填最新列表的零基下标。仅按描述生成前须单独解锁，或另开标签。
+
+用户 Skill 更新只在个人版进行。ui_compare_skill 每步都传同一 skill_id、最新 expected_token 和新的 operation_id。open 可另传 builtin_id，后续步骤还需 compare_revision，取自 desktop.skillComparison.revision。核对差异和原文，用 hunk_ids 列出全部勾选项执行 select。preview 查看合并稿，可传 preview_hunk_id 定位某个已选段落。仅获授权后用相同的 hunk_ids 执行 save，也可 cancel 退出。
 
 外部 Agent 创作建议：get_app_state → prompt_guide（按当前模型读取适用 Skill）→ validate_tags / analyze_prompt → ui_propose_creation_edit(creation_proposal:{draft,summary,changes}) → 读取 desktop.creationAi → ui_review_creation_ai。提交前读取最新 token，不自动采纳；source=external 标记来源，无需内置 AI Key 或调用权限。完整稿与原稿相同表示本轮无修改，不代表已验证生图质量。summary 应说明具体修改理由、已查证依据和实图证据；规则导致的实际限制须说明，不以“已读取规则”代替解释，未经验证的预期不能写成保证。
 

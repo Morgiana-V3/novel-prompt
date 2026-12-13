@@ -1,5 +1,6 @@
 import type { NaiVersion, UcPreset } from '../generation/types'
 import type { TagInfo } from '../tags/types'
+import type { FragmentLock } from './fragment-locks'
 
 export type TokenKind =
   | 'tag' // 普通 tag
@@ -51,6 +52,8 @@ export interface AnalysisResult {
 }
 
 export interface AiOptimizeRequest {
+  /** 手动锁定的片段独立于本轮画师授权。 */
+  fragmentLocks?: FragmentLock[]
   /** 只影响本轮已有稿的画师修改。缺省保留原串，模型不能自行授权。 */
   allowArtistChanges?: boolean
   /** 图片反推专用：只接受 PNG/JPEG/WebP data URL，必须实际识图，不能降级为纯文本。 */

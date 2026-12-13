@@ -5,10 +5,12 @@ import { openTabForLoad } from '../../features/creation/public/navigation'
 import { importImagePrompt } from '../../features/prompts/public/import-export'
 import { reportError, toast } from '../../shared/lib/notifications'
 import { shellState } from '../../shared/state/shell'
+import Icon from '../../shared/ui/Icon.vue'
 
 const props = defineProps<{ site: CommunitySite }>()
 const container = ref<HTMLElement>()
 const failure = ref('')
+const opening = ref(true)
 let browser: Electron.WebviewTag
 const importing = ref(false)
 const offCommunityImage = window.api.onCommunityImage(async (result) => {
@@ -52,8 +54,10 @@ onBeforeUnmount(() => {
 
 function openGallery() {
   failure.value = ''
+  opening.value = true
   void browser.loadURL(props.site.home).catch((error: Error) => {
     if (!error.message.includes('ERR_ABORTED')) {
+      opening.value = false
       failure.value = error.message
     }
   })
@@ -68,8 +72,12 @@ onMounted(() => {
   browser.addEventListener('did-navigate', () => {
     failure.value = ''
   })
+  browser.addEventListener('dom-ready', () => {
+    opening.value = false
+  })
   browser.addEventListener('did-fail-load', (event) => {
     if (event.isMainFrame && event.errorCode !== -3) {
+      opening.value = false
       failure.value = event.errorDescription
     }
   })
@@ -87,23 +95,41 @@ onMounted(() => {
       class="community-error"
       role="alert"
     >
-      社区页面加载失败（{{ failure }}）
+      <Icon
+        name="warn"
+        :size="16"
+      />
+      <span>无法打开官方社区，请检查网络后重试。{{ failure }}</span>
       <button
         class="btn small"
         @click="openGallery"
       >
-        重新打开
+        重新加载
       </button>
     </div>
     <div
       ref="container"
       class="community-browser"
+      :aria-busy="opening"
     ></div>
+    <div
+      v-if="opening && !failure"
+      class="community-loading"
+      role="status"
+    >
+      <Icon
+        name="globe"
+        class="spin-slow"
+        :size="28"
+      />
+      正在打开官方社区…
+    </div>
   </section>
 </template>
 
 <style scoped>
 .community-panel {
+  position: relative;
   display: flex;
   height: 100%;
   flex: 1;
@@ -115,8 +141,31 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 12px;
+  padding: 10px 16px;
+  color: var(--text2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
+}
+
+.community-error .btn {
+  flex: none;
+  margin-left: auto;
+}
+
+.community-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text2);
+  background: var(--bg);
+  pointer-events: none;
 }
 
 .community-browser {

@@ -2,9 +2,9 @@
 
 本文档写给 agent 阅读，用于在用户电脑上安装 NovelPrompt 并接入 MCP。安装后先调用 `agent_guide` 了解能力与工作流；普通提示词创作再读 `prompt_guide`，图片反推不依赖创作 Skill。具体参数以当前 `tools/list` 为准。
 
-先确认是否真的需要安装：工具列表里已经有 `prompt_guide`、`analyze_prompt` 等 `novel-prompt` 的工具，就不需要安装，先调用 `agent_guide`。
+先检查是否已有 `novel-prompt` 的 `agent_guide` 和 `get_app_state`。已连接时先确认环境，再用 `configure_tools()` 查看分组。看不到 `prompt_guide` 时先检查是否启用了 `skills` 组，避免重复安装。
 
-**仅支持 Windows 10 / 11 x64。** 其他系统告诉用户暂不支持，不要尝试。
+**以下安装步骤适用于 Windows 10 / 11 x64 安装版。** 其他系统不要执行下方安装命令。
 
 以下命令都是 PowerShell。每一步执行后检查输出，失败就停下来把错误告诉用户，不要猜着绕过。
 
@@ -25,16 +25,31 @@ $exe
 
 ## 2. 下载并安装（需要用户同意）
 
-**先征得用户同意**再下载安装（1.1.0 的安装包约 185 MiB，安装到用户目录）。
+从正式 Release 读取版本和实际大小，**先征得用户同意**再下载并静默安装。不要将准备中的版本号硬编码为公开下载地址。
 
 ```powershell
 $rel = Invoke-RestMethod 'https://api.github.com/repos/Morgiana-V3/novel-prompt/releases/latest' -Headers @{ 'User-Agent' = 'novel-prompt-agent' }
-$asset = $rel.assets | Where-Object { $_.name -like 'NovelPrompt-Setup-*.exe' } | Select-Object -First 1
-$setup = Join-Path $env:TEMP $asset.name
-Invoke-WebRequest $asset.browser_download_url -OutFile $setup
-Start-Process $setup -ArgumentList '/S' -Wait      # 静默安装到 %LOCALAPPDATA%\Programs\NovelPrompt
+$version = $rel.tag_name -replace '^v', ''
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw '正式版版本号异常' }
+$assets = @($rel.assets | Where-Object { $_.name -eq "NovelPrompt-Setup-$version.exe" })
+if ($assets.Count -ne 1) { throw '未找到唯一匹配的安装包' }
+$asset = $assets[0]
+$asset | Select-Object name, size, digest
+```
+
+同意安装后在同一个 PowerShell 会话中继续。
+
+```powershell
+$setup = Join-Path $env:TEMP ("NovelPrompt-Setup-$version-" + [guid]::NewGuid() + ".exe")
+Invoke-WebRequest $asset.browser_download_url -OutFile $setup -ErrorAction Stop
+if ((Get-Item -LiteralPath $setup).Length -ne $asset.size) { throw '安装包长度不符' }
+if ($asset.digest -and "sha256:$((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash)" -ne $asset.digest) {
+  throw '安装包摘要不符'
+}
+$installer = Start-Process -FilePath $setup -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
+if ($installer.ExitCode -ne 0) { throw "安装失败 $($installer.ExitCode)" }
 $exe = "$env:LOCALAPPDATA\Programs\NovelPrompt\NovelPrompt.exe"
-Test-Path $exe
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw '请重新执行第 1 步确认安装位置' }
 ```
 
 - 不要使用 `NovelPrompt-Portable-*.exe`（便携版）：它每次运行都解压到临时目录，路径不固定，无法接入 agent。
@@ -81,7 +96,7 @@ Claude Code（`~/.claude.json` 的 `mcpServers`）、Cursor 等 JSON 格式：
 
 ## 4. 生效与验证
 
-1. 告诉用户**完全重启 agent**（MCP 配置只在启动时加载）。
+1. 让客户端重载配置、重连 MCP 并刷新 `tools/list`。不支持热加载时，保存工作后重启客户端。
 2. 重启后先调用 `agent_guide` 和 `get_app_state`，确认操作指南、运行模式和数据目录。普通提示词创作再读 `prompt_guide`；图片反推不依赖创作 Skill。工具能返回不代表生图等业务已经验收。用户要求调整规则时，用 Skill 管理工具（`list_skills` / `create_skill` / `update_skill` / `set_skill_config` 等）修改。
 3. 失败时依次检查：配置里的路径是否存在；是否用了便携版；用户是否移动过安装目录（移动后重新执行第 3 步）。
 
@@ -102,13 +117,15 @@ Claude Code（`~/.claude.json` 的 `mcpServers`）、Cursor 等 JSON 格式：
 用户明确要用源码时才走这条路：
 
 ```powershell
-git clone https://github.com/Morgiana-V3/novel-prompt.git; cd novel-prompt
-npm install; npm run build
+git clone https://github.com/Morgiana-V3/novel-prompt.git
+Set-Location -LiteralPath novel-prompt
+npm ci
+npm run build
 ```
 
-然后按第 3 步写配置，但 `command` 用 `<项目目录>\node_modules\electron\dist\electron.exe`，`args` 用 `[ "<项目目录>\scripts\mcp-proxy.cjs", "<项目目录>" ]`。
+按第 3 步配置，但开发版服务名使用 `novel-prompt-dev`，保留原有的安装版配置。`command` 指向 `<项目目录>\node_modules\electron\dist\electron.exe`，`args` 依次传 `<项目目录>\src\runtime\mcp-proxy.cjs` 和项目根目录。保留 `ELECTRON_RUN_AS_NODE=1`。可以直接从运行中的开发版「应用设置 → AI 服务 → Agent」复制配置。重连后确认 `runtime.mode=development`、`runtime.appPath` 和 `runtime.dataPath` 指向预期项目与数据目录。
 
-此时 MCP 指向项目目录，改代码后要重新 `npm run build`。
+开发建议使用 Node.js 24。首次编译前确认该目录没有运行中的开发服务。已有 `npm run dev` 宿主时直接连接当前实例，避免另一份构建覆盖 `out/`。
 
 ## 与桌面界面共同工作
 
@@ -137,6 +154,7 @@ npm install; npm run build
 
 1. `get_app_state` 获取当前页面、共享提示词、图片、工作台选择和任务。返回内容不包含账户配置中的密钥。
 2. `navigate_app` 打开窗口或切换页面；`tab: "workspace"` 配合 `workspace_id` 打开指定会话。生图创作有多个相互独立的标签，`get_app_state.desktop.creationTabs` 列出 id、名称、是否当前与是否为空，`creation_tab_id` 切换到指定标签。
+   在设置页可用 `tab: "settings"` 配合 `settings_section` 直接打开 `tags`、`nai`、`ai`、`skills`、`agent`、`statistics`、`other` 或 `guide`，不提交表单或执行模型测试。
 3. 修改主提示词时，先读取状态，再把 `desktop.token` 作为 `apply_app_prompt.expected_token` 传入。期间用户已编辑则拒绝覆盖，成功写入会保留修改前历史。默认写入当前标签；`target: "new_tab"` 按软件的载入规则承接（当前标签为空则直接用，否则新开标签），`fresh_tab` 总是新开，`tab_title` 可命名新标签。
 4. 在工作台中用 `list_workspaces` / `get_workspace` 读取上下文，用 `propose_workspace_edit` 提交完整建议。建议会显示在界面中，用户可以查看、采纳；也可按用户指示调用 `apply_workspace_action` 采纳、拒绝、撤销或切换历史版本。写入必须使用最新 `revision`，遇到用户正在编辑时先等待。
 5. `generate_workspace` 按工作台当前执行方式生成新候选，支持文生图、整图图生图和局部重绘。`run_workspace_image_tool` 对当前底稿执行放大（upscale）、扩图（outpaint）或增强（enhance）。必须开启「允许生图」、取得用户授权并传 `confirm: true`，同时检查免费条件。`read_image` 返回图库图片或选区预览，客户端需要支持 MCP 图片内容。
@@ -172,7 +190,7 @@ npm install; npm run build
 
 前台入口复用界面原有操作逻辑，并等待界面确认完成。一般返回当前 `DesktopState`，创作页局部重绘返回独立执行回执。后续操作可用返回的 `token`，或从 `get_app_state.desktop.token` 获取最新值。界面变化、用户正在编辑或另一前台操作仍在执行时会拒绝覆盖。不要并发调用前台工具，也不要在同一轮操作中混入后台写入工具。
 
-需要慢速演示时，为前台工具传入 `step_delay_ms: 2000`，每个可见步骤会停留约两秒，包括选区编辑器内部的绘制、批注和保存。可选范围为 0～5000 毫秒，省略时维持默认速度。
+需要慢速演示时，为声明了此参数的前台工具传入 `step_delay_ms: 2000`，每个可见步骤会停留约两秒，包括选区编辑器内部的绘制、批注和保存。可选范围为 0～5000 毫秒，省略时维持默认速度。
 
 用户在软件里操作后询问 Agent，Agent 应重新调用 `get_app_state`，需要视觉信息时调用 `ui_capture_app`，而不是沿用之前的观察。截图包含当前可见的应用内弹窗、画布和输入内容，只截 NovelPrompt 窗口内容，不包含其他应用或原生系统文件选择框。隐藏或最小化时会明确返回错误；先按用户意图显示窗口，再截图。密钥输入字段在截图时隐藏，随后恢复。
 
@@ -180,7 +198,43 @@ npm install; npm run build
 
 窗口显示「Agent 前台」状态和停止入口。取消讨论会中止 AI 请求；生图会等待当前图片保存后停止，已完成结果保留。短操作通过状态步骤展示，AI 与生成延迟取决于对应服务。状态查询和订阅在执行期间仍可使用。停止或报错后先读取状态，再决定下一步，避免重复创建或生成。
 
-两种模式的生成均受「允许生图」权限约束。内置模式提交讨论受「允许调用 AI」权限约束；外部接管模式只保存需求，不调用内置模型，不要求 DeepSeek Key。填写、查看、绘制批注不调用 AI。前台生成仍需用户授权、`confirm: true` 和免费条件检查。
+两种模式的生成均受「允许生图」权限约束。内置模式提交讨论受「允许调用 AI」权限约束；外部接管模式只保存需求，不调用内置模型，不要求配置模型接口密钥。填写、查看、绘制批注不调用 AI。前台生成仍需用户授权、`confirm: true` 和免费条件检查。
+
+### 画布动作
+
+在 `ui_infinite_canvas` 的 `action` 中一次选一个动作。其他字段、可选参数与范围以本次 `tools/list` 为准。变更和执行使用不同的 `operation_id`。
+
+| 动作 | 何时使用 |
+| --- | --- |
+| `open_window` / `close_window` | 打开后检查 `visibility=visible`。关闭会保存恢复记录，失败时先检查任务与窗口状态 |
+| `new_tab` / `switch_tab` | 新建有标题的实验，或用 `target_tab_id` 切换已有标签。切换后重读修订号 |
+| `fit_all` / `set_camera` / `select_node` | 查看全图、还原视角、选中卡片或指定输出 |
+| `set_ai_drawer` / `add_ai_reference` | 展开对话并定位提案，或将节点和结果加入草稿的引用 |
+| `place_image` / `extract_output` | 放入图库原图，或把某次输出提取成独立图片 |
+| `nudge_node` / `arrange_cards` | 微调位置。纯文生图项目有至少两张独立卡时，可按种子排列对照 |
+| `add_mask_strokes` | 已连接底图时追加遮罩。坐标按宽高归一化，半径以短边为基准 |
+| `undo` / `redo` | 撤销或重做画布编辑。生成消耗不会随之退回 |
+| `propose_edit` / `propose_prompt_variant` | 由外部 Agent 提案，或用固定种子的文生图卡另建单处替换对照 |
+| `apply_proposal` / `run_operation` | 先按提案编号采纳。检查实际参数和费用，再以 `node_id` 及 `confirm=true` 单独执行 |
+| `ask_ai` / `compact_ai` | 获授权后调用当前应用模型分析或压缩对话。须单独确认 |
+
+例如，想比较两位旅人「手指地图」与「一起折起地图」的效果，可选已有固定种子、无底图的文生图卡。先看 `read_image` 的原图，读取完整卡片，核对画师和参考连线。用 `variant.nodeId`、`field`、`before`、`after` 指定唯一原文，角色字段再传从 **0** 开始的 `characterIndex`。可定位的参考连线会保留，可能额外收费。先核对差异和 `anlasEstimate`，采纳后再决定是否生成。若原文不唯一或参考图缺失，先回读核对。遮罩用 `get_infinite_canvas_context(node_id,include_mask_preview=true)` 查看白色重绘范围。
+
+### 保护原稿与对照规则
+
+创作与 Skill 对照按工具要求传最新 `get_app_state.desktop.token` 作为 `expected_token`，每次写入使用独立 `operation_id`。在 `ui_configure_creation_ai` 传 `lock_fragments` 追加片段。每项提供原文 `text` 和 `field`，可选字段为 `base`、`negative`、`character`、`characterNegative`、`position`。角色字段还需从 1 开始的 `character`。原文重复时传所在字段内从 0 开始的 UTF-16 偏移 `start`。通过 `desktop.creationAi.fragmentLocks`、`fragmentIssues` 复查。只有用户明确要解锁时才用 `unlock_fragments` 传当前列表的零基下标。不能借画师授权、重新生成或直接写入绕过片段锁。
+
+`ui_compare_skill` 的每一步都传同一个 `skill_id`、最新 `expected_token` 和新的 `operation_id`。`skill_id` 取自 `list_skills` 中已有的个人副本。先读 `get_skill` 核对原文。除 `open` 外，还要传 `compare_revision`，取自当前 `desktop.skillComparison.revision`。后续操作必须使用同一条连接。
+
+| `compare_action` | 其他参数与结果 |
+| --- | --- |
+| `open` | 可传 `builtin_id` 指定内置版或随包模板。检查 `personalId`、`builtinId`、`hunks`、`selectedIds` |
+| `select` | `hunk_ids` 传本次要勾选的完整列表。只选择用户认可的改动 |
+| `preview` | 展示合并稿，可用 `preview_hunk_id` 定位已选段落。检查 `previewHunkId`，未指定定位时为 `null` |
+| `save` | 确认预览且获保存授权后，传相同的 `hunk_ids`。保存后重新读取个人版核对 |
+| `cancel` | 放弃本次勾选和预览，个人文件不变 |
+
+对照期间有人手动修改、切换连接或原文件更新时，停下重新核对。遇到新增参考文档，正文中引用该文档的段落与文件需一起选择。
 
 ### 用 MCP 设置图生图和收藏配置
 
@@ -205,6 +259,13 @@ npm install; npm run build
 开发验证：`npm run desktop:smoke`、`npm run mcp:host-smoke` 当前均为本机开发实例的只读核验，不验证冷启动、重连或生图。完整验收使用 `npm run check:full` 的真实服务灰度，并按 [测试说明](testing.md) 补上外部 Agent 实际看图、提交建议及前台执行。历史模拟与独立 profile 流程已停用。
 
 ## Agent 如何发现能力并选择执行方式
+
+完整的[分组工具表](usage-guide.md#工具)按当前版本的 `tools/list` 校对。以下入口可按任务组合使用。
+
+- **带用户查看说明**。使用 `navigate_app(tab=settings,settings_section=guide,guide_topic=canvas)`，再读 `get_app_state` 的 `desktop.settingsPage.section` 和 `guideTopic`。主题为 `tags`、`prompts`、`canvas`、`positions`、`images`、`inpaint`、`skills`、`agent`、`settings`。仅导航，不保存设置。
+- **自己撰写建议**。用 `get_skill` 补读规则，`search_tags` 与 `validate_tags` 查词，用 `analyze_prompt` 复核整套提示词，需要联网证据时用 `related_tags` 和 `tag_wiki`。读 `read_image_prompt` 后用 `read_image` 确认实际画面，`ui_propose_creation_edit` 展示修改。删除个人规则 `delete_skill` 需要用户明确同意。
+- **调用应用模型**。优化与画面推测用 `optimize_prompt` 和 `preview_prompt`，`preview_tag_translations` 仅预览译名。独立重绘先 `prepare_inpaint` 查看遮罩，必要时 `plan_inpaint`，确认才 `inpaint_image`。模型接管不会代替 NovelAI 执行。
+- **后台工作台**。用 `list_workspace_requests` 查看待处理需求，`add_workspace_region` 添加区域，`compare_workspace_versions` 比较结果。用户要求看到过程时用对应的前台动作。
 
 接入后无需给每个 Agent 手动安装一份操作 Skill。服务端在 MCP 初始化的 `instructions` 中提供简短入口，要求首次读取 `agent_guide`；只展示工具列表的客户端也能从该工具描述找到入口。
 
@@ -240,13 +301,15 @@ npm install; npm run build
 
 后台对应接口为 `set_workspace_agent`、`reply_workspace_request` 和 `cancel_workspace_request`，使用工作区 `revision`；前台取消用 `ui_cancel_workspace_request`。取消保留原消息，重复或迟到的回复会被拒绝。发送后编辑提示词、切换版本或修改选区会使原请求过期；只修改未发送输入不会改变任务上下文，但提交回复仍须重新读取最新状态。
 
-连接断开后保留外部模式和待处理消息，界面显示断开 / 等待状态，不回退 DeepSeek。重新连接必须显式接管后继续。来源名称来自 MCP 初始化信息，是客户端声明的显示名称；连接标识用于区分会话所有者，不代表身份认证。
+连接断开后保留外部模式和待处理消息，界面显示断开 / 等待状态，不自动切回原模型。重新连接必须显式接管后继续。来源名称来自 MCP 初始化信息，是客户端声明的显示名称；连接标识用于区分会话所有者，不代表身份认证。
 
 新记录保留每条方案的完整 before / after / 差异与处理状态；同版本的新建议使旧建议成为历史，旧的待采纳方案不可再次采纳。右侧点击某条方案会打开当时那条方案，建议页也可切换历史记录。旧版本已经删掉的方案正文无法恢复，仍显示旧版摘要。MCP 会话结果省略大遮罩和内部校验字段；完整本轮 Skill 从 `get_workspace_context` 读取。
 
 ## 完整图片反推
 
-先用 read_image 查看真实参考图，再 ui_load_reverse_image 载入空反推页。ui_compose_reverse_prompt 先等待所选本地模型的标签与身份候选，再调用当前接管会话或配置的识图接口；本地模型不可用时仍可继续 AI 反推。未接管时图片会发往配置的 AI 服务，产生接口用量；此动作不生图。
+先读取 `get_app_state`，确认反推页没有参考图、结果或草稿。用最新的 `desktop.token` 调用 `ui_load_reverse_image`。图库来源用 `image_name`，本机文件用 `path`，两者只能选一个。本机文件须为静态 PNG、JPEG 或 WebP 的绝对路径，最大 40 MB、2400 万像素，不能经过符号链接。载入仅在当前窗口展示，本机文件不自动入库。图库原图可用 `read_image` 查看，载入后可用 `ui_capture_app` 核对实际画面。
+
+`ui_compose_reverse_prompt` 是独立操作。它先等待所选本地模型的标签与身份候选，再调用当前接管会话或配置的识图接口。本地模型不可用时仍可继续 AI 反推。未接管时图片会发往配置的 AI 服务，产生接口用量。此动作不生图。
 
 反推不加载内置或用户创作 Skill。外部 Agent 可根据实际画面与标签查询结果，通过 ui_propose_reverse_prompt 提交全局、负面建议、角色及位置草稿，说明依据和不确定性，再显式 ui_adopt_reverse_prompt。反推页的完整结果只读，ui_transfer_reverse_prompt 将完整配置及可选画师串带入生图创作，保留已有标签；编辑和生成使用既有入口。需要 expected_token 的动作必须使用最新桌面状态。带入可选 `artist_source` 为 `recorded`（原图记录）、`recommended`（风格推测）或 `none`（不附加）。省略时跟随界面，可选 `title` 供测试标签标记。带入后可用 `ui_configure_creation_ai` 填写要求，`ui_run_creation_ai` 运行，再用 `ui_review_creation_ai` 采纳或撤销。
 
@@ -295,9 +358,9 @@ reverse_image 只做本地标签识别，不能替代完整提示词反推，也
 - 前台工作台：`["frontend", "workspace", "images", "skills"]`。
 - 需要委托内置 AI 时增加 `"ai"`。
 
-设置页的「接入范围」会写入代理环境变量 `NOVELPROMPT_MCP_GROUPS`。首次 `tools/list` 直接列出所选范围，适用于不会动态刷新工具的客户端：`all` 为全部功能；`workspace,frontend,images,skills,tags` 为工作台创作；`workspace,images,skills,tags` 为后台创作；`tags,skills` 为标签与提示词。设置页默认选择全部功能，改选后复制新配置并重连。范围越小，初始工具说明越少。
+画布与模型接管选 `frontend,images,skills,tags,ai`，也可以只选需要的组。设置页的「接入范围」会写入代理环境变量 `NOVELPROMPT_MCP_GROUPS`。首次 `tools/list` 直接列出所选范围，适用于不会动态刷新工具的客户端：`all` 为全部功能；`workspace,frontend,images,skills,tags` 为工作台创作；`workspace,images,skills,tags` 为后台创作；`tags,skills` 为标签与提示词。设置页默认选择全部功能，改选后复制新配置并重连。范围越小，初始工具说明越少。
 
-未设置此变量或设为 `core` 时只展示 6 个核心入口，适合支持动态刷新的客户端。Agent 可调用 `configure_tools(groups)`，再刷新 `tools/list`；`groups:[]` 回到核心。分组只影响本连接的工具发现，不改变权限或其他连接。变量中的错误组名会明确报错，不静默降级。初始范围经本地连接握手传递，不依赖哪个代理先启动共享宿主。
+省略此变量时默认提供 `core` 与 `tags` 共 14 个工具。显式设为 `core`（「按需加载」）只展示 6 个核心入口，适合支持动态刷新的客户端。Agent 可调用 `configure_tools(groups)`，再刷新 `tools/list`；`groups:[]` 回到核心。分组只影响本连接的工具发现，不改变权限或其他连接。变量中的错误组名会明确报错，不静默降级。初始范围经本地连接握手传递，不依赖哪个代理先启动共享宿主。
 
 ## 连接恢复与编辑接续
 

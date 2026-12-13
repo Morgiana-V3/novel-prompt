@@ -152,6 +152,8 @@ function remove(i: number) {
           <h3>角色 {{ indexItem + 1 }}</h3>
           <input
             v-model="character.position"
+            data-lock-field="position"
+            :data-role-number="indexItem + 1"
             :class="['input sm', { 'pos-bad': badPos(character.position) }]"
             :readonly="disabled"
             spellcheck="false"
@@ -187,6 +189,8 @@ function remove(i: number) {
             v-model="character.prompt"
             v-autosize
             v-tag-complete
+            data-lock-field="character"
+            :data-role-number="indexItem + 1"
             :readonly="disabled"
             data-src="pos"
             spellcheck="false"
@@ -201,6 +205,8 @@ function remove(i: number) {
             v-model="character.negative"
             v-autosize
             v-tag-complete
+            data-lock-field="characterNegative"
+            :data-role-number="indexItem + 1"
             :readonly="disabled"
             data-src="neg"
             spellcheck="false"

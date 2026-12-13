@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { reportError } from '../../shared/lib/notifications'
 import { promptState } from './state'
+import { addFragmentLock, fragmentLabel, requireFragments } from '@shared/prompts/fragment-locks'
+import { fragmentIssues, updateFragmentLocks, previewFragment } from './fragment-locks'
 import { draftConflictWarnings } from '@shared/prompts/preset-warnings'
 import { reviewArtistGroups } from '@shared/prompts/artist-protection'
 import { settingsState } from '../settings/state'
@@ -20,6 +22,7 @@ import AiFieldAdoption from './components/AiFieldAdoption.vue'
 import AiScopedReview from './components/AiScopedReview.vue'
 import AiReviewOverview from './components/AiReviewOverview.vue'
 import AiModelPicker from '../settings/AiModelPicker.vue'
+import ActiveSkillSummary from '../skills/public/ActiveSkillSummary.vue'
 import { usePartialAdoption } from './use-partial-adoption'
 import { changePreview } from './partial-adoption'
 import { imageState } from '../generation/public'
@@ -34,7 +37,7 @@ import {
 import { creationTabs } from '../creation/public/navigation'
 import type { DesktopState, FrontendContext, FrontendRequest } from '@shared/contracts/desktop'
 
-const { navigate, isActive } = usePagePresentation()
+const { navigate, isActive, editor } = usePagePresentation()
 
 /**
  * 一个输入框，按当前提示词自动决定做什么：
@@ -44,6 +47,19 @@ const { navigate, isActive } = usePagePresentation()
  * 以前的两个模式本质是同一流程，「描述转提示词」也会带上当前提示词，和「优化 + 额外要求」几乎重合。
  */
 const fresh = tabRef('ai.fresh', () => false)
+const lockCount = computed(() => promptState.fragmentLocks.length)
+watch(lockCount, (count) => {
+  if (count) {
+    fresh.value = false
+  }
+})
+const lockWarning = computed(() => {
+  const issue = fragmentIssues.value[0]
+  if (issue) {
+    return issue.label + '中的' + issue.reason + '，请恢复原文或解锁后再优化。'
+  }
+  return fresh.value && lockCount.value ? '按描述重新生成前，请先解锁已有片段。' : ''
+})
 const allowArtistChanges = tabRef('ai.allowArtistChanges', () => false)
 const requestExpanded = tabRef('ai.requestExpanded', () => false)
 function toggleRequest(event: Event) {
@@ -79,6 +95,11 @@ const artistGroups = computed(() => {
 })
 const resultSource = tabRef<'internal' | 'external'>('ai.resultSource', () => 'internal')
 const error = tabRef('ai.error', () => '')
+watch(lockWarning, (_next, previous) => {
+  if (previous && error.value === previous) {
+    error.value = ''
+  }
+})
 const reviewNotes = computed(() => [
   ...new Set([...(result.value?.stabilized ?? []), ...(result.value?.warnings ?? [])]),
 ])
@@ -254,6 +275,10 @@ async function runOptimization(front?: FrontendRequest) {
   if (running.value) {
     return
   }
+  if (lockWarning.value) {
+    error.value = lockWarning.value
+    return
+  }
   if (
     !settingsState.settings ||
     (!settingsState.settings.apiKey && settingsState.modelSession.mode === 'off')
@@ -296,6 +321,7 @@ async function runOptimization(front?: FrontendRequest) {
       {
         mode: mode.value,
         allowArtistChanges: editArtists,
+        fragmentLocks: promptState.fragmentLocks.map((lock) => ({ ...lock })),
         prompt: base,
         negative,
         characters,
@@ -309,6 +335,13 @@ async function runOptimization(front?: FrontendRequest) {
         },
       },
       front?.actionId,
+    )
+    // 等待时新增的锁也立即生效，不允许旧建议覆盖新约束。
+    requireFragments(promptState.fragmentLocks, current(''))
+    requireFragments(
+      promptState.fragmentLocks,
+      { base: next.positive, negative: next.negative, characters: next.characters },
+      adoptionBase,
     )
     // 新一轮成功后再替换审阅记录。中途取消或服务报错不丢失上一版及其撤销点。
     partial.reset(
@@ -405,6 +438,8 @@ function desktopState(): NonNullable<DesktopState['creationAi']> {
       resultInstruction: result.value ? sentInstruction.value : undefined,
       fresh: fresh.value,
       allowArtistChanges: allowArtistChanges.value,
+      fragmentLocks: promptState.fragmentLocks,
+      fragmentIssues: fragmentIssues.value,
       running: running.value,
       error: error.value,
       result: result.value,
@@ -433,7 +468,49 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
   if (running.value) {
     throw new Error('智能优化仍在运行，请等待完成或取消任务')
   }
+  const identity = () =>
+    JSON.stringify([
+      creationTabs.activeId,
+      promptState.prompt,
+      promptState.negative,
+      promptState.characters,
+      promptState.fragmentLocks,
+      presetKey(),
+      request.value,
+      fresh.value,
+      allowArtistChanges.value,
+    ])
   if (input.action === 'creation-ai-config') {
+    if (input.fresh && (input.lock_fragments || input.unlock_fragments || lockCount.value)) {
+      throw new Error('按描述重新生成前，请先明确解锁全部片段')
+    }
+    if (input.lock_fragments || input.unlock_fragments) {
+      const first = input.lock_fragments?.[0]
+      if (first) {
+        const before = identity()
+        const [lock] = addFragmentLock(current(''), [], first)
+        const selected = await previewFragment(editor(), lock, () =>
+          context.step(
+            '正在核对' + fragmentLabel(lock) + '选区，共 ' + input.lock_fragments!.length + ' 处',
+          ),
+        )
+        if (
+          identity() !== before ||
+          running.value ||
+          !selected ||
+          selected.text !== first.text ||
+          selected.field !== first.field ||
+          selected.character !== first.character ||
+          (first.start !== undefined && selected.start !== first.start)
+        ) {
+          throw new Error('草稿或选区已变化，本次未修改片段锁')
+        }
+      }
+      updateFragmentLocks(input.lock_fragments, input.unlock_fragments)
+      if (lockCount.value) {
+        fresh.value = false
+      }
+    }
     if (input.instruction !== undefined) {
       request.value = input.instruction
     }
@@ -441,7 +518,11 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
       fresh.value = input.fresh
     }
     requestExpanded.value = true
-    await context.step('已填写智能优化要求，尚未调用 AI')
+    await context.step(
+      lockCount.value
+        ? '已锁定 ' + lockCount.value + ' 个片段，尚未调用 AI'
+        : '已设置智能优化要求，尚未调用 AI',
+    )
   } else if (input.action === 'creation-ai-run') {
     if (activeTask('optimize')) {
       throw new Error('请先完成当前优化或反推')
@@ -452,17 +533,6 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
     if (allowArtistChanges.value && !input.allow_artist_changes) {
       throw new Error('页面已选择本次允许改画师，本轮未获授权，未执行')
     }
-    const identity = () =>
-      JSON.stringify([
-        creationTabs.activeId,
-        promptState.prompt,
-        promptState.negative,
-        promptState.characters,
-        presetKey(),
-        request.value,
-        fresh.value,
-        allowArtistChanges.value,
-      ])
     const before = identity()
     const label = mode.value === 'optimize' ? '保留画师串，正在优化已有稿' : '正在按描述生成提示词'
     await context.step(input.allow_artist_changes ? '本次允许修改画师，正在运行智能优化' : label)
@@ -479,8 +549,14 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
     if (!proposal) {
       throw new Error('缺少外部 Agent 建议')
     }
+    const prior = identity()
     await context.step('正在展示外部 Agent 建议，尚未采纳')
+    if (identity() !== prior || running.value) {
+      throw new Error('原稿、片段锁或要求已变化，请重新核对建议')
+    }
     const before = current('外部 Agent 建议前')
+    requireFragments(promptState.fragmentLocks, before)
+    requireFragments(promptState.fragmentLocks, proposal.draft, before)
     const snapshot = {
       base: before.base,
       negative: before.negative,
@@ -532,9 +608,14 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
     if (ids?.some((id) => !partial.changes.value.some((change) => change.id === id))) {
       throw new Error('修改项已变化，请重新读取当前结果')
     }
+    const prior = identity()
+    const proposal = result.value
     await context.step(
       input.decision === 'undo' ? '正在撤销已采用的 AI 修改' : '正在展示并采用 AI 修改',
     )
+    if (identity() !== prior || result.value !== proposal || running.value) {
+      throw new Error('建议或片段锁已变化，请重新核对本轮修改')
+    }
     let ok: boolean
     if (ids) {
       ok = partial.toggleMany(
@@ -544,7 +625,7 @@ async function frontendAction(input: FrontendRequest, context: FrontendContext) 
       ok = input.decision === 'undo' ? partial.undoAll() : partial.adoptAll()
     }
     if (!ok) {
-      throw new Error('当前内容与建议冲突，未覆盖手动修改，请重新优化')
+      throw new Error(partial.lastError() || '当前内容与建议冲突，未覆盖手动修改，请重新优化')
     }
     if (input.decision !== 'undo') {
       fresh.value = false
@@ -560,6 +641,7 @@ defineExpose({ desktopState, frontendAction })
     role="tabpanel"
     aria-labelledby="creation-tab-ai"
     class="view ai"
+    :class="{ 'creation-awaiting': running || !result }"
   >
     <section class="pane left with-foot creation-request-pane">
       <div
@@ -585,7 +667,11 @@ defineExpose({ desktopState, frontendAction })
             <textarea
               v-model="request"
               v-autosize
-              :placeholder="mode === 'optimize' ? '输入修改要求（可选）' : '描述你想生成的画面'"
+              :placeholder="
+                mode === 'optimize'
+                  ? '例如，只把背景换成雨夜街道，保留人物动作和构图'
+                  : '例如，雨夜的花店门前，店员正把一束向日葵递给撑伞的顾客'
+              "
             ></textarea>
           </div>
           <div
@@ -607,12 +693,21 @@ defineExpose({ desktopState, frontendAction })
               <input
                 v-model="fresh"
                 type="checkbox"
-                :disabled="running"
+                :disabled="running || !!lockCount"
               />
-              <span>仅按描述生成，忽略当前提示词</span>
+              <span>{{
+                lockCount ? '解锁全部片段后可按描述重新生成' : '仅按描述生成，忽略当前提示词'
+              }}</span>
             </label>
           </div>
         </details>
+        <p
+          v-if="lockWarning && error !== lockWarning"
+          class="lock-warning"
+          role="alert"
+        >
+          {{ lockWarning }}
+        </p>
       </div>
 
       <Teleport
@@ -698,7 +793,16 @@ defineExpose({ desktopState, frontendAction })
           motion="loop"
           :size="280"
         />
-        <p>等待{{ mode === 'semantic' ? '生成' : '优化' }}提示词</p>
+        <strong>{{
+          mode === 'semantic' ? '把画面描述写成提示词' : '先看建议，再决定改哪些'
+        }}</strong>
+        <p v-if="mode === 'semantic'">写下人物、动作和场景，点击「生成提示词」查看初稿。</p>
+        <p v-else-if="lockCount">
+          本轮会保留 {{ lockCount }} 个锁定片段，允许调整画师也不会解除锁定。
+        </p>
+        <p v-else-if="allowArtistChanges">本次允许修改画师串，采纳前请核对画师名、顺序和权重。</p>
+        <p v-else>直接点击「优化提示词」，或展开「修改要求」指定要改的部分。</p>
+        <ActiveSkillSummary feature="optimize" />
       </div>
       <template v-else>
         <p
@@ -726,6 +830,15 @@ defineExpose({ desktopState, frontendAction })
         >
           部分内容已另行编辑；采纳或取消时会保留这些编辑，冲突项需重新优化。
         </p>
+        <p
+          v-if="partial.bulkLockConflict.value && !lockWarning"
+          class="lock-warning"
+          role="status"
+        >
+          {{ isAdopted ? '全部撤销' : '全部采纳' }}会影响锁定内容。{{
+            partial.bulkLockConflict.value
+          }}。仍可逐项处理其他修改。
+        </p>
         <div class="cheer compact-review-heading">
           <div>
             <b>{{ cheerTitle }}</b>
@@ -737,6 +850,7 @@ defineExpose({ desktopState, frontendAction })
             <button
               v-if="isAdopted"
               class="btn small"
+              :disabled="!!partial.bulkLockConflict.value"
               @click="undoAdopt"
             >
               <Icon
@@ -747,6 +861,7 @@ defineExpose({ desktopState, frontendAction })
             <button
               v-else
               class="btn small primary"
+              :disabled="!!partial.bulkLockConflict.value"
               @click="adopt()"
             >
               <Icon
@@ -977,6 +1092,13 @@ defineExpose({ desktopState, frontendAction })
 </template>
 
 <style scoped>
+.lock-warning {
+  margin: 6px 0 0;
+  color: var(--bad);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .artist-mode {
   margin-left: auto;
   color: var(--ok);
@@ -1037,7 +1159,13 @@ defineExpose({ desktopState, frontendAction })
 .request-options {
   display: flex;
   flex-wrap: wrap;
-  column-gap: 20px;
+  gap: 8px 20px;
+  padding-top: 10px;
+}
+
+.request-options .fresh-toggle {
+  margin-top: 0;
+  line-height: 1.5;
 }
 
 .request-options input {
@@ -1047,8 +1175,8 @@ defineExpose({ desktopState, frontendAction })
 .request-summary {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 4px 0;
+  gap: 8px;
+  padding: 6px 0;
   cursor: pointer;
   font-size: 12px;
   color: var(--text2);
@@ -1057,6 +1185,8 @@ defineExpose({ desktopState, frontendAction })
 .request-summary::before {
   content: '›';
   font-size: 18px;
+  line-height: 1;
+  transition: transform var(--dur-base) var(--ease-out);
 }
 
 .request-field[open] > .request-summary::before {

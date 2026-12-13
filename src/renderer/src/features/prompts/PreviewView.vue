@@ -14,6 +14,7 @@ import Mascot from '../../shared/ui/Mascot.vue'
 import BasisPill from './components/BasisPill.vue'
 import EvidenceNote from './components/EvidenceNote.vue'
 import AiModelPicker from '../settings/AiModelPicker.vue'
+import ActiveSkillSummary from '../skills/public/ActiveSkillSummary.vue'
 import type { IconName } from '../../shared/ui/icons'
 import { activeTask, cancelTask } from '../../shared/state/tasks'
 import { usePageShortcuts } from '../../shared/lib/shortcuts'
@@ -237,6 +238,7 @@ usePageShortcuts(() => isActive('preview'), {
     role="tabpanel"
     aria-labelledby="creation-tab-preview"
     class="view preview"
+    :class="{ 'creation-awaiting': running || !result }"
   >
     <section class="pane left with-foot">
       <Teleport
@@ -249,6 +251,7 @@ usePageShortcuts(() => isActive('preview'), {
         >
           <div class="row run-bar">
             <button
+              v-if="result || error || running"
               class="icon-btn"
               aria-label="推测 Skill"
               @click="openSkill"
@@ -320,7 +323,9 @@ usePageShortcuts(() => isActive('preview'), {
           motion="loop"
           :size="280"
         />
-        <p>点击「开始推测」查看当前提示词可能生成的画面。</p>
+        <strong>提前检查画面效果</strong>
+        <p>点击「开始推测」分析人物和构图，只输出文字。</p>
+        <ActiveSkillSummary feature="preview" />
       </div>
       <template v-else>
         <div

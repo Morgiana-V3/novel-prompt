@@ -91,7 +91,7 @@ export function userIds(): string[] {
         recoverPackage(packageRoot(match[1]))
       }
     }
-    return readdirSync(userSkillDir())
+    const ids = readdirSync(userSkillDir())
       .filter(
         (filename) =>
           filename.toLowerCase().endsWith('.md') ||
@@ -99,6 +99,7 @@ export function userIds(): string[] {
       )
       .map((filename) => (filename.endsWith('.md') ? filename.slice(0, -3) : filename))
       .filter(validId)
+    return [...new Set(ids)]
   } catch {
     return []
   }
@@ -134,14 +135,32 @@ export function writeUser(
   resources?: SkillInput['resources'],
   format?: SkillInput['format'],
 ): SkillDoc {
-  if (format === 'directory' || resources?.length || userFile(id).endsWith('SKILL.md')) {
-    const previousFile = join(userSkillDir(), `${id}.md`)
-    writePackage(packageRoot(id), serialize(metadata, body), resources ?? [])
-    if (existsSync(previousFile)) {
+  return writeUserEntry(id, serialize(metadata, body), resources, format)
+}
+
+/** 合并规则时沿用用户文件的原始头信息，避免重写自定义元数据。 */
+export function writeUserEntry(
+  id: string,
+  entry: string,
+  resources?: SkillInput['resources'],
+  format?: SkillInput['format'],
+): SkillDoc {
+  if (!validId(id)) {
+    throw new Error('Skill 标识无效')
+  }
+  const previousFile = userFile(id)
+  const wasPackage = previousFile.endsWith('SKILL.md')
+  if (format === 'directory' || resources?.length || wasPackage) {
+    // 同名旧单文件和现用目录可能共存。仅在本次确实迁移单文件时才清理源文件。
+    if (!wasPackage && existsSync(packageRoot(id))) {
+      throw new Error('同名文件夹已存在，无法安全转换为 Skill 文件夹')
+    }
+    writePackage(packageRoot(id), entry, resources ?? [])
+    if (!wasPackage && existsSync(previousFile)) {
       unlinkSync(previousFile)
     }
   } else {
-    writeFileSync(userFile(id), serialize(metadata, body), 'utf8')
+    writeFileSync(previousFile, entry, 'utf8')
   }
   return userDoc(id)!
 }

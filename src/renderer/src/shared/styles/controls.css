@@ -2,6 +2,7 @@
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   height: 32px;
   padding: 0 14px;
@@ -117,6 +118,7 @@
 }
 
 .icon-btn {
+  flex-shrink: 0;
   width: 32px;
   height: 32px;
   border-radius: 10px;
@@ -270,13 +272,18 @@
     color var(--dur-fast) var(--ease-out);
 }
 
-.chip:hover {
+.chip:hover:not(:disabled) {
   border-color: var(--c, var(--pink-line));
   color: var(--c, var(--text));
 }
 
-.chip:active {
+.chip:active:not(:disabled) {
   transform: scale(var(--press-sm));
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .chip.on {

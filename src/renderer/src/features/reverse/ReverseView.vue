@@ -18,6 +18,7 @@ import Icon from '../../shared/ui/Icon.vue'
 import Mascot from '../../shared/ui/Mascot.vue'
 import ReverseModels from './ReverseModels.vue'
 import ReverseReference from './ReverseReference.vue'
+import { frontendReference, useReverseReference } from './reference'
 import ArtistRecommendations from './ArtistRecommendations.vue'
 import { estimateArtistMix, mixString, rankArtists } from '@shared/reverse/candidates'
 import { COMPARE_MAX, TUNE_MAX_ROUNDS, TUNE_ROUND_SIZE, useStyleMatch } from './use-style-match'
@@ -122,7 +123,7 @@ watch(
   { deep: true },
 )
 const error = ref('')
-const image = ref<File>()
+const { image, imageUrl } = useReverseReference()
 const transferringReference = ref(false)
 async function useStyleReference() {
   const file = image.value
@@ -151,7 +152,6 @@ async function useStyleReference() {
     transferringReference.value = false
   }
 }
-const imageUrl = ref('')
 const picker = ref<HTMLInputElement>()
 const result = ref<ReverseResult>()
 const content = ref('')
@@ -202,36 +202,31 @@ const busy = computed(
     actionBusy.value ||
     ['downloading', 'verifying', 'running'].includes(status.value?.phase ?? ''),
 )
-const recognitionMessage = computed(() => {
-  if (busy.value) {
-    return trialsState.running ? trialsState.progress : status.value?.message || '正在处理…'
+const analysisNotice = computed(() => {
+  switch (settingsState.modelSession.mode) {
+    case 'paused':
+      return 'AI 接管已暂停，请先重连助手或恢复原模型接口。'
+    case 'off':
+      return '开始反推后，参考图会发送至当前识图服务，可能消耗接口额度。'
+    default:
+      return '开始反推后，接管中的助手会收到参考图和本地识别结果。'
   }
-  if (!status.value) {
-    return '正在检查本地模型…'
-  }
-  if (image.value && !selectedReady.value) {
-    return '请先准备所选模型，再点击「开始反推」'
-  }
-  if (result.value) {
-    return `已识别 ${filteredTags.value.length} 个标签 · ${result.value.seconds.toFixed(1)} 秒`
-  }
-  return ''
 })
 /** 识别前 / 识别中，空白区域的标题与提示 */
 const emptyTitle = computed(() => {
   if (running.value) {
     return '正在识别参考图…'
   }
-  return image.value ? '准备好了，开始反推吧' : '放入一张参考图'
+  return image.value ? '参考图已就绪' : '选择一张参考图'
 })
 const emptyHint = computed(() => {
   if (running.value) {
     return status.value?.message || ''
   }
   if (!image.value) {
-    return '拖入、粘贴或点击左侧选择图片'
+    return '点击参考图区选择图片，也可以拖入或粘贴。'
   }
-  return recognitionMessage.value
+  return analysisNotice.value
 })
 const progress = computed(() =>
   status.value?.totalBytes
@@ -254,7 +249,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('paste', paste)
-  URL.revokeObjectURL(imageUrl.value)
 })
 
 function loadDroppedImage(file: File) {
@@ -278,9 +272,7 @@ function select(file?: File) {
     error.value = '请选择不超过 40 MB 的 PNG、JPEG 或 WebP 图片'
     return
   }
-  URL.revokeObjectURL(imageUrl.value)
   image.value = file
-  imageUrl.value = URL.createObjectURL(file)
   stage.value = 'recognition'
   result.value = undefined
   content.value = ''
@@ -586,23 +578,44 @@ function prepareUpdate() {
     throw new Error('请先停止图片识别或画风试画，再重启更新')
   }
 }
+function requireEmptyReverseView() {
+  const current = fullPrompt.value?.desktopState()
+  if (
+    busy.value ||
+    modelsOpen.value ||
+    shellState.tab !== 'reverse' ||
+    image.value ||
+    result.value ||
+    current?.proposal ||
+    current?.draft.base.trim() ||
+    current?.draft.negative.trim() ||
+    current?.draft.characters.length
+  ) {
+    throw new Error('反推页已有内容或界面已变化，未覆盖参考图和草稿')
+  }
+}
+
 async function frontendAction(input: FrontendRequest, context: FrontendContext) {
   prepareUpdate()
-  stage.value = 'recognition'
   if (input.action === 'reverse-load') {
-    if (image.value) {
-      throw new Error('反推页已有参考图，请先由用户保存草稿并更换图片；未覆盖现有内容')
-    }
-    if (!input.image) {
-      throw new Error('请选择图库图片')
-    }
+    requireEmptyReverseView()
     await context.step('载入反推参考图')
-    const bytes = await window.api.naiReadImage(input.image.name)
+    const file = await frontendReference(input)
     context.signal.throwIfAborted()
-    select(new File([new Uint8Array(bytes)], input.image.name, { type: 'image/png' }))
+    requireEmptyReverseView()
+    select(file)
+    if (image.value !== file) {
+      throw new Error(error.value || '未能载入反推参考图')
+    }
     await nextTick()
     await fullPrompt.value?.ready()
-  } else if (input.action === 'reverse-compose') {
+    if (image.value !== file) {
+      throw new Error('参考图已被更换，请重新读取当前页面')
+    }
+    return
+  }
+  stage.value = 'recognition'
+  if (input.action === 'reverse-compose') {
     await context.step('反推画师参考与完整提示词')
     await analyze(context)
   } else {
@@ -742,23 +755,28 @@ async function source(url: string) {
           hidden
           @change="picked"
         />
-        <div class="reverse-panel-head">
-          <span>参考图</span
-          ><span
+        <header class="reverse-panel-head reverse-input-head">
+          <strong>参考图</strong>
+          <span
             v-if="image"
             class="reverse-file"
             :title="image.name"
             >{{ image.name }}</span
           >
-        </div>
-        <button
-          v-if="image"
-          class="btn small"
-          :disabled="busy || transferringReference"
-          @click="useStyleReference"
-        >
-          用作画风参考
-        </button>
+          <button
+            v-if="image"
+            class="btn small reverse-reference-action"
+            :disabled="busy || transferringReference"
+            title="把这张图片作为画风参考带入生图创作"
+            @click="useStyleReference"
+          >
+            <Icon
+              name="palette"
+              :size="14"
+            />
+            {{ transferringReference ? '正在带入…' : '用作画风参考' }}
+          </button>
+        </header>
         <ReverseReference
           :url="imageUrl"
           :file="image"
@@ -782,9 +800,8 @@ async function source(url: string) {
         v-show="stage === 'recognition'"
         class="reverse-adjustments"
       >
-        <div class="reverse-analysis-toolbar">
+        <header class="reverse-analysis-toolbar">
           <strong>图片反推</strong>
-          <span class="reverse-analysis-hint">画师参考 · 完整提示词</span>
           <AiModelPicker
             compact
             :disabled="busy"
@@ -801,36 +818,36 @@ async function source(url: string) {
             v-else
             class="btn small primary"
             :disabled="!image || busy"
+            :title="analysisNotice"
             @click="startAnalysis"
           >
             {{ result || fullPrompt?.hasDraft ? '重新反推' : '开始反推' }}
           </button>
-        </div>
+        </header>
         <section
           class="reverse-settings"
-          aria-label="识别设置"
+          aria-label="本地识别设置"
         >
-          <h3 class="reverse-settings-title">识别设置</h3>
-          <div
-            v-show="stage === 'recognition'"
-            class="reverse-options"
-          >
-            <label
-              v-for="option in [
-                ['wd', '内容 / 角色'],
-                ['k2', 'K2 画师'],
-                ['k3', 'K3 画师 / 评分'],
-                ['pixai', 'PixAI 角色'],
-              ] as const"
-              :key="option[0]"
-            >
-              <input
-                v-model="selection"
-                type="checkbox"
-                :value="option[0]"
-                :disabled="busy || (selection.length === 1 && selection.includes(option[0]))"
-              />{{ option[1] }}
-            </label>
+          <div class="reverse-settings-bar">
+            <h3 class="reverse-settings-title">本地识别</h3>
+            <div class="reverse-options">
+              <label
+                v-for="option in [
+                  ['wd', '内容 / 角色'],
+                  ['k2', 'K2 画师'],
+                  ['k3', 'K3 画师 / 评分'],
+                  ['pixai', 'PixAI 角色'],
+                ] as const"
+                :key="option[0]"
+              >
+                <input
+                  v-model="selection"
+                  type="checkbox"
+                  :value="option[0]"
+                  :disabled="busy || (selection.length === 1 && selection.includes(option[0]))"
+                />{{ option[1] }}
+              </label>
+            </div>
             <button
               class="btn small ghost reverse-model-toggle"
               :disabled="trialsState.running"
@@ -842,10 +859,7 @@ async function source(url: string) {
                 class="model-dot"
                 :class="{ ready: selectedReady }"
               ></span
-              >模型<Icon
-                name="chip"
-                :size="14"
-              />
+              >管理模型
             </button>
           </div>
           <div
@@ -855,14 +869,14 @@ async function source(url: string) {
             <div class="reverse-setup-heading">
               <div>
                 <strong
-                  >还需要 {{ missingModels.length }} 个本地模型 · 待下载
+                  >可选的本地模型 {{ missingModels.length }} 个 · 待下载
                   {{ size(missingBytes) }}</strong
                 >
                 <p>
                   {{
                     image
-                      ? '参考图已保留，模型就绪后点击「开始反推」。'
-                      : '首次使用需下载所选模型，之后可离线识别。'
+                      ? '可直接开始反推。下载后还能提供本地标签和画师候选。'
+                      : '下载后可在本机识别标签和画师候选。完整反推还需 AI 识图。'
                   }}
                 </p>
               </div>
@@ -926,8 +940,8 @@ async function source(url: string) {
             :size="100"
           />
           <strong>{{ emptyTitle }}</strong>
-          <p>{{ image ? '一次反推画师参考、主提示词、负面词与角色位置' : emptyHint }}</p>
-          <span v-if="image">完整提示词由当前 AI 识图生成</span>
+          <p>{{ emptyHint }}</p>
+          <span v-if="image">生成主提示词、负面词和角色位置，画师推荐可自行选择。</span>
         </div>
         <section
           v-if="running || result"
@@ -1120,18 +1134,35 @@ async function source(url: string) {
 .reverse-analysis-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 8px;
+  margin-inline: -14px calc(var(--scrollbar-size) - 14px);
+  padding: 10px calc(14px - var(--scrollbar-size)) 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+@media (width > 1000px) {
+  .reverse-adjustments {
+    scroll-padding-top: 58px;
+  }
+
+  .reverse-analysis-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+}
+
+.reverse-analysis-toolbar strong,
+.reverse-input-head strong {
+  flex-shrink: 0;
   font-size: 14px;
+  font-weight: 600;
 }
 
-.reverse-analysis-toolbar .btn {
-  margin-left: auto;
-}
-
-.reverse-analysis-hint {
-  color: var(--muted);
-  font-size: 12px;
+.reverse-analysis-toolbar strong {
+  margin-right: auto;
 }
 
 .reverse-candidates {
@@ -1144,12 +1175,28 @@ async function source(url: string) {
   gap: 10px;
 }
 
+.reverse-settings-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px 16px;
+  align-items: center;
+}
+
 .reverse-settings-title {
-  margin: 0;
-  padding-top: 8px;
   color: var(--text2);
   font-size: 12px;
-  font-weight: normal;
+  font-weight: 600;
+}
+
+@container reverse-analysis (width < 610px) {
+  .reverse-settings-bar {
+    grid-template-columns: 1fr auto;
+  }
+
+  .reverse-options {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
 }
 
 .reverse-local-content {
@@ -1204,8 +1251,14 @@ async function source(url: string) {
 
 .reverse-options label {
   display: flex;
-  gap: 5px;
   align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  white-space: nowrap;
+}
+
+.reverse-options label:has(input:enabled) {
+  cursor: pointer;
 }
 
 .reverse-threshold {
@@ -1355,6 +1408,7 @@ progress {
 }
 
 .reverse-adjustments {
+  container: reverse-analysis / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1365,9 +1419,9 @@ progress {
 
   /* 始终预留滚动条槽，右内边距减去槽宽，滚动条出现与否左右视觉一致、内容不挤动 */
   scrollbar-gutter: stable;
-  padding: 14px calc(14px - var(--scrollbar-size)) 14px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  padding: 0 calc(14px - var(--scrollbar-size)) 14px 14px;
+  border: 1px solid var(--line2);
+  border-radius: 12px;
 }
 
 .reverse-adjustments > * {
@@ -1380,7 +1434,7 @@ progress {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 8px;
   padding: 28px 16px;
   color: var(--text2);
   text-align: center;
@@ -1389,6 +1443,7 @@ progress {
 }
 
 .reverse-recognition-empty strong {
+  margin-top: 6px;
   color: var(--text);
   font-size: 15px;
 }
@@ -1585,6 +1640,7 @@ progress {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  border-radius: 12px;
 }
 
 .reverse-input :deep(.reverse-drop) {
@@ -1609,19 +1665,33 @@ progress {
   flex-shrink: 0;
 }
 
+.reverse-panel-head.reverse-input-head {
+  gap: 10px;
+  padding: 10px 14px;
+  min-height: 47px;
+}
+
+.reverse-reference-action {
+  flex: none;
+}
+
 .reverse-file,
 .reverse-meta {
-  margin-left: auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
 }
 
+.reverse-meta {
+  margin-left: auto;
+}
+
 .reverse-file {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 65%;
 }
 
 .reverse-panel-head .icon-btn:first-of-type {

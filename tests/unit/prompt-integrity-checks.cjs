@@ -61,6 +61,132 @@ const pair = '0.7::artist:wool bl::, 0.8::artist:saeki shun::'
 const mix =
   '1.2::artist:bindonkan ::, 0.95::artist:shigatsu shizuki ::, 0.9::artist:anderson m0311 ::'
 const draft = (base, negative = '', characters = []) => ({ base, negative, characters })
+const {
+  addFragmentLock,
+  fragmentConflicts,
+  fragmentStart,
+  requireFragments,
+} = require('../../src/shared/prompts/fragment-locks.ts')
+const { diffSkillFile } = require('../../src/main/modules/skills/diff.ts')
+const {
+  mergeSkillFile,
+  selectedSkillHunks,
+  skillMergeSegments,
+} = require('../../src/shared/skills/merge.ts')
+
+// 原文契约覆盖整词、重复词、子串、相对次序、同名角色及其位置。这里只检查纯函数。
+{
+  const original = draft('hat, 1.2::brown hair, long hair ::, hat, 夜景', 'text, logo', [
+    { id: 'A', prompt: 'woman, red dress', negative: 'blue dress', position: 'B2' },
+    { id: 'B', prompt: 'man, blue coat', negative: 'hat', position: 'D2' },
+  ])
+  const range = '1.2::brown hair, long hair ::'
+  const selections = [
+    { field: 'base', text: '夜景' },
+    { field: 'base', text: 'hat', start: 0 },
+    { field: 'base', text: range },
+    { field: 'character', character: 1, text: 'red dress' },
+    { field: 'characterNegative', character: 1, text: 'blue dress' },
+    { field: 'negative', text: 'logo' },
+    { field: 'position', character: 2, text: 'D2' },
+  ]
+  const locks = selections.reduce((all, item) => addFragmentLock(original, all, item), [])
+  const check = (patch) => fragmentConflicts(locks, { ...original, ...patch }, original)
+  assert.deepEqual(check({ base: 'rain, ' + original.base }), [])
+  assert.deepEqual(check({ negative: 'lettering, logo' }), [])
+  assert.equal(fragmentStart(original, locks[0]), 0)
+  assert.throws(() => addFragmentLock(original, [], { field: 'base', text: 'hat' }), /多次/)
+  assert.throws(() => addFragmentLock(original, locks, selections[0]), /已锁定/)
+  assert.throws(() => addFragmentLock(original, [], { field: 'character', text: 'woman' }))
+  assert.throws(() => requireFragments(locks, draft('')), /锁定/)
+  for (const base of [
+    original.base.replace('hat', 'sun hat'),
+    original.base.replace('hat', 'hatband'),
+    original.base.replace('hat, ', ''),
+    original.base.replace('1.2', '1.1'),
+    original.base.replace(' ::', '::'),
+    '夜景, hat, ' + range + ', hat',
+    original.base + ', hat',
+  ]) {
+    assert.ok(check({ base }).length, base)
+  }
+  assert.ok(check({ negative: 'logo2' }).length)
+  assert.ok(check({ characters: original.characters.slice().reverse() }).length)
+  for (const [index, patch] of [
+    [0, { negative: '' }],
+    [0, { id: 'C' }],
+    [0, { prompt: 'woman, blue dress' }],
+    [1, { position: 'C3' }],
+  ]) {
+    const characters = structuredClone(original.characters)
+    Object.assign(characters[index], patch)
+    assert.ok(check({ characters }).length)
+  }
+  const middle = addFragmentLock(original, [], { field: 'character', character: 1, text: 'red' })
+  assert.doesNotThrow(() =>
+    requireFragments(middle, { ...original, characters: [{ id: 'A', prompt: 'woman, red coat' }] }),
+  )
+}
+{
+  const bundled = readFileSync(
+    join(__dirname, '../../resources/skills/builtin/nai-prompt/SKILL.md'),
+    'utf8',
+  ).replace(/\r\n/g, '\n')
+  const content = bundled.split('\n')
+  const personal = [...content]
+  personal[5] = '我的构图规则'
+  personal[6] = '我的服装规则'
+  personal.splice(37, 1)
+  personal.push('保留我的自定义说明')
+  const file = diffSkillFile(0, 'SKILL.md', personal.join('\r\n'), bundled)
+  const comparison = { files: [file] }
+  assert.equal(mergeSkillFile(file, new Set()), personal.join('\n'))
+  const ids = file.hunks.map((hunk) => hunk.id)
+  assert.equal(mergeSkillFile(file, selectedSkillHunks(comparison, ids)), bundled)
+  const one = mergeSkillFile(file, new Set([ids[0]]))
+  assert.ok(
+    !one.includes('我的构图规则') &&
+      one.includes('我的服装规则') &&
+      one.endsWith('保留我的自定义说明'),
+  )
+  assert.throws(() => selectedSkillHunks(comparison, [ids[0], ids[0]]), /编号/)
+  assert.throws(() => selectedSkillHunks(comparison, ['not-a-hunk']), /编号/)
+  assert.deepEqual(diffSkillFile(0, 'SKILL.md', bundled, bundled).hunks, [])
+  const paragraphs = diffSkillFile(0, 'SKILL.md', '原文\n保留', '原文\n## 新增\n\n甲\n\n乙\n\n保留')
+  assert.equal(paragraphs.hunks.length, 2)
+  assert.equal(
+    mergeSkillFile(paragraphs, new Set([paragraphs.hunks[0].id])),
+    '原文\n## 新增\n\n甲\n\n保留',
+  )
+  const removals = diffSkillFile(0, 'SKILL.md', '个人一\n原文\n个人二\n保留\n个人三', '原文\n保留')
+  const removeIds = new Set(removals.hunks.map((hunk) => hunk.id))
+  assert.equal(skillMergeSegments(removals, removeIds).filter((item) => item.removed).length, 3)
+  assert.equal(mergeSkillFile(removals, removeIds), '原文\n保留')
+  const firstLine = content.findIndex((text) => text === '## 组图、人物动作与景别')
+  const lastLine = content.findIndex((text, index) => index > firstLine && /^## /u.test(text))
+  assert.ok(firstLine > 0 && lastLine > firstLine)
+  const prior = [...content.slice(0, firstLine), ...content.slice(lastLine)].join('\n')
+  const rules = diffSkillFile(0, 'SKILL.md', prior, bundled)
+  const idsByRule = rules.hunks.map((hunk) => hunk.id)
+  assert.ok(idsByRule.length > 2)
+  assert.equal(mergeSkillFile(rules, new Set(idsByRule)), bundled)
+  assert.equal(mergeSkillFile(rules, new Set()), prior)
+  const pick = mergeSkillFile(rules, new Set([idsByRule[1], idsByRule.at(-1)]))
+  assert.equal(pick.split(content[firstLine]).length, 2)
+  assert.ok(pick.includes(content[rules.hunks[1].builtin]))
+  assert.ok(!pick.includes(content[rules.hunks[0].builtin]))
+  const reference = diffSkillFile(
+    1,
+    'references/examples.md',
+    undefined,
+    content.slice(0, 15).join('\n'),
+  )
+  assert.equal(mergeSkillFile(reference, new Set()), '')
+  assert.equal(
+    mergeSkillFile(reference, new Set([reference.hunks[0].id])),
+    content.slice(0, 15).join('\n'),
+  )
+}
 const flower =
   'She has long dark brown hair that falls past her shoulders with a red flower ornament pinned high on one side of her head.'
 const white = flower.replace('red flower', 'white flower')

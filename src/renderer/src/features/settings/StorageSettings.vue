@@ -163,6 +163,10 @@ const open = () => run(() => window.api.storageOpen())
   background: var(--bg);
 }
 
+.storage-plan > .btn {
+  justify-self: start;
+}
+
 .storage-location span {
   color: var(--muted);
   font-size: 12px;

@@ -56,6 +56,7 @@ optimize_prompt / preview_prompt 使用应用当前 AI，未接管时会消耗�
 - fidelity：必须逐字保留却被改写的画面文字（Text: 块），不为空时把原文恢复后再交付。
 - verdict 为 converged 时提示词按原稿保留，先看 warnings 与 stabilized 是否有被撤回的修改，不反复请求优化。
 - optimize_prompt、ui_run_creation_ai 和 ui_propose_creation_edit 默认保护画师串。按描述生成时，将要保留的画师串单独列为「画师串」加冒号和原文，protected_artists 列出优化保留的画师与疑似名字。只有用户明确要改画师时才可传 allow_artist_changes: true，仅对当次请求生效。不能用它绕过权重语法检查。
+- 当前创作标签手动锁定的原文见 desktop.creationAi.fragmentLocks，按字段、角色、出现次数、边界和相对顺序逐字保留。前台用 ui_configure_creation_ai 追加 lock_fragments。仅用户明确要求解锁时才可指定 unlock_fragments。片段锁独立于画师授权。
 - invalid 列出需核对的未收录词与别名，保留的画师串不在其中。空列表不能证明全部有效或语义完整。
 
 ## 生图（用户明确要求时）

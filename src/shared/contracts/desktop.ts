@@ -3,6 +3,7 @@ import type { Img2ImgBase, NaiGenParams, NaiVersion } from '../generation/types'
 import type { ReverseResult } from '../reverse/types'
 import type { NaiImage } from '../images/types'
 import type { AiChange, AiOptimizeResult, InpaintDraft } from '../prompts/types'
+import type { FragmentLock, FragmentSelection } from '../prompts/fragment-locks'
 import type { WorkspaceConfigPatch } from '../workspace/config'
 import type { PageAgentActivity, PageExternalReply } from '../workspace/model'
 import type { PageExecutionObservation } from '../workspace/events'
@@ -23,7 +24,30 @@ export const APP_TABS = [
   'settings',
 ] as const
 export type AppTab = (typeof APP_TABS)[number]
+export const SETTINGS_SECTIONS = [
+  'tags',
+  'nai',
+  'ai',
+  'skills',
+  'agent',
+  'statistics',
+  'other',
+  'guide',
+] as const
+export const GUIDE_TOPICS = [
+  'tags',
+  'prompts',
+  'canvas',
+  'positions',
+  'images',
+  'inpaint',
+  'skills',
+  'agent',
+  'settings',
+] as const
+export type GuideTopicId = (typeof GUIDE_TOPICS)[number]
 export type FrontendAction =
+  | 'skill-compare'
   | 'reverse-load'
   | 'reverse-compose'
   | 'reverse-propose'
@@ -65,6 +89,12 @@ export interface FrontendRequest {
   confirm?: boolean
   source?: 'blank' | 'current' | 'image'
   image?: NaiImage
+  /** 已在主进程检查的临时反推图片。仅在当前前台动作中传递，不写入图库。 */
+  localReference?: {
+    name: string
+    bytes: Uint8Array
+    type: 'image/png' | 'image/jpeg' | 'image/webp'
+  }
   pane?: 'canvas' | 'prompt' | 'changes' | 'images' | 'suggestions' | 'history'
   version_id?: string
   compare_version_id?: string
@@ -93,6 +123,14 @@ export interface FrontendRequest {
   agent_session?: string
   fresh?: boolean
   allow_artist_changes?: boolean
+  lock_fragments?: FragmentSelection[]
+  unlock_fragments?: number[]
+  compare_action?: 'open' | 'select' | 'preview' | 'save' | 'cancel'
+  skill_id?: string
+  builtin_id?: string
+  compare_revision?: string
+  preview_hunk_id?: string
+  hunk_ids?: string[]
   artist_source?: ReverseArtistSource
   change_ids?: string[]
   creation_proposal?: { draft: InpaintDraft; summary: string; changes: AiChange[] }
@@ -142,6 +180,31 @@ export interface DesktopState {
   tab: AppTab
   /** 生图创作当前分页（词条检查 / 智能优化 / 画面推测 / 图片预览）；旧页签 compare、ai、preview、generate 会导航到这里 */
   creationPanel?: AppTab
+  settingsPage?: {
+    section: (typeof SETTINGS_SECTIONS)[number]
+    guideTopic?: GuideTopicId
+  }
+  skillComparison?: {
+    personalId: string
+    builtinId: string
+    revision: string
+    selectedIds: string[]
+    preview: boolean
+    previewHunkId: string | null
+    busy: boolean
+    agentOwned: boolean
+    error?: string
+    sources: { id: string; name: string }[]
+    hunks: {
+      id: string
+      path: string
+      section: string
+      personalLine: number
+      builtinLine: number
+      personalCount: number
+      builtinCount: number
+    }[]
+  }
   creationConfig?: { params: NaiGenParams; img2img: Img2ImgBase | null }
   creationAi?: {
     source: 'internal' | 'external'
@@ -150,6 +213,8 @@ export interface DesktopState {
     resultInstruction?: string
     fresh: boolean
     allowArtistChanges: boolean
+    fragmentLocks: FragmentLock[]
+    fragmentIssues: { index: number; label: string; reason: string }[]
     running: boolean
     error: string
     result: AiOptimizeResult | null

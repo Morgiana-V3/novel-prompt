@@ -44,6 +44,7 @@ import {
 
 /** 会写进本地存储的部分 */
 interface TabContent {
+  fragmentLocks: typeof promptState.fragmentLocks
   modelVersion?: NaiVersion
   prompt: string
   negative: string
@@ -181,6 +182,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 function blankContent(): TabContent {
   return {
+    fragmentLocks: [],
     modelVersion: settingsState.settings?.naiVersion ?? 'v5',
     prompt: '',
     negative: '',
@@ -198,6 +200,7 @@ function blankSession(): TabSession {
 function capture(): { content: TabContent; session: TabSession } {
   return {
     content: clone({
+      fragmentLocks: promptState.fragmentLocks,
       modelVersion:
         shellState.tab === 'creation'
           ? (settingsState.settings?.naiVersion ?? 'v5')
@@ -223,6 +226,7 @@ function capture(): { content: TabContent; session: TabSession } {
 
 function restore(content: TabContent, session: TabSession): void {
   restorePromptSession({
+    fragmentLocks: content.fragmentLocks,
     prompt: content.prompt,
     negative: content.negative,
     characters: content.characters,
@@ -246,6 +250,7 @@ function restore(content: TabContent, session: TabSession): void {
 
 const hasContent = (content: TabContent) =>
   !!(
+    content.fragmentLocks?.length ||
     content.preciseReferences?.length ||
     content.vibeReferences?.length ||
     content.img2img ||
@@ -601,6 +606,7 @@ export function tabSummaries(): { id: string; title: string; active: boolean; em
       !hasContent(
         tab.content ?? {
           ...blankContent(),
+          fragmentLocks: promptState.fragmentLocks,
           preciseReferences: referenceDraft.images,
           vibeReferences: referenceDraft.vibes,
           img2img: referenceDraft.img2img,

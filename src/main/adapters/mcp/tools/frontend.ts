@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import { modelAvailable } from '../../../modules/prompts/agent-model'
 import { MAX_REFERENCES, REFERENCE_MODES } from '../../../../shared/generation/references'
 import type {
@@ -6,8 +7,14 @@ import type {
   FrontendRequest,
 } from '../../../../shared/contracts/desktop'
 import type { InpaintDraft } from '../../../../shared/prompts/types'
+import {
+  LOCK_FIELDS,
+  MAX_FRAGMENT_LOCKS,
+  requireFragments,
+} from '../../../../shared/prompts/fragment-locks'
 import { WORKSPACE_CONFIG_SCHEMA } from '../../../../shared/workspace/config'
 import { imageInfo } from '../../../modules/images/library'
+import { inspectReferenceType } from '../../../modules/images/import'
 import { reviewCreationSource, reviewReverseDraft } from '../../../modules/prompts/prompt-integrity'
 import { getSettings } from '../../../modules/settings/service'
 import { requireAgent } from '../../../modules/workspace/agent-sessions'
@@ -18,6 +25,7 @@ import { runFrontend } from '../../desktop/frontend-operations'
 import { EXTERNAL_RESPONSE_SCHEMA } from './external-workspace'
 import type { McpTool } from '../types'
 import { CHARACTERS_SCHEMA } from '../tool-input'
+import { readImageFile } from '../file-access'
 
 const ID = { type: 'string', description: '当前已打开工作台的 id；先用 ui_open_workspace 打开' }
 const TOKEN = {
@@ -73,7 +81,8 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
     gate?: () => string | null,
   ): McpTool {
     const guarded = !['open', 'create'].includes(action)
-    const creation = action.startsWith('creation-') || action.startsWith('reverse-')
+    const creation =
+      action.startsWith('creation-') || action.startsWith('reverse-') || action === 'skill-compare'
     return {
       name,
       title: `前台 · ${label}`,
@@ -143,7 +152,9 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
         if (action === 'agent' || action === 'reply' || action === 'external-cancel') {
           requireAgent()
         }
-        const request = { ...argumentsRecord, action, label } as unknown as FrontendRequest
+        const { path: localPath, ...frontendArgs } = argumentsRecord
+        const request = { ...frontendArgs, action, label } as unknown as FrontendRequest
+        delete request.localReference
         request.agent_session = requireAgent().sessionId
         if (action === 'reverse-propose' && request.reverse_proposal) {
           request.protectedArtists = reviewReverseDraft(request.reverse_proposal.draft)
@@ -154,6 +165,9 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
             throw new Error('创作稿已变化，请读取最新界面后再提交建议')
           }
           const { base, negative, characters } = snapshot.draft
+          const locks = snapshot.creationAi?.fragmentLocks ?? []
+          requireFragments(locks, snapshot.draft)
+          requireFragments(locks, request.creation_proposal.draft, snapshot.draft)
           const empty =
             !base.trim() &&
             !negative.trim() &&
@@ -173,7 +187,12 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
           }
           request.protectedArtists = unlocked ? [] : source.names
         }
-        if (
+        if (action === 'reverse-load' && typeof localPath === 'string') {
+          const bytes = readImageFile(localPath, 'any')
+          const type = await inspectReferenceType(bytes)
+          signal?.throwIfAborted()
+          request.localReference = { name: basename(localPath), bytes, type }
+        } else if (
           (action === 'create' &&
             argumentsRecord.source === 'image' &&
             request.form_action !== 'cancel') ||
@@ -290,11 +309,25 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       'ui_load_reverse_image',
       '载入反推参考图',
       'reverse-load',
-      '将图库图片载入空的图片反推页；已有参考图或草稿时拒绝覆盖。',
-      { image_name: { type: 'string' } },
-      ['image_name'],
+      '将图库图片或本机 PNG、JPEG、WebP 文件载入空反推页。image_name 与 path 二选一。已有参考图或草稿时拒绝覆盖。仅载入，不入库、不调用 AI。',
+      {
+        image_name: { type: 'string', minLength: 1, description: '图库图片名' },
+        path: {
+          type: 'string',
+          minLength: 1,
+          description: '本机静态图片的绝对路径，最多 40 MB、2400 万像素',
+        },
+      },
+      [],
       (input) => {
-        nonempty(input.image_name, '图库图片名')
+        if ((input.image_name === undefined) === (input.path === undefined)) {
+          throw new Error('请在 image_name 和 path 中选择一个图片来源')
+        }
+        if (input.path !== undefined) {
+          nonempty(input.path, '本机图片路径')
+        } else {
+          nonempty(input.image_name, '图库图片名')
+        }
       },
     ),
     tool(
@@ -421,15 +454,110 @@ export function frontendTools(desktop: DesktopBridge): McpTool[] {
       },
     ),
     tool(
+      'ui_compare_skill',
+      '对照与合并 Skill',
+      'skill-compare',
+      '在设置里对照个人 Skill 与内置版或随包模板。每步都传相同的 skill_id 和最新 expected_token，除 open 外还要传当前 compare_revision。open 后读 desktop.skillComparison 和 get_skill 核对原文。select 用 hunk_ids 指定全部勾选项。preview 预览合并全文。仅在用户授权后用同一连接和相同的 hunk_ids 执行 save。cancel 放弃选择。启用状态和优先级不变。',
+      {
+        compare_action: { type: 'string', enum: ['open', 'select', 'preview', 'save', 'cancel'] },
+        skill_id: {
+          type: 'string',
+          description: '每步必填，使用 list_skills 中同一份个人 Skill 的 id',
+        },
+        builtin_id: {
+          type: 'string',
+          description:
+            'open 可指定 builtin:prompt、builtin:inpaint、builtin:preview 或 template:nai-manga-prompt-design',
+        },
+        compare_revision: {
+          type: 'string',
+          description: '除 open 外必填，取自当前 desktop.skillComparison.revision',
+        },
+        preview_hunk_id: {
+          type: 'string',
+          description: 'preview 可指定一处已勾选的差异，跳转到对应文件和段落，不更改选择。',
+        },
+        hunk_ids: { type: 'array', uniqueItems: true, items: { type: 'string' } },
+      },
+      ['compare_action', 'skill_id'],
+      (args) => {
+        nonempty(args.skill_id, '个人 Skill id')
+        if (args.compare_action !== 'open') {
+          nonempty(args.compare_revision, '最新对照版本')
+        }
+        if (args.preview_hunk_id !== undefined) {
+          if (args.compare_action !== 'preview') {
+            throw new Error('仅 preview 可指定要定位的差异')
+          }
+          nonempty(args.preview_hunk_id, '已选差异编号')
+        }
+        if (args.compare_action === 'select' || args.compare_action === 'save') {
+          if (
+            !Array.isArray(args.hunk_ids) ||
+            (args.compare_action === 'save' && !args.hunk_ids.length)
+          ) {
+            throw new Error('请明确提供要采用的差异编号')
+          }
+        } else if (args.hunk_ids !== undefined) {
+          throw new Error('仅 select 和 save 接受差异编号')
+        }
+        if (args.compare_action !== 'open' && args.builtin_id !== undefined) {
+          throw new Error('仅 open 可指定对照来源')
+        }
+      },
+    ),
+    tool(
       'ui_configure_creation_ai',
       '填写智能优化要求',
       'creation-ai-config',
-      '在生图创作的当前标签填写智能优化要求。instruction 可为空；fresh=true 表示按描述重新生成。只填写，不调用 AI。',
-      { instruction: { type: 'string', maxLength: 6000 }, fresh: { type: 'boolean' } },
+      '设置当前标签的智能优化要求或手动片段锁，不调用 AI。lock_fragments 追加当前稿原文，角色编号从 1 开始，重复时用 start 指定 UTF-16 起点。仅用户明确要求时用 unlock_fragments 指定最新 desktop.creationAi.fragmentLocks 的零基下标解锁。fresh=true 需先解锁。画师授权与片段锁互相独立。',
+      {
+        instruction: { type: 'string', maxLength: 6000 },
+        fresh: { type: 'boolean' },
+        lock_fragments: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_FRAGMENT_LOCKS,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['field', 'text'],
+            properties: {
+              field: { type: 'string', enum: LOCK_FIELDS },
+              character: { type: 'integer', minimum: 1 },
+              text: { type: 'string', minLength: 1 },
+              start: { type: 'integer', minimum: 0 },
+            },
+          },
+        },
+        unlock_fragments: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_FRAGMENT_LOCKS,
+          uniqueItems: true,
+          items: { type: 'integer', minimum: 0 },
+        },
+      },
       [],
       (args) => {
-        if (args.instruction === undefined && args.fresh === undefined) {
-          throw new Error('请提供 instruction 或 fresh')
+        if (
+          args.instruction === undefined &&
+          args.fresh === undefined &&
+          !args.lock_fragments &&
+          !args.unlock_fragments
+        ) {
+          throw new Error('请填写修改要求或指定要调整的片段')
+        }
+        for (const values of [args.lock_fragments, args.unlock_fragments]) {
+          if (
+            values !== undefined &&
+            (!Array.isArray(values) || !values.length || values.length > MAX_FRAGMENT_LOCKS)
+          ) {
+            throw new Error('片段列表无效')
+          }
+        }
+        if (args.fresh && (args.lock_fragments || args.unlock_fragments)) {
+          throw new Error('按描述重新生成前，请单独核对并解锁片段')
         }
       },
     ),

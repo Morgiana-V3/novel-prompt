@@ -1,6 +1,6 @@
 {
   "name": "novel-prompt",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "NovelAI 提示词创作 / 生图与图片精修桌面工具",
   "main": "./out/main/index.js",
   "author": "holyxie",
@@ -41,6 +41,7 @@
     "dist": "electron-vite build && electron-builder --win --x64 --publish never",
     "dist:mac": "electron-vite build && electron-builder --mac --arm64 --publish never",
     "check:quick": "node scripts/check.mjs quick",
+    "check:release": "node scripts/check-release.mjs",
     "check:full": "node scripts/check.mjs full",
     "format:check": "prettier --check \"src/**/*.{ts,cts,vue,css,less,cjs}\" \"scripts/*.{mjs,cjs}\" \"tests/**/*.{mjs,cjs}\" \"*.config.{ts,mjs}\"",
     "format:fix": "prettier --write \"src/**/*.{ts,cts,vue,css,less,cjs}\" \"scripts/*.{mjs,cjs}\" \"tests/**/*.{mjs,cjs}\" \"*.config.{ts,mjs}\"",
@@ -156,6 +157,8 @@
     "vue": "^3.5.44"
   },
   "devDependencies": {
+    "@electron/asar": "^3.4.1",
+    "@noble/hashes": "^2.4.0",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.5",
     "@types/pngjs": "^6.0.5",
@@ -166,10 +169,12 @@
     "eslint": "^10.13.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-vue": "^10.12.0",
+    "js-yaml": "^4.3.2",
     "less": "^4.9.1",
     "postcss-html": "^2.0.0",
     "postcss-less": "^6.0.0",
     "prettier": "^3.9.10",
+    "semver": "^7.8.5",
     "stylelint": "^17.16.0",
     "stylelint-config-standard": "^40.0.0",
     "typescript": "^5.9.3",

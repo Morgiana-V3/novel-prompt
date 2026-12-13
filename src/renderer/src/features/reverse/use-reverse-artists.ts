@@ -1,14 +1,16 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import type { ReverseArtistSource } from '@shared/contracts/desktop'
 import { recordedArtistMix } from '@shared/reverse/artist-source'
 import { readPngPrompt } from '../prompts/public/import-export'
 
-export function useReverseArtists(props: { file?: File; artistStyle: string }) {
+export function useReverseArtists(
+  props: { file?: File; artistStyle: string },
+  choice: Ref<ReverseArtistSource | undefined>,
+  conflict: Ref<string>,
+) {
   const recorded = ref('')
   const warning = ref('')
-  const choice = ref<ReverseArtistSource>('none')
   const inspecting = ref(false)
-  const conflict = ref('')
   let ready = Promise.resolve()
   // 元数据只在本地用于选择带入内容，不进入视觉模型，避免用提示词代替看图。
   watch(
@@ -20,8 +22,6 @@ export function useReverseArtists(props: { file?: File; artistStyle: string }) {
       })
       recorded.value = ''
       warning.value = ''
-      choice.value = 'none'
-      conflict.value = ''
       inspecting.value = false
       ready = Promise.resolve()
       if (!file || (!/\.png$/i.test(file.name) && file.type !== 'image/png')) {
@@ -41,7 +41,7 @@ export function useReverseArtists(props: { file?: File; artistStyle: string }) {
           const mix = recordedArtistMix(record.base, analysis)
           recorded.value = mix.recorded
           warning.value = mix.warning
-          if (mix.automatic && record.request && !conflict.value) {
+          if (mix.automatic && record.request && !conflict.value && choice.value === undefined) {
             choice.value = 'recorded'
           }
         } catch {
@@ -64,9 +64,15 @@ export function useReverseArtists(props: { file?: File; artistStyle: string }) {
       choice.value = 'none'
     }
   }
-  const source = computed<ReverseArtistSource>(() =>
-    choice.value === 'recommended' && !props.artistStyle ? 'none' : choice.value,
-  )
+  const source = computed<ReverseArtistSource>(() => {
+    if (choice.value === 'recorded' && !recorded.value) {
+      return 'none'
+    }
+    if (choice.value === 'recommended' && !props.artistStyle) {
+      return 'none'
+    }
+    return choice.value ?? 'none'
+  })
   const artist = computed(() => {
     if (source.value === 'recorded') {
       return recorded.value

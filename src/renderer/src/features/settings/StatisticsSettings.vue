@@ -195,20 +195,20 @@ const features = computed(() => {
       {{ error }}
     </p>
     <div class="statistics-counters">
-      <div>
+      <div class="tile">
         <span>累计 Token</span><strong>{{ n(totals.total) }}</strong
         ><small>输入 {{ n(totals.input) }} · 输出 {{ n(totals.output) }}</small>
       </div>
-      <div>
+      <div class="tile">
         <span>NovelAI 积分扣减</span
         ><strong>{{ totals.anlasMeasured ? n(totals.anlasSpent) : '—' }}</strong
         ><small>Anlas · 生图前后余额核对</small>
       </div>
-      <div>
+      <div class="tile">
         <span>生成图片</span><strong>{{ n(totals.images) }}</strong
         ><small>含重绘与批次已完成图片</small>
       </div>
-      <div>
+      <div class="tile">
         <span>功能任务</span><strong>{{ n(totals.runs) }}</strong
         ><small
           >完成 {{ n(totals.completed) }} · 失败 {{ n(totals.failed) }} · 取消
@@ -217,16 +217,16 @@ const features = computed(() => {
       </div>
     </div>
     <p class="statistics-note">
-      缓存命中 {{ totals.cacheReported ? n(totals.cached) : '—' }} Token，已含在输入用量中。 Anlas
-      已核对 {{ n(totals.anlasMeasured) }} 张，{{ n(totals.anlasUnknown) }}
-      张未能核对；积分开始记录前的图片不补算。余额差可能受官网同时使用或充值影响。
+      输入用量已包含缓存命中的 {{ totals.cacheReported ? n(totals.cached) : '—' }} Token。已核对
+      {{ n(totals.anlasMeasured) }} 张图片的积分变化，另有 {{ n(totals.anlasUnknown) }}
+      张未核对。早于积分记录的图片不补算，同时使用官网或充值会影响余额差。
     </p>
     <p
       v-if="totals.requests > totals.reported"
       class="statistics-note"
     >
-      {{ n(totals.requests - totals.reported) }} /
-      {{ n(totals.requests) }} 次接口请求未完整返回用量；已知用量仍计入，未知部分不估算。
+      {{ n(totals.requests) }} 次接口请求中，有 {{ n(totals.requests - totals.reported) }}
+      次未完整返回用量。统计仅计入已知部分。
     </p>
     <section class="statistics-section">
       <div class="statistics-toolbar">
@@ -371,10 +371,11 @@ const features = computed(() => {
 </template>
 <style scoped>
 .statistics-settings {
+  container: usage-statistics / inline-size;
   display: grid;
-  gap: 22px;
-  padding: 24px;
-  max-width: 1120px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
 }
 
 .statistics-header,
@@ -392,14 +393,10 @@ const features = computed(() => {
   margin: 0;
 }
 
-.statistics-header h2 {
-  font-size: 20px;
-}
-
 .statistics-header p,
 .statistics-note,
 .statistics-axis {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text2);
 }
 
@@ -410,15 +407,14 @@ const features = computed(() => {
 .statistics-counters {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+  gap: 8px;
 }
 
 .statistics-counters > div {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 0;
-  border-bottom: 2px solid var(--line);
+  gap: 4px;
+  min-width: 0;
 }
 
 .statistics-counters span {
@@ -427,20 +423,24 @@ const features = computed(() => {
 }
 
 .statistics-counters strong {
-  font-size: 27px;
+  font-size: 20px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .statistics-counters small {
   color: var(--text2);
-  font-size: 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .statistics-section {
   display: grid;
   gap: 14px;
   min-width: 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
 }
 
 .statistics-section h3 {
@@ -456,6 +456,7 @@ const features = computed(() => {
 }
 
 .statistics-chart button {
+  position: relative;
   display: flex;
   align-items: flex-end;
   flex: 1;
@@ -463,6 +464,18 @@ const features = computed(() => {
   padding: 0;
   height: 100%;
   background: var(--panel);
+}
+
+.statistics-chart button[aria-pressed='true'] {
+  background: var(--pink-soft);
+}
+
+.statistics-chart button[aria-pressed='true']::after {
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 2px;
+  background: var(--pink-deep);
+  content: '';
 }
 
 .statistics-chart i {
@@ -549,6 +562,10 @@ const features = computed(() => {
   line-height: 1.7;
 }
 
+.statistics-note + .statistics-note {
+  margin-top: -10px;
+}
+
 .statistics-error {
   color: var(--bad);
   font-size: 12px;
@@ -568,9 +585,19 @@ const features = computed(() => {
   color: var(--text2);
 }
 
-@media (width < 1200px) {
+@container usage-statistics (width < 720px) {
   .statistics-counters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .statistics-chart:has(> button:nth-child(31)) {
+    gap: 1px;
+  }
+}
+
+@container usage-statistics (width < 360px) {
+  .statistics-counters {
+    grid-template-columns: 1fr;
   }
 }
 </style>

@@ -85,7 +85,8 @@ export function reviewKey(req: AiOptimizeRequest, texts: PromptTexts, context: s
   return createHash('sha256')
     .update(
       JSON.stringify([
-        'prompt-review-v2',
+        'prompt-review-v3',
+        req.fragmentLocks ?? [],
         req.allowArtistChanges === true,
         context,
         req.version,

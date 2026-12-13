@@ -5,7 +5,12 @@ import { nativeImage } from 'electron'
 import { readImageFile } from '../file-access'
 import { readPreview } from '../inpaint-previews'
 import { join } from 'node:path'
-import { APP_TABS, type DesktopState } from '../../../../shared/contracts/desktop'
+import {
+  APP_TABS,
+  GUIDE_TOPICS,
+  SETTINGS_SECTIONS,
+  type DesktopState,
+} from '../../../../shared/contracts/desktop'
 import type { NaiGenParams, NaiVersion } from '../../../../shared/generation/types'
 import { NAI_VERSIONS } from '../../../../shared/generation/types'
 import type { InpaintDraft } from '../../../../shared/prompts/types'
@@ -214,8 +219,15 @@ export function desktopTools(
           tab: { type: 'string', enum: [...APP_TABS] },
           settings_section: {
             type: 'string',
-            enum: ['ai'],
-            description: '仅适用于 settings，ai 定位到模型接口页，不更改设置或发起请求',
+            enum: [...SETTINGS_SECTIONS],
+            description:
+              '仅适用于 settings。定位到词库、NovelAI、模型接口、Skill、Agent、统计、通用或操作说明，不更改设置。',
+          },
+          guide_topic: {
+            type: 'string',
+            enum: [...GUIDE_TOPICS],
+            description:
+              '仅配合 tab=settings、settings_section=guide 使用。在操作说明中定位主题，当前分区与主题见 desktop.settingsPage。反推见 images，片段锁见 prompts。',
           },
           workspace_id: ID,
           creation_tab_id: {
@@ -232,9 +244,17 @@ export function desktopTools(
         }
         if (
           argumentsRecord.settings_section !== undefined &&
-          (argumentsRecord.tab !== 'settings' || argumentsRecord.settings_section !== 'ai')
+          (argumentsRecord.tab !== 'settings' ||
+            !SETTINGS_SECTIONS.includes(argumentsRecord.settings_section as never))
         ) {
-          throw new Error('仅支持在 settings 页面定位到 ai 模型接口')
+          throw new Error('请在 settings 页面指定有效的设置分区')
+        }
+        if (
+          argumentsRecord.guide_topic !== undefined &&
+          (argumentsRecord.settings_section !== 'guide' ||
+            !GUIDE_TOPICS.includes(argumentsRecord.guide_topic as never))
+        ) {
+          throw new Error('请在 settings 的 guide 分区指定有效的操作说明主题')
         }
         if (argumentsRecord.workspace_id && argumentsRecord.tab !== 'workspace') {
           throw new Error('workspace_id 只能与 workspace 页面一起使用')

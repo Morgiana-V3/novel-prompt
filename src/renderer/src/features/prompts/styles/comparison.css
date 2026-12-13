@@ -16,14 +16,30 @@
 }
 
 /* ---------- 比对结果项 ---------- */
+.group-badge.unlisted {
+  color: var(--text2);
+  background: var(--hover);
+}
+
+.unlisted-hint {
+  margin: 0;
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.group[data-group='unknown'] .token-list {
+  gap: 6px;
+}
+
 .unknown-item {
-  background: #fff;
-  border: 1px solid #ffdede;
-  border-radius: 14px;
-  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
+  padding: 7px 10px 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
   animation: fade-up var(--dur-slow) var(--ease-out) backwards;
   animation-delay: calc(min(var(--i, 0), 12) * var(--dur-stagger));
 }
@@ -45,13 +61,13 @@
   min-width: 0;
 }
 
-.unknown-item .tag-raw {
-  color: var(--bad);
+.unknown-item:hover {
+  border-color: var(--line2);
+  background: var(--panel);
 }
 
-.wavy {
-  text-decoration: underline wavy color-mix(in srgb, var(--bad) 45%, transparent);
-  text-underline-offset: 4px;
+.unknown-item .tag-raw {
+  color: var(--text);
 }
 
 .suggest {
@@ -68,6 +84,16 @@
 .suggest .chip {
   max-width: 100%;
   overflow: hidden;
+}
+
+.group[data-group='alias'] {
+  container: prompt-alias / inline-size;
+}
+
+.alias-source {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
 }
 
 .alias-item {
@@ -99,6 +125,16 @@
 
 .alias-item .tag-card {
   animation: none;
+}
+
+@container prompt-alias (width < 450px) {
+  .alias-item {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .alias-source {
+    grid-column: 1 / -1;
+  }
 }
 
 .arrow {
@@ -204,14 +240,6 @@
 .summary-item b {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-
-.summary-item.unknown i {
-  background: var(--bad);
-}
-
-.summary-item.unknown b {
-  color: var(--bad);
 }
 
 .summary-item.alias i {

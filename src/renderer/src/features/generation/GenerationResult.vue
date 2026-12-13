@@ -191,6 +191,8 @@ const deleteLabel = computed(() => {
         </button>
         <button
           class="btn small primary"
+          title="图片另存为"
+          aria-label="图片另存为"
           @click="emit('save', current)"
         >
           <Icon

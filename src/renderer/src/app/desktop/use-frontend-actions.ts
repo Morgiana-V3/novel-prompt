@@ -178,7 +178,17 @@ export function useFrontendActions(
     }
     let inpaintReceipt: CreationInpaintReceipt | undefined
     try {
-      if (request.action.startsWith('reverse-')) {
+      if (request.action === 'skill-compare') {
+        if (workspaceView.value.desktopState()?.editing) {
+          throw new Error('请先保存或完成图片精修中的编辑')
+        }
+        shellState.tab = 'settings'
+        await nextTick()
+        if (!host.settingsView.value) {
+          throw new Error('设置页尚未就绪')
+        }
+        await host.settingsView.value.frontendSkillCompare(request, context)
+      } else if (request.action.startsWith('reverse-')) {
         if (workspaceView.value.desktopState()?.editing) {
           throw new Error('请先保存或完成图片精修中的编辑')
         }

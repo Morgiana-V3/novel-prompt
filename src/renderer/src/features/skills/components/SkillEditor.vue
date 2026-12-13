@@ -389,6 +389,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   min-width: 260px;
 }
 
+.sk-meta .form-field > .seg {
+  align-self: flex-start;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
 .sk-meta label {
   font-size: 12px;
   color: var(--text2);

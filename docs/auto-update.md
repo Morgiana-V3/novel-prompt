@@ -4,29 +4,31 @@ Windows NSIS 安装版在启动后和每 6 小时检查 GitHub Releases，发现
 
 便携版、开发预览和缺少更新配置的旧安装包只提供下载入口。v0.6.0 是首个包含本功能的正式版本；v0.5.0 及更早版本需要用户先手动安装一次新版安装版，后续版本才能走应用内更新。
 
-## 1.3.0 发布准备
+## v1.4.0 发布准备
 
-本次候选版本为 1.3.0。发布前核对 package.json、package-lock.json 和 CHANGELOG，实际验收范围见 [测试记录](testing.md)。
+以 [v1.3.1 正式版](https://github.com/Morgiana-V3/novel-prompt/releases/tag/v1.3.1) 为基准，准备 v1.4.0。核对 package.json、package-lock.json 根版本及空路径包、README 与 [更新记录](../CHANGELOG.md)。本地候选包使用正式目标版本号，正式发布前确认更新记录日期、源码与包的对应关系。
 
-- 对照 v1.2.0 审查新增功能、MCP 工具说明与使用文档；接口目录以 tools/list 与共享契约为准。
+- 对照上一正式版核对片段锁、Skill 对照、画布对照卡、模型接管、反推和 GPT 工具调用。执行 `npm run check:quick`，从当前宿主校对工具清单、分组与画布动作。确认 README、应用内操作说明和接入指南一致。
 - 完成当前开发实例的真实验收与外部 Agent 交互，记录未覆盖的图鉴点击、冷启动、安装升级和断线恢复等范围。不能把构建成功当成这些链路通过。
 - 开发实例运行时，在仓库外建立当前源码的构建快照，只编译与打包，不启动隔离应用、不复制用户数据。快照须包含本次修改和新增文件，记录对应提交及文件摘要；不要在原目录执行 dist 覆盖 out/。
-- 检查安装包、便携版、blockmap、latest.yml 的版本、文件名、大小及 SHA-512；检查包内 MCP 代理、反推 worker、内置规则和默认词库。
+- 将本次产物保存在独立目录，核对安装包、便携版和更新源。比对 `latest.yml` 中的版本、文件名、大小和安装包 SHA-512，检查 blockmap 与安装包匹配。为四个附件另存 SHA-256 清单，核对包内 MCP 代理、反推 worker、内置规则、模板和默认词库。
+- 在打包快照中使用 `npm ci` 安装锁文件指定的依赖，避免通过目录联接借用其他项目的 `node_modules`。构建日志出现 `cannot find path for dependency` 时逐项核查，尤其是自动更新、Sharp 和 ONNX Runtime 的传递依赖。
 - 沿用已审查的内置词库快照，不为了发版自动导出个人数据；如需更新，先核对数据来源及用户翻译，settings.json、密钥、图库和会话不得进入安装包。
 - 当前 MCP 保留 2025-11-25 及更早的握手协议，不宣称支持 2026-07-28；迁移需另行设计状态句柄、工具分组、订阅及恢复机制，见 [接入说明](agent-install.md#协议版本与兼容范围)。
 - 图鉴授权单独核对：[法典 LICENSE](https://github.com/AgIzT/NovelAI-Tag/blob/main/LICENSE) 的 MIT 范围仅涵盖软件，配图、词条编纂和数据汇编另有限制。用户确认尚未取得单独授权，现有许可是否覆盖软件内索引与图片展示仍待确认，列为发布前的授权风险；这不等于已经认定该展示违法。具体使用方式须结合适用许可和法律判断，不能仅凭代码 MIT、公开可访问或署名确认内容使用权限。默认法典保持不变。NAX 按原站 CC BY 4.0 标注作者和来源，不能把该许可套到法典内容上。
 
 ## 发布步骤
 
-1. 用 `npm version <新版本号> --no-git-tag-version` 同步更新 package.json 和 package-lock.json。版本必须递增；本轮准备从 1.2.0 更新到 1.3.0。
+1. 用 `npm version <新版本号> --no-git-tag-version` 同步更新 package.json 和 package-lock.json。版本必须高于当前正式版。已经同步时无需再次递增。
 2. 完成依赖安装后，按 [测试说明](testing.md) 连接已加载当前代码的本机开发实例，运行 `npm run check:full` 的自动真实灰度；涉及 MCP、AI 或工作台行为时，再完成外部 Agent 交互验收。明确记录未覆盖的安装更新链路。完成当前实例验收后再安排 `npm run dist`，不要与同目录开发服务并行改写构建输出，也不要打断未保存编辑或执行中的任务。
-3. 提交全部源码、文档和新增文件，以对应提交创建版本标签；在 `Morgiana-V3/novel-prompt` 创建 GitHub Release（本轮为 `v1.3.0`），先保存为草稿。
-4. 将同一次构建的以下文件一起上传，保持原名：
+3. 在包含 `win-unpacked` 和四个附件的同一构建目录运行 `npm run check:release -- "<构建目录>"`。使用默认 `release/` 时可省略参数。检查版本、更新源、安装包 SHA-512、每个差分块、包内依赖与资源后，再从最终 EXE 复核内嵌文件和 Windows 数字签名状态。
+4. 提交全部源码、文档和新增文件，以对应提交创建版本标签；在 `Morgiana-V3/novel-prompt` 创建 GitHub Release（本轮为 `v1.4.0`），先保存为草稿。
+5. 仅选择同一次构建且通过校验的文件，保持原名。下方 `release/` 指该次构建的实际输出目录，先排除历史附件。
    - `release/NovelPrompt-Setup-<版本>.exe`
    - `release/NovelPrompt-Setup-<版本>.exe.blockmap`
    - `release/latest.yml`
-   - 可选：`release/NovelPrompt-Portable-<版本>.exe`，供便携版用户手动下载。
-5. 核对 `latest.yml` 中的版本、安装包文件名和 SHA-512 摘要，再发布为正式 Release。不要标为 prerelease，也不要在附件上传完之前公开发布。
+   - `release/NovelPrompt-Portable-<版本>.exe`，供便携版用户手动下载。
+6. 核对 `latest.yml` 中的版本、安装包文件名和 SHA-512 摘要，再发布为正式 Release。不要标为 prerelease，也不要在附件上传完之前公开发布。
 
 `npm run dist` 仅在本地打包，不会自动公开发布。构建器根据 package.json 的 publish 配置写入 `resources/app-update.yml`，客户端使用固定仓库，不携带 GitHub 发布令牌。
 

@@ -40,13 +40,47 @@ function namesInInterface(name) {
   assert.ok(declaration, `Missing shared interface ${name}`)
   return declaration.members.map((member) => member.name.text)
 }
-function documentedNames(heading) {
-  const section = document().split(`## ${heading}\n`)[1]?.split('\n## ')[0]
-  assert.ok(section, `Missing architecture section: ${heading}`)
-  return section
+function tableRows(markdown, heading) {
+  const section = markdown.split(`\n${heading}\n`)[1]?.split(/\n#{1,6} /)[0]
+  assert.ok(section, `Missing documentation section: ${heading}`)
+  const rows = section
     .split('\n')
     .filter((line) => line.startsWith('|'))
-    .flatMap((line) => [...line.split('|')[1].matchAll(/`([^`]+)`/g)].map((match) => match[1]))
+    .map((row) => {
+      const [, names, , group] = row.split('|')
+      return {
+        names: [...names.matchAll(/`([^`]+)`/g)].map((match) => match[1]),
+        group: group?.trim(),
+      }
+    })
+    .filter((row) => row.names.length)
+  assert.ok(rows.length, `Missing table: ${heading}`)
+  return rows
+}
+function documentedNames(heading) {
+  return tableRows(document(), `## ${heading}`).flatMap((row) => row.names)
+}
+function guideRows(filename, heading) {
+  return tableRows(
+    readFileSync(join(root, 'docs', filename), 'utf8').replaceAll('\r\n', '\n'),
+    heading,
+  )
+}
+
+export function assertMcpGuideGroups(groups) {
+  const rows = guideRows('usage-guide.md', '#### 工具')
+  sameNames(
+    groups.map((group) => group.id),
+    [...new Set(rows.map((row) => row.group))],
+    'MCP guide groups',
+  )
+  for (const { id, tools } of groups) {
+    sameNames(
+      tools,
+      rows.filter((row) => row.group === id).flatMap((row) => row.names),
+      `MCP guide group ${id}`,
+    )
+  }
 }
 function sameNames(actual, documented, label) {
   assert.equal(new Set(actual).size, actual.length, `${label}: duplicate registration`)
@@ -62,6 +96,11 @@ export function assertMcpCatalog(tools) {
     documentedNames('MCP 工具名称清单'),
     'Live MCP catalog',
   )
+  sameNames(
+    tools.map((tool) => tool.name),
+    guideRows('usage-guide.md', '#### 工具').flatMap((row) => row.names),
+    'MCP usage guide',
+  )
   const generate = tools.find((tool) => tool.name === 'generate_image').inputSchema.properties
   assert.equal(generate.characters.items.properties.id.type, 'string')
   assert.deepEqual(
@@ -69,6 +108,11 @@ export function assertMcpCatalog(tools) {
     generate.characters.items.properties.id,
   )
   const canvas = tools.find((tool) => tool.name === 'ui_infinite_canvas').inputSchema.properties
+  sameNames(
+    canvas.action.enum,
+    guideRows('agent-install.md', '### 画布动作').flatMap((row) => row.names),
+    'MCP canvas commands',
+  )
   assert.ok(canvas.action.enum.includes('extract_output'))
   assert.ok(canvas.action.enum.includes('close_window'))
   const canvasContext = tools.find((tool) => tool.name === 'get_infinite_canvas_context')

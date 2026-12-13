@@ -1,4 +1,7 @@
 import { computed } from 'vue'
+import { requireFragments } from '@shared/prompts/fragment-locks'
+import { cleanErr } from '../../shared/lib/format'
+import { promptState } from './state'
 import type { InpaintDraft } from '@shared/prompts/types'
 import { applyWorkspace, current } from './actions'
 import { adoptionPlan } from './partial-adoption'
@@ -34,13 +37,43 @@ export function usePartialAdoption(scope: string) {
     selected.value = new Set()
     plan.value = next
   }
+  // 同一个检查同时用于批量操作提示和实际写入。逐项采纳可保留不冲突的修改。
+  function lockConflict(before: InpaintDraft, after: InpaintDraft) {
+    try {
+      requireFragments(promptState.fragmentLocks, before)
+      requireFragments(promptState.fragmentLocks, after, before)
+      return ''
+    } catch (error) {
+      return cleanErr(error)
+    }
+  }
+  const allIds = () => new Set(changes.value.map((change) => change.id))
+  const bulkLockConflict = computed(() => {
+    if (!promptState.fragmentLocks.length || !plan.value || !changes.value.length) {
+      return ''
+    }
+    const before = current('')
+    const next = all.value ? new Set<string>() : allIds()
+    const result = plan.value.transition(before, selected.value, next)
+    return result.draft ? lockConflict(before, result.draft) : ''
+  })
+  let lastError = ''
   function apply(next: Set<string>) {
+    lastError = ''
     if (!plan.value) {
       return false
     }
-    const result = plan.value.transition(current(''), selected.value, next)
+    const before = current('')
+    const result = plan.value.transition(before, selected.value, next)
     if (!result.draft) {
-      toast(result.error)
+      lastError = result.error
+      toast(lastError)
+      return false
+    }
+    // 也检查建议返回后新加的锁。局部拼接和撤销都可能改变某个锁定块。
+    lastError = lockConflict(before, result.draft)
+    if (lastError) {
+      toast(lastError)
       return false
     }
     applyWorkspace(
@@ -73,6 +106,8 @@ export function usePartialAdoption(scope: string) {
   }
   return {
     changes,
+    bulkLockConflict,
+    lastError: () => lastError,
     review: computed(() => plan.value?.review ?? []),
     selected,
     all,
@@ -80,7 +115,7 @@ export function usePartialAdoption(scope: string) {
     reset,
     toggle,
     toggleMany,
-    adoptAll: () => apply(new Set(changes.value.map((c) => c.id))),
+    adoptAll: () => apply(allIds()),
     undoAll: () => apply(new Set()),
   }
 }

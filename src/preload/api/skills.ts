@@ -6,10 +6,14 @@ import type {
   SkillImportPreview,
 } from '../../shared/skills/types'
 import { invoke } from './bridge'
+import type { SkillComparison, SkillMergeRequest } from '../../shared/skills/merge'
 
 export const skillsApi = {
   skillsList: (): Promise<SkillConfigItem[]> => invoke('skills:list'),
   skillsGet: (id: string): Promise<SkillDoc | null> => invoke('skills:get', id),
+  skillsCompare: (personalId: string, builtinId?: string): Promise<SkillComparison> =>
+    invoke('skills:compare', personalId, builtinId),
+  skillsMerge: (request: SkillMergeRequest): Promise<SkillDoc> => invoke('skills:merge', request),
   skillsCore: (): Promise<string> => invoke('skills:core'),
   skillsSetConfig: (entries: SkillEntry[]): Promise<SkillConfigItem[]> =>
     invoke('skills:setConfig', entries),

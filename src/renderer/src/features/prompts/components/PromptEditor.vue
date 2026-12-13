@@ -10,6 +10,7 @@ import { vAutosize } from '../../../shared/lib/autosize'
 import { vTagComplete } from '../tag-complete'
 import { parsePromptText } from '@shared/prompts/import'
 import CharacterEditor from './CharacterEditor.vue'
+import PromptFragmentLocks from './PromptFragmentLocks.vue'
 import PromptPresetControl from './PromptPresetControl.vue'
 import { deleteSelectedToken } from '../prompt-keyboard'
 
@@ -22,6 +23,7 @@ const props = withDefaults(
     image?: NaiImage | null
     disabled?: boolean
     showPresets?: boolean
+    showLocks?: boolean
     presetParams?: Pick<NaiGenParams, 'qualityTags' | 'qualityMode' | 'ucPreset'>
     baseLabel?: string
     baseHint?: string
@@ -92,6 +94,7 @@ function onPaste(event2: ClipboardEvent) {
 </script>
 
 <template>
+  <PromptFragmentLocks v-if="showLocks && !draft" />
   <div class="field">
     <label
       class="field-label"
@@ -109,6 +112,7 @@ function onPaste(event2: ClipboardEvent) {
         v-tag-complete
         :readonly="disabled"
         aria-label="主提示词"
+        data-lock-field="base"
         data-src="pos"
         spellcheck="false"
         :placeholder="disabled ? '未设置主提示词' : '输入主提示词'"
@@ -144,6 +148,7 @@ function onPaste(event2: ClipboardEvent) {
         v-tag-complete
         :readonly="disabled"
         aria-label="负面提示词"
+        data-lock-field="negative"
         data-src="neg"
         spellcheck="false"
         :placeholder="disabled ? '未设置负面提示词' : '输入负面提示词（可选）'"

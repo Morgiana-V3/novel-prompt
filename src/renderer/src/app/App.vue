@@ -61,6 +61,7 @@ import { cleanErr } from '../shared/lib/format'
 import { toast, runToastAction } from '../shared/lib/notifications'
 import { type Tab } from '../shared/state/shell'
 import { CompareView, AiView, PreviewView } from '../features/prompts/public/views'
+import { promptState } from '../features/prompts/public/draft'
 import { CreationLayout } from '../features/creation/public/views'
 import TagSearchPopover from '../features/tags/TagSearchPopover.vue'
 import GenerateView from '../features/generation/GenerateView.vue'
@@ -116,7 +117,7 @@ const tabs: { key: Tab; label: string; icon: IconName; desc: string; tool?: bool
     key: 'reverse',
     label: '图片反推',
     icon: 'reverse',
-    desc: '从参考图在本机识别基础提示词与画师风格，不上传图片',
+    desc: '本机识别标签和画师候选，完整反推会将参考图交给当前识图模型',
   },
   {
     key: 'workspace',
@@ -444,6 +445,7 @@ const {
   connectDesktop,
   markDesktopReady,
 } = useDesktopSession({
+  settingsView,
   confirmation,
   creationPanel,
   workspaceView: workspacePage,
@@ -1053,7 +1055,7 @@ async function chooseIncomingImage(action: ImageUse, choice?: string) {
             v-show="activePage === 'compare'"
           />
           <AiView
-            v-if="mountedPages.has('ai')"
+            v-if="mountedPages.has('ai') || promptState.fragmentLocks.length"
             v-show="activePage === 'ai'"
             ref="aiView"
           />

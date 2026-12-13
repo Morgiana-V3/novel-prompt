@@ -1,4 +1,5 @@
 import type { ModelSessionState } from '../prompts/model-session'
+import type { SkillComparison, SkillMergeRequest } from '../skills/merge'
 import type { CanvasRecoveryResult, CanvasRecoverySession } from './canvas-recovery'
 import type { CanvasCloseScope, CanvasCommandReply, CanvasCommandRequest } from './canvas-command'
 import type { CanvasContextReply, CanvasContextRequest } from './canvas-context'
@@ -242,6 +243,8 @@ export interface Api {
   preview: (req: AiPreviewRequest) => Promise<AiPreviewResult>
   skillsList: () => Promise<SkillConfigItem[]>
   skillsGet: (id: string) => Promise<SkillDoc | null>
+  skillsCompare: (personalId: string, builtinId?: string) => Promise<SkillComparison>
+  skillsMerge: (request: SkillMergeRequest) => Promise<SkillDoc>
   skillsCore: () => Promise<string>
   skillsSetConfig: (entries: SkillEntry[]) => Promise<SkillConfigItem[]>
   skillsCreate: (input: SkillInput) => Promise<SkillDoc>
@@ -744,6 +747,14 @@ export interface IpcContract {
   'skills:update': {
     args: Parameters<Api['skillsUpdate']>
     result: Awaited<ReturnType<Api['skillsUpdate']>>
+  }
+  'skills:compare': {
+    args: Parameters<Api['skillsCompare']>
+    result: Awaited<ReturnType<Api['skillsCompare']>>
+  }
+  'skills:merge': {
+    args: Parameters<Api['skillsMerge']>
+    result: Awaited<ReturnType<Api['skillsMerge']>>
   }
   'skills:delete': {
     args: Parameters<Api['skillsDelete']>

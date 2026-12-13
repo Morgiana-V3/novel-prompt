@@ -11,7 +11,7 @@ import {
   connectCurrentDev,
   redact,
 } from './current-dev-client.mjs'
-import { assertMcpCatalog } from '../../scripts/contract-catalog.mjs'
+import { assertMcpCatalog, assertMcpGuideGroups } from '../../scripts/contract-catalog.mjs'
 
 // Optimization, prediction and generation must agree about presets appended by the provider.
 const promptContext = {
@@ -26,6 +26,34 @@ const testLabel = `[真实灰度 ${new Date().toISOString()}]`
 console.log(`Artifacts: ${artifacts}`)
 let client
 const request = (...args) => client.request(...args)
+
+// Probe the real handshake. Post-connect configure_tools cannot catch an incorrect default.
+async function checkInitialCatalogs(groups) {
+  for (const toolGroups of [undefined, 'core', 'frontend,images,skills,tags,ai']) {
+    const peer = await connectCurrentDev({ toolGroups })
+    try {
+      const init = await peer.request('initialize', {
+        protocolVersion: '2025-11-25',
+        capabilities: {},
+        clientInfo: { name: 'catalog-scope-check', version: '1' },
+      })
+      assert.ok(!init.error, 'MCP scope check initialization')
+      peer.notify('notifications/initialized')
+      const selected = new Set(['core', ...(toolGroups ?? 'tags').split(',')])
+      const expected = groups
+        .filter((group) => selected.has(group.id))
+        .flatMap((group) => group.tools)
+      const tools = (await peer.request('tools/list')).result.tools
+      assert.deepEqual(
+        tools.map((tool) => tool.name).sort(),
+        expected.sort(),
+        toolGroups ?? 'default',
+      )
+    } finally {
+      peer.close()
+    }
+  }
+}
 
 const steps = []
 const images = []
@@ -299,6 +327,30 @@ try {
   assert.equal(creationAi.partialWarnings.items.type, 'string')
   assert.equal(creationAi.resultInstruction.type, 'string')
   assert.equal(creationAi.protectedArtistGroups.items.properties.original.type, 'string')
+  const lockFields = ['base', 'negative', 'character', 'characterNegative', 'position']
+  const setupAi = catalog.find((tool) => tool.name === 'ui_configure_creation_ai').inputSchema
+  assert.deepEqual(setupAi.properties.lock_fragments.items.properties.field.enum, lockFields)
+  assert.equal(setupAi.properties.unlock_fragments.items.minimum, 0)
+  assert.deepEqual(creationAi.fragmentLocks.items.properties.field.enum, lockFields)
+  assert.equal(creationAi.fragmentIssues.items.properties.reason.type, 'string')
+  const comparison = appResult.properties.desktop.anyOf.find((schema) => schema.type === 'object')
+    .properties.skillComparison
+  assert.ok(comparison.required.includes('revision'))
+  assert.equal(comparison.properties.hunks.items.properties.personalLine.type, 'integer')
+  const compareTool = catalog.find((tool) => tool.name === 'ui_compare_skill').inputSchema
+  assert.equal(compareTool.properties.preview_hunk_id.type, 'string')
+  assert.ok(comparison.required.includes('previewHunkId'))
+  assert.deepEqual(compareTool.properties.compare_action.enum, [
+    'open',
+    'select',
+    'preview',
+    'save',
+    'cancel',
+  ])
+  assert.equal(compareTool.properties.operation_id.type, 'string')
+  for (const key of ['expected_token', 'skill_id', 'compare_action']) {
+    assert.ok(compareTool.required.includes(key))
+  }
   assert.deepEqual(creationAi.changes.items.properties.bucket.enum, [
     'base',
     'negative',
@@ -315,7 +367,37 @@ try {
     'preview',
   ])
   const navigate = catalog.find((tool) => tool.name === 'navigate_app')
-  assert.deepEqual(navigate.inputSchema.properties.settings_section.enum, ['ai'])
+  const settings = appResult.properties.desktop.anyOf.find((schema) => schema.type === 'object')
+    .properties.settingsPage
+  const navigation = navigate.inputSchema.properties
+  assert.deepEqual(settings.required, ['section'])
+  assert.deepEqual(settings.properties.section.enum, navigation.settings_section.enum)
+  assert.deepEqual(settings.properties.guideTopic.enum, navigation.guide_topic.enum)
+  assert.deepEqual(navigation.guide_topic.enum, [
+    'tags',
+    'prompts',
+    'canvas',
+    'positions',
+    'images',
+    'inpaint',
+    'skills',
+    'agent',
+    'settings',
+  ])
+  assert.deepEqual(navigate.inputSchema.properties.settings_section.enum, [
+    'tags',
+    'nai',
+    'ai',
+    'skills',
+    'agent',
+    'statistics',
+    'other',
+    'guide',
+  ])
+  const loadReverse = catalog.find((tool) => tool.name === 'ui_load_reverse_image')
+  assert.equal(loadReverse.inputSchema.properties.path.type, 'string')
+  assert.equal(loadReverse.inputSchema.properties.image_name.type, 'string')
+  assert.deepEqual(loadReverse.inputSchema.required, ['expected_token'])
   const creationInpaint = catalog.find((tool) => tool.name === 'ui_inpaint_creation_image')
   for (const field of ['expected_token', 'image_name', 'rectangles', 'confirm']) {
     assert.ok(creationInpaint.inputSchema.required.includes(field))
@@ -367,6 +449,7 @@ try {
   assert.equal(img2img.properties.noise.minimum, 0)
   assert.equal(img2img.properties.noise.maximum, 0.99)
   const groups = await call('configure_tools')
+  assertMcpGuideGroups(groups.groups)
   assert.equal(catalog.length, groups.exposedToolCount)
   writeFileSync(
     join(artifacts, 'tool-catalog.json'),
@@ -375,6 +458,7 @@ try {
   const state = await call('get_app_state')
   hostPid = state.hostPid
   assertCurrentDevState(client, state)
+  await checkInitialCatalogs(groups.groups)
   const validation = await call('validate_tags', {
     tags: [
       '0.7::artist:wool bl::, 0.8::artist:saeki shun::',

@@ -7,6 +7,7 @@ import ThemeSelect from '../../shared/ui/ThemeSelect.vue'
 
 const scopeOptions = [
   { value: 'all', label: '全部功能' },
+  { value: 'frontend,images,skills,tags,ai', label: '画布与 AI 接管' },
   { value: 'workspace,frontend,images,skills,tags', label: '工作台创作' },
   { value: 'workspace,images,skills,tags', label: '后台创作' },
   { value: 'tags,skills', label: '标签与提示词' },
@@ -86,7 +87,7 @@ const emit = defineEmits<{
         <span
           v-if="allowAi"
           class="muted small"
-          >已允许调用；付费行为仍遵循下方授权设置</span
+          >已允许调用，费用仍受「Agent 仅允许免费操作」控制。</span
         >
       </div>
       <div class="form-field">
@@ -132,6 +133,10 @@ const emit = defineEmits<{
           aria-label="接入范围"
           :options="scopeOptions"
         />
+        <span class="help">
+          接入范围决定客户端首次看到哪些工具，不会开启权限。想让助手在画布上提案、查看原图或接管创作模型，可选「画布与
+          AI 接管」。完整精修工作台请选「全部功能」。
+        </span>
       </div>
       <details
         v-if="!mcp?.portable"
@@ -157,7 +162,7 @@ const emit = defineEmits<{
         </div>
         <span class="help">
           配置里的路径取自本软件当前的安装位置，更换安装目录后需要重新配置。
-          {{ mcp && !isPackaged ? '当前是开发模式，配置指向本项目，需要先 npm run build。' : '' }}
+          {{ mcp && !isPackaged ? '当前配置连接本项目的开发版。开发服务运行时可直接连接。' : '' }}
         </span>
       </details>
       <details
@@ -194,9 +199,9 @@ const emit = defineEmits<{
           </button>
         </div>
         <span class="help">
-          服务名 novel-prompt，传输方式 stdio。其他 agent 按各自格式填写同样的 command / args / env
-          即可，改完需完全重启 agent。 接入范围只决定 Agent 首次看到哪些工具，不替代上方 AI
-          与生图权限。
+          服务名 {{ mcp?.serverName ?? 'novel-prompt' }}，传输方式
+          stdio。其他客户端按各自格式填写相同的 command / args / env。 保存后重新连接
+          MCP，不支持重连时重启客户端。接入步骤见「操作说明 → Agent 与 MCP」。
         </span>
       </details>
       <div class="form-field full">

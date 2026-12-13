@@ -12,6 +12,8 @@ import { missingSkillLinks } from '@shared/skills/references'
 import SkillDocument from './SkillDocument.vue'
 import SkillEditor from './SkillEditor.vue'
 import SkillImportButton from './SkillImportButton.vue'
+import SkillComparisonDialog from './SkillComparisonDialog.vue'
+import { useSkillComparison } from '../use-skill-comparison'
 
 /** 设置页：Skill 的导入、新建、编辑、复制、删除。启用与优先级在侧栏浮层里设置 */
 
@@ -32,7 +34,25 @@ const confirmDel = ref('')
 const importing = ref<SkillImportPreview | null>(null)
 const importBusy = ref(false)
 const importError = ref('')
+const compare = useSkillComparison(() => !!editing.value || !!importing.value || importBusy.value)
+const { comparison, selected, preview, busy: compareBusy, error: compareError } = compare
+function compareVersion(personalId: string, builtinId?: string) {
+  compare.takeOver()
+  compare.open(personalId, builtinId).catch((error) => toast(cleanErr(error)))
+}
+function saveSelection() {
+  compare.takeOver()
+  // 写入错误留在对照框内，保留勾选和个人原文。
+  compare.save().catch((error) => {
+    if (!compareError.value) {
+      toast(cleanErr(error))
+    }
+  })
+}
 function prepareUpdate(): void {
+  if (compareBusy.value || selected.value.length) {
+    throw new Error('请先保存或取消当前 Skill 对照')
+  }
   if (importing.value) {
     throw new Error('请先完成或取消 Skill 导入')
   }
@@ -40,7 +60,11 @@ function prepareUpdate(): void {
     throw new Error('请先保存或关闭 Skill 编辑器，再重启更新')
   }
 }
-defineExpose({ prepareUpdate })
+defineExpose({
+  prepareUpdate,
+  comparisonState: () => compare.state.value,
+  frontendCompare: compare.frontendAction,
+})
 
 onMounted(loadSkills)
 watch(
@@ -183,17 +207,18 @@ const openPicker = () => (skillsState.skillPanel = true)
 <template>
   <div
     id="skill-manager"
-    class="card"
+    class="card skill-manager"
     style="--d: 90ms"
   >
     <div class="card-head">
       <span class="card-icon"><Icon name="skill" /></span>
       <div>
         <h2>Skill 管理</h2>
+        <p class="sm-update-note">升级会保留已有 Skill 的启用状态和优先级。</p>
       </div>
     </div>
 
-    <div class="row">
+    <div class="row sm-toolbar">
       <SkillImportButton
         :disabled="importBusy"
         @select="(kind) => (kind === 'file' ? importMd() : importDirectory())"
@@ -246,7 +271,10 @@ const openPicker = () => (skillsState.skillPanel = true)
     </p>
 
     <div class="sm-group">
-      <div class="sm-group-title">内置（只读）</div>
+      <div class="sm-group-title">
+        <h3>内置 Skill</h3>
+        <span>只读，随应用更新。需要修改时请先复制。</span>
+      </div>
       <div
         v-for="s in builtins"
         :key="s.id"
@@ -260,13 +288,18 @@ const openPicker = () => (skillsState.skillPanel = true)
             }}</span>
             <span class="pill">{{ SCOPE[s.scope] }}</span>
             <span class="muted small"
-              >入口 {{ fmtChars(s.chars)
-              }}<template v-if="s.format === 'directory'">
-                · 目录包 · {{ s.resourceCount }} 个参考文件</template
+              >正文 {{ fmtChars(s.chars)
+              }}<template v-if="s.resourceCount">
+                · {{ s.resourceCount }} 个参考文件</template
               ></span
             >
           </div>
-          <div class="sm-desc">{{ s.description }}</div>
+          <div
+            class="sm-desc"
+            :title="s.description"
+          >
+            {{ s.description }}
+          </div>
         </div>
         <div class="sm-actions">
           <button
@@ -292,7 +325,10 @@ const openPicker = () => (skillsState.skillPanel = true)
     </div>
 
     <div class="sm-group">
-      <div class="sm-group-title">用户 Skill</div>
+      <div class="sm-group-title">
+        <h3>用户 Skill</h3>
+        <span>升级保留个人版。点「对照更新」可逐段选用新版内置规则。</span>
+      </div>
       <div
         v-if="!mine.length"
         class="sm-empty muted"
@@ -321,13 +357,18 @@ const openPicker = () => (skillsState.skillPanel = true)
                 >{{ MODEL[s.model] }}</span
               >
               <span class="muted small"
-                >入口 {{ fmtChars(s.chars)
-                }}<template v-if="s.format === 'directory'">
-                  · 目录包 · {{ s.resourceCount }} 个参考文件</template
+                >正文 {{ fmtChars(s.chars)
+                }}<template v-if="s.resourceCount">
+                  · {{ s.resourceCount }} 个参考文件</template
                 ></span
               >
             </div>
-            <div class="sm-desc">{{ s.description || '（没有说明）' }}</div>
+            <div
+              class="sm-desc"
+              :title="s.description"
+            >
+              {{ s.description || '（没有说明）' }}
+            </div>
           </div>
           <div class="sm-actions">
             <button
@@ -335,6 +376,16 @@ const openPicker = () => (skillsState.skillPanel = true)
               @click="open(s, true)"
             >
               查看
+            </button>
+            <button
+              class="btn ghost small"
+              :disabled="compareBusy"
+              @click="compareVersion(s.id)"
+            >
+              <Icon
+                name="compare"
+                :size="14"
+              />对照更新
             </button>
             <button
               class="btn ghost small"
@@ -453,6 +504,21 @@ const openPicker = () => (skillsState.skillPanel = true)
       </Transition>
     </Teleport>
 
+    <SkillComparisonDialog
+      v-if="comparison"
+      :comparison="comparison"
+      :busy="compareBusy"
+      :selected="selected"
+      :preview="preview"
+      :preview-id="compare.previewId.value"
+      :error="compareError"
+      @manual="compare.takeOver"
+      @select="compare.select"
+      @preview="compare.showPreview"
+      @source="compareVersion(comparison.personal.id, $event)"
+      @close="compare.close"
+      @save="saveSelection"
+    />
     <SkillEditor
       v-if="editing"
       :doc="editing.doc"
@@ -465,6 +531,16 @@ const openPicker = () => (skillsState.skillPanel = true)
 </template>
 
 <style scoped>
+.skill-manager {
+  container: skill-manager / inline-size;
+}
+
+.sm-update-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text2);
+}
+
 .sm-group {
   position: relative;
   display: flex;
@@ -473,9 +549,18 @@ const openPicker = () => (skillsState.skillPanel = true)
 }
 
 .sm-group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 2px 2px 4px;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--muted);
-  padding: 2px 2px 0;
+}
+
+.sm-group-title h3 {
+  color: var(--text);
 }
 
 .sm-item {
@@ -511,6 +596,7 @@ const openPicker = () => (skillsState.skillPanel = true)
 
 .sm-name b {
   font-size: 13.5px;
+  overflow-wrap: anywhere;
 }
 
 .sm-desc {
@@ -523,9 +609,30 @@ const openPicker = () => (skillsState.skillPanel = true)
 
 .sm-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+@container skill-manager (width < 740px) {
+  .sm-toolbar {
+    gap: 6px;
+  }
+
+  .sm-toolbar .ml-auto {
+    margin-left: 0;
+  }
+
+  .sm-item {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .sm-actions {
+    justify-content: flex-end;
+  }
 }
 
 .sm-empty {

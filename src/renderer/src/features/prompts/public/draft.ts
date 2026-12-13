@@ -1,5 +1,5 @@
 import { shallowReadonly } from 'vue'
-import { promptState as state, DEFAULT_PARAMS, toDrafts } from '../state'
+import { promptState as state, DEFAULT_PARAMS, toDrafts, restoredLocks } from '../state'
 import type { FieldRef, WorkParams } from '../state'
 
 // A view of the existing draft; tab switching and editing keep the same state owner.
@@ -17,6 +17,7 @@ export function updatePromptParams(patch: Partial<WorkParams>): void {
 
 /** Restore a tab into the existing editor, preserving parameter references held by controls. */
 export function restorePromptSession(snapshot: typeof state): void {
+  state.fragmentLocks = restoredLocks(snapshot.fragmentLocks)
   state.prompt = snapshot.prompt
   state.negative = snapshot.negative
   state.characters = toDrafts(snapshot.characters)
